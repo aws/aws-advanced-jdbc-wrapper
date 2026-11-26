@@ -102,7 +102,8 @@ public class AwsSecretsManagerConnectionPlugin2Test {
       StaticCredentialsProvider.create(AwsBasicCredentials.create("AKIDTESTKEY", "test-secret-key"));
   private static final String SECRET_CACHE_KEY = AwsSecretsManagerConnectionPlugin.buildSecretCacheKey(
       TEST_SECRET_ID, TEST_REGION, null,
-      IamAuthUtils.getCredentialsIdentity(TEST_CREDENTIALS_PROVIDER.resolveCredentials()));
+      IamAuthUtils.getCredentialsIdentity(TEST_CREDENTIALS_PROVIDER.resolveCredentials()),
+      "username", "password");
   private static final HostSpec TEST_HOSTSPEC = new HostSpecBuilder(new SimpleHostAvailabilityStrategy())
       .host(TEST_HOST).port(TEST_PORT).build();
   private static final GetSecretValueResponse VALID_GET_SECRET_VALUE_RESPONSE =
