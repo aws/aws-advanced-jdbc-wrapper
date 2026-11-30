@@ -24,6 +24,7 @@ import java.util.logging.Logger;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import software.amazon.jdbc.exceptions.UnclosedConnectionException;
+import software.amazon.jdbc.plugin.OpenedConnectionTracker;
 import software.amazon.jdbc.util.LazyCleaner;
 import software.amazon.jdbc.util.LazyCleanerImpl;
 import software.amazon.jdbc.util.Messages;
@@ -101,7 +102,7 @@ public class AtomicConnection {
     } finally {
       if (closePreviousConnection && prevConnection != null && prevConnection != connection) {
         try {
-          prevConnection.close();
+          OpenedConnectionTracker.closeConnection(prevConnection);
         } catch (SQLException e) {
           // Ignore
         }
@@ -117,7 +118,7 @@ public class AtomicConnection {
     } finally {
       if (result && prevConnection != null && prevConnection != updated) {
         try {
-          prevConnection.close();
+          OpenedConnectionTracker.closeConnection(prevConnection);
         } catch (SQLException e) {
           // Ignore
         }
@@ -172,7 +173,7 @@ public class AtomicConnection {
       }
 
       try {
-        prevConnection.close();
+        OpenedConnectionTracker.closeConnection(prevConnection);
       } catch (SQLException e) {
         // Ignore
       }

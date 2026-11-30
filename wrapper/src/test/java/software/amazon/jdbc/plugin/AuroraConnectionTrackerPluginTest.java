@@ -123,6 +123,19 @@ public class AuroraConnectionTrackerPluginTest {
   }
 
   @Test
+  void pooledConnectionsAreNotTracked() throws SQLException {
+    final HostSpec hostSpec = new HostSpecBuilder(new SimpleHostAvailabilityStrategy()).host("instance1").build();
+    when(mockPluginService.isPooledConnection()).thenReturn(true);
+    final AuroraConnectionTrackerPlugin plugin = new AuroraConnectionTrackerPlugin(
+        mockPluginService, EMPTY_PROPERTIES, mockRdsUtils, mockTracker);
+
+    assertEquals(mockConnection, plugin.connect(
+        "jdbc:postgresql:", hostSpec, EMPTY_PROPERTIES, true, mockConnectionFunction));
+    verify(mockTracker, never()).populateOpenedConnectionQueue(any(), any());
+    verify(mockPluginService, never()).setTrackedConnectionNode(any());
+  }
+
+  @Test
   public void testInvalidateOpenedConnectionsWhenWriterHostNotChange() throws SQLException {
     final FailoverSQLException expectedException = new FailoverSQLException("reason", "sqlstate");
     final HostSpec originalHost = new HostSpecBuilder(new SimpleHostAvailabilityStrategy())

@@ -28,9 +28,12 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import software.amazon.jdbc.ConnectionPlugin;
 import software.amazon.jdbc.JdbcCallable;
 import software.amazon.jdbc.PluginService;
+import software.amazon.jdbc.plugin.OpenedConnectionTracker;
+import software.amazon.jdbc.plugin.bluegreen.BlueGreenConnectionPlugin;
 import software.amazon.jdbc.plugin.bluegreen.BlueGreenPhase;
 import software.amazon.jdbc.plugin.bluegreen.BlueGreenRole;
 import software.amazon.jdbc.plugin.bluegreen.BlueGreenStatus;
+import software.amazon.jdbc.plugin.bluegreen.BlueGreenStatusProvider;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.WrapperUtils;
 import software.amazon.jdbc.util.storage.StorageService;
@@ -73,6 +76,8 @@ public class SuspendExecuteRouting extends BaseExecuteRouting {
 
     BlueGreenStatus bgStatus = storageService.get(BlueGreenStatus.class, this.bgdId);
 
+    final boolean graceEnabled = BlueGreenStatusProvider.BG_DROP_BLUE_CONNECTIONS.getBoolean(props)
+        && BlueGreenConnectionPlugin.BG_DROP_BLUE_CONNECTIONS_GRACE_MS.getLong(props) > 0;
     long timeoutNano = TimeUnit.MILLISECONDS.toNanos(BG_CONNECT_TIMEOUT.getLong(props));
     long holdStartTime = this.getNanoTime();
     long endTime = this.getNanoTime() + timeoutNano;
@@ -81,7 +86,9 @@ public class SuspendExecuteRouting extends BaseExecuteRouting {
 
       while (this.getNanoTime() <= endTime
           && bgStatus != null
-          && bgStatus.getCurrentPhase() == BlueGreenPhase.IN_PROGRESS) {
+          && bgStatus.getCurrentPhase() == BlueGreenPhase.IN_PROGRESS
+          && (!graceEnabled
+              || !OpenedConnectionTracker.isBlueGreenCaptured(pluginService.getCurrentConnection(), this.bgdId))) {
 
         try {
           this.delay(SLEEP_TIME_MS, bgStatus, storageService, this.bgdId);
@@ -93,7 +100,9 @@ public class SuspendExecuteRouting extends BaseExecuteRouting {
         bgStatus = storageService.get(BlueGreenStatus.class, this.bgdId);
       }
 
-      if (bgStatus != null && bgStatus.getCurrentPhase() == BlueGreenPhase.IN_PROGRESS) {
+      if (bgStatus != null && bgStatus.getCurrentPhase() == BlueGreenPhase.IN_PROGRESS
+          && (!graceEnabled
+              || !OpenedConnectionTracker.isBlueGreenCaptured(pluginService.getCurrentConnection(), this.bgdId))) {
         // Phase is still IN_PROGRESS after timeout. Re-read one final time in case the
         // status provider updated it during our last sleep (e.g. via timer expiry).
         bgStatus = storageService.get(BlueGreenStatus.class, this.bgdId);

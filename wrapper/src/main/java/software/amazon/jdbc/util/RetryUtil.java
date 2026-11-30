@@ -36,6 +36,7 @@ import software.amazon.jdbc.HostRole;
 import software.amazon.jdbc.HostSpec;
 import software.amazon.jdbc.PluginService;
 import software.amazon.jdbc.hostavailability.HostAvailability;
+import software.amazon.jdbc.plugin.OpenedConnectionTracker;
 
 public class RetryUtil {
 
@@ -160,7 +161,7 @@ public class RetryUtil {
           remainingAllowedHosts.remove(candidateHost);
           if (candidateConn != null) {
             try {
-              candidateConn.close();
+              OpenedConnectionTracker.closeConnection(candidateConn);
             } catch (SQLException e) {
               // Ignore
             }
@@ -173,7 +174,7 @@ public class RetryUtil {
     } finally {
       if (candidateConn != null) {
         try {
-          candidateConn.close();
+          OpenedConnectionTracker.closeConnection(candidateConn);
         } catch (SQLException e) {
           // Ignore
         }

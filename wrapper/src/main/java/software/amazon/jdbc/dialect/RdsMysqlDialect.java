@@ -100,6 +100,17 @@ public class RdsMysqlDialect extends MysqlDialect implements BlueGreenDialect {
   }
 
   @Override
+  public String getBlueGreenStatusWithIdentityQuery() {
+    return "SELECT t.*, CASE WHEN t.id = @@server_id THEN @@server_uuid END AS local_instance_id"
+        + " FROM mysql.rds_topology t";
+  }
+
+  @Override
+  public String getBlueGreenPhysicalIdQuery() {
+    return "SELECT @@server_uuid";
+  }
+
+  @Override
   public String getBlueGreenStatusQuery() {
     return BG_STATUS_QUERY;
   }

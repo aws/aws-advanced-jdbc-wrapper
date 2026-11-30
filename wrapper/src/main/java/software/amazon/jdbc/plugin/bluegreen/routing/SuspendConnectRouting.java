@@ -44,7 +44,6 @@ public class SuspendConnectRouting extends BaseConnectRouting {
   private static final Logger LOGGER = Logger.getLogger(SuspendConnectRouting.class.getName());
 
   private static final String TELEMETRY_SWITCHOVER = "Blue/Green switchover";
-  private static final long SLEEP_TIME_MS = 100L;
 
   protected String bgdId;
 
@@ -74,15 +73,16 @@ public class SuspendConnectRouting extends BaseConnectRouting {
 
     long timeoutNano = TimeUnit.MILLISECONDS.toNanos(BG_CONNECT_TIMEOUT.getLong(props));
     long holdStartTime = this.getNanoTime();
-    long endTime = this.getNanoTime() + timeoutNano;
+    final Long sharedDeadline = sharedConnectDeadline(plugin);
+    final long endTime = sharedDeadline == null ? this.getNanoTime() + timeoutNano : sharedDeadline;
 
     try {
-      while (this.getNanoTime() <= endTime
+      while (!this.connectTimedOut(endTime, sharedDeadline)
           && bgStatus != null
           && bgStatus.getCurrentPhase() == BlueGreenPhase.IN_PROGRESS) {
 
         try {
-          this.delay(SLEEP_TIME_MS, bgStatus, storageService, this.bgdId);
+          this.delayConnectPoll(sharedDeadline, bgStatus, storageService, this.bgdId);
         } catch (InterruptedException e) {
           Thread.currentThread().interrupt();
           throw new RuntimeException(e);

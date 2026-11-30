@@ -46,7 +46,6 @@ public class SuspendUntilCorrespondingNodeFoundConnectRouting extends BaseConnec
       SuspendUntilCorrespondingNodeFoundConnectRouting.class.getName());
 
   private static final String TELEMETRY_SWITCHOVER = "Blue/Green switchover";
-  private static final long SLEEP_TIME_MS = 100L;
 
   protected String bgdId;
 
@@ -80,17 +79,18 @@ public class SuspendUntilCorrespondingNodeFoundConnectRouting extends BaseConnec
 
     long timeoutNano = TimeUnit.MILLISECONDS.toNanos(BG_CONNECT_TIMEOUT.getLong(props));
     long holdStartTime = this.getNanoTime();
-    long endTime = this.getNanoTime() + timeoutNano;
+    final Long sharedDeadline = sharedConnectDeadline(plugin);
+    final long endTime = sharedDeadline == null ? this.getNanoTime() + timeoutNano : sharedDeadline;
 
     try {
       // Wait until a corresponding node is found, or until switchover is completed.
-      while (this.getNanoTime() <= endTime
+      while (!this.connectTimedOut(endTime, sharedDeadline)
           && bgStatus != null
           && bgStatus.getCurrentPhase() != BlueGreenPhase.COMPLETED
           && (correspondingPair == null || correspondingPair.getValue2() == null)) {
 
         try {
-          this.delay(SLEEP_TIME_MS, bgStatus, storageService, this.bgdId);
+          this.delayConnectPoll(sharedDeadline, bgStatus, storageService, this.bgdId);
         } catch (InterruptedException e) {
           Thread.currentThread().interrupt();
           throw new RuntimeException(e);
@@ -107,7 +107,7 @@ public class SuspendUntilCorrespondingNodeFoundConnectRouting extends BaseConnec
             new Object[]{TimeUnit.NANOSECONDS.toMillis(this.getNanoTime() - holdStartTime)}));
         return null;
 
-      } else if (this.getNanoTime() > endTime) {
+      } else if (this.connectTimedOut(endTime, sharedDeadline)) {
         throw new SQLTimeoutException(
             Messages.get("bgd.correspondingNodeNotFoundTryConnectLater",
                 new Object[] {hostSpec.getHost(), BG_CONNECT_TIMEOUT.getLong(props)}));

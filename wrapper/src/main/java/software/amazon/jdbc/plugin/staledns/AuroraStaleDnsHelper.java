@@ -32,6 +32,7 @@ import software.amazon.jdbc.NodeChangeOptions;
 import software.amazon.jdbc.PluginService;
 import software.amazon.jdbc.PropertyDefinition;
 import software.amazon.jdbc.hostlistprovider.HostListProviderService;
+import software.amazon.jdbc.plugin.OpenedConnectionTracker;
 import software.amazon.jdbc.util.LogUtils;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.RdsUrlType;
@@ -126,7 +127,7 @@ public class AuroraStaleDnsHelper {
           // Stale DNS: cluster writer endpoint resolved to a reader node.
           // Close the bad connection and throw so the connection pool retries.
           try {
-            conn.close();
+            OpenedConnectionTracker.closeConnection(conn);
           } catch (final SQLException ex) {
             // ignore
           }
@@ -179,7 +180,7 @@ public class AuroraStaleDnsHelper {
 
       if (conn != null) {
         try {
-          conn.close();
+          OpenedConnectionTracker.closeConnection(conn);
         } catch (final SQLException ex) {
           // ignore
         }

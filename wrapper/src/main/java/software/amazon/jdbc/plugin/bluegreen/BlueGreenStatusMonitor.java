@@ -54,6 +54,8 @@ import software.amazon.jdbc.PluginService;
 import software.amazon.jdbc.PropertyDefinition;
 import software.amazon.jdbc.cleanup.CanReleaseResources;
 import software.amazon.jdbc.dialect.BlueGreenDialect;
+import software.amazon.jdbc.dialect.RdsMysqlDialect;
+import software.amazon.jdbc.dialect.RdsPgDialect;
 import software.amazon.jdbc.hostavailability.SimpleHostAvailabilityStrategy;
 import software.amazon.jdbc.hostlistprovider.HostListProvider;
 import software.amazon.jdbc.hostlistprovider.RdsHostListProvider;
@@ -107,6 +109,15 @@ public class BlueGreenStatusMonitor {
   protected final Object sleepWaitObj = new Object();
 
   protected @Nullable HostListProvider hostListProvider = null;
+  // Single-instance RDS uses database IDs in its status rows and endpoint names in its URL topology.
+  // Keep IDs for this monitor's role separate from the topology used for DNS and routing.
+  private final boolean graceEnabled;
+  private final boolean collectInstanceIds;
+  private @Nullable Connection identityQueryUnavailableOn;
+  private long retryIdentityAfterNano;
+  private boolean statusIncludesLocalIdentity;
+  private volatile List<HostSpec> deploymentInstances = Collections.emptyList();
+  private volatile @Nullable List<String> availableInstanceIds;
   protected List<HostSpec> startTopology = new ArrayList<>();
   protected final AtomicReference<List<HostSpec>> currentTopology = new AtomicReference<>(new ArrayList<>());
   protected Map<String, Optional<String>> startIpAddressesByHostMap = new ConcurrentHashMap<>();
@@ -168,6 +179,10 @@ public class BlueGreenStatusMonitor {
     this.onBlueGreenStatusChangeFunc = onBlueGreenStatusChangeFunc;
 
     this.blueGreenDialect = (BlueGreenDialect) this.pluginService.getDialect();
+    this.graceEnabled = BlueGreenStatusProvider.BG_DROP_BLUE_CONNECTIONS.getBoolean(props)
+        && BlueGreenConnectionPlugin.BG_DROP_BLUE_CONNECTIONS_GRACE_MS.getLong(props) > 0;
+    this.collectInstanceIds = this.graceEnabled
+        && (this.blueGreenDialect instanceof RdsMysqlDialect || this.blueGreenDialect instanceof RdsPgDialect);
     this.connection = new AtomicConnection(this, PropertyDefinition.LOG_UNCLOSED_CONNECTIONS.getBoolean(props));
     this.endpointUnreachableThresholdNano = TimeUnit.MILLISECONDS.toNanos(
         BlueGreenStatusProvider.BG_ENDPOINT_UNREACHABLE_MS.getLong(props));
@@ -207,22 +222,7 @@ public class BlueGreenStatusMonitor {
           // This is a cheap early exit only; the receiver still has to recognize a status from a
           // discarded monitor, because stop can be set after this check and before the report lands.
           if (this.onBlueGreenStatusChangeFunc != null && !this.stop.get()) {
-            this.onBlueGreenStatusChangeFunc.onBlueGreenStatusChanged(
-                this,
-                this.role,
-                new BlueGreenInterimStatus(
-                    this.currentPhase,
-                    this.version,
-                    this.port,
-                    this.startTopology,
-                    this.currentTopology.get(),
-                    this.startIpAddressesByHostMap,
-                    this.currentIpAddressesByHostMap,
-                    this.hostNames,
-                    this.allStartTopologyIpChanged,
-                    this.allStartTopologyEndpointsRemoved,
-                    this.allTopologyChanged,
-                    this.endpointUnreachable.get()));
+            this.onBlueGreenStatusChangeFunc.onBlueGreenStatusChanged(this, this.role, this.getInterimStatus());
           }
 
           long delayMs = statusCheckIntervalMap.getOrDefault(
@@ -238,6 +238,14 @@ public class BlueGreenStatusMonitor {
         } catch (Exception ex) {
           LOGGER.log(Level.WARNING, ex,
               () -> Messages.get("bgd.monitoringUnhandledException", new Object[] {this.role}));
+          if (this.graceEnabled) {
+            try {
+              this.delay(Math.max(1L, this.statusCheckIntervalMap.getOrDefault(BlueGreenIntervalRate.HIGH, 100L)));
+            } catch (InterruptedException interrupted) {
+              Thread.currentThread().interrupt();
+              return;
+            }
+          }
         }
       }
     } finally {
@@ -260,6 +268,27 @@ public class BlueGreenStatusMonitor {
       this.openConnectionFuture = null;
       LOGGER.finest(() -> Messages.get("bgd.threadCompleted", new Object[] {this.role}));
     }
+  }
+
+  BlueGreenInterimStatus getInterimStatus() {
+    final BlueGreenInterimStatus status = new BlueGreenInterimStatus(
+        this.currentPhase,
+        this.version,
+        this.port,
+        this.startTopology,
+        this.currentTopology.get(),
+        this.startIpAddressesByHostMap,
+        this.currentIpAddressesByHostMap,
+        this.hostNames,
+        this.allStartTopologyIpChanged,
+        this.allStartTopologyEndpointsRemoved,
+        this.allTopologyChanged,
+        this.endpointUnreachable.get());
+    if (this.collectInstanceIds) {
+      status.deploymentInstances = this.deploymentInstances;
+      status.availableInstanceIds = this.availableInstanceIds;
+    }
+    return status;
   }
 
   protected void delay(long delayMs) throws InterruptedException {
@@ -313,6 +342,8 @@ public class BlueGreenStatusMonitor {
   public void resetCollectedData() {
     this.startIpAddressesByHostMap.clear();
     this.startTopology = new ArrayList<>();
+    this.deploymentInstances = Collections.emptyList();
+    this.availableInstanceIds = null;
     this.hostNames.clear();
   }
 
@@ -437,17 +468,40 @@ public class BlueGreenStatusMonitor {
   }
 
   protected ResultSet executeCheckStatusStatement(final Connection conn) throws SQLException {
-    // Get cached prepared statement, if isn't available, then create and set it.
+    if (this.identityQueryUnavailableOn != null
+        && (conn != this.identityQueryUnavailableOn || this.getNanoTime() - this.retryIdentityAfterNano >= 0)) {
+      this.clearCheckStatusStatement();
+      this.identityQueryUnavailableOn = null;
+    }
+    final String identityQuery = this.collectInstanceIds && this.identityQueryUnavailableOn == null
+        ? this.blueGreenDialect.getBlueGreenStatusWithIdentityQuery() : null;
+    this.statusIncludesLocalIdentity = identityQuery != null;
+    if (identityQuery != null) {
+      try {
+        return this.executeStatusQuery(conn, identityQuery);
+      } catch (SQLException ex) {
+        this.clearCheckStatusStatement();
+        this.identityQueryUnavailableOn = conn;
+        this.retryIdentityAfterNano = this.getNanoTime() + TimeUnit.MILLISECONDS.toNanos(
+            this.statusCheckIntervalMap.getOrDefault(BlueGreenIntervalRate.BASELINE, DEFAULT_CHECK_INTERVAL_MS));
+        this.statusIncludesLocalIdentity = false;
+        LOGGER.log(Level.FINE, Messages.get("bgd.monitorIdentityUnavailable"), ex);
+      }
+    }
+    return this.executeStatusQuery(conn, this.blueGreenDialect.getBlueGreenStatusQuery());
+  }
+
+  private ResultSet executeStatusQuery(final Connection conn, final String query) throws SQLException {
     PreparedStatement statement = this.checkStatusStatement.get();
     if (statement == null) {
-      statement = conn.prepareStatement(this.blueGreenDialect.getBlueGreenStatusQuery());
+      statement = conn.prepareStatement(query);
       this.checkStatusStatement.set(statement);
     }
-
     return statement.executeQuery();
   }
 
   protected void collectStatus() {
+    this.availableInstanceIds = null;
     final Connection conn = this.connection.get();
     try {
       if (conn == null || conn.isClosed()) {
@@ -469,6 +523,10 @@ public class BlueGreenStatusMonitor {
       }
 
       final List<StatusInfo> statusEntries = new ArrayList<>();
+      final List<HostSpec> instanceRows = new ArrayList<>();
+      final List<String> availableIds = new ArrayList<>();
+      int localRows = 0;
+      int roleInstanceRows = 0;
 
       try (ResultSet resultSet = this.executeCheckStatusStatement(conn)) {
         while (resultSet.next()) {
@@ -487,6 +545,12 @@ public class BlueGreenStatusMonitor {
           final BlueGreenRole role = BlueGreenRole.parseRole(resultSet.getString("role"), version);
           final BlueGreenPhase phase = BlueGreenPhase.parsePhase(resultSet.getString("status"), version);
 
+          final boolean instanceRow = this.statusIncludesLocalIdentity && endpoint != null
+              && this.rdsUtils.isRdsInstance(endpoint) && this.rdsUtils.isNotOldInstance(endpoint);
+          final String localId = instanceRow ? resultSet.getString("local_instance_id") : null;
+          if (localId != null && !localId.isEmpty()) {
+            localRows++;
+          }
           if (this.role != role) {
             continue;
           }
@@ -497,6 +561,18 @@ public class BlueGreenStatusMonitor {
           @SuppressWarnings("argument")
           final StatusInfo statusInfo = new StatusInfo(version, endpoint, port, phase, role);
           statusEntries.add(statusInfo);
+          if (instanceRow) {
+            roleInstanceRows++;
+          }
+          if (localId != null && !localId.isEmpty() && endpoint != null
+              && (phase == BlueGreenPhase.CREATED || phase == BlueGreenPhase.PREPARATION
+                  || phase == BlueGreenPhase.IN_PROGRESS)) {
+            instanceRows.add(new HostSpecBuilder(new SimpleHostAvailabilityStrategy())
+                .host(endpoint).port(port).hostId(localId).build());
+            if (phase == BlueGreenPhase.CREATED) {
+              availableIds.add(localId);
+            }
+          }
         }
       }
 
@@ -587,6 +663,19 @@ public class BlueGreenStatusMonitor {
         // A connection to a correct cluster (blue or green) is established.
         // Let's initialize HostListProvider
         this.initHostListProvider();
+      }
+      if (this.collectInstanceIds && this.connectionHostSpecCorrect.get() && conn == this.connection.get()) {
+        // A local ID must identify one row of the reporting role. An incomplete target list
+        // would reject other valid instances after promotion, so leave that topology unverified.
+        final boolean verified = localRows == 1 && !instanceRows.isEmpty()
+            && (this.role == BlueGreenRole.SOURCE || roleInstanceRows == 1);
+        if (this.collectTopology.get() || this.deploymentInstances.isEmpty()
+            || localRows > 1 || (this.role == BlueGreenRole.TARGET && roleInstanceRows > 1)) {
+          this.deploymentInstances = verified ? instanceRows : Collections.emptyList();
+        }
+        if (verified && statusInfo != null && statusInfo.phase == BlueGreenPhase.CREATED) {
+          this.availableInstanceIds = availableIds;
+        }
       }
 
     } catch (SQLSyntaxErrorException sqlSyntaxErrorException) {

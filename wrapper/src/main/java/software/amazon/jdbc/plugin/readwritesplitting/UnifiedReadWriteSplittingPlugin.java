@@ -46,6 +46,7 @@ import software.amazon.jdbc.cleanup.CanReleaseResources;
 import software.amazon.jdbc.hostlistprovider.HostListProviderService;
 import software.amazon.jdbc.hostlistprovider.StaticHostListProvider;
 import software.amazon.jdbc.plugin.AbstractConnectionPlugin;
+import software.amazon.jdbc.plugin.OpenedConnectionTracker;
 import software.amazon.jdbc.plugin.failover.FailoverSQLException;
 import software.amazon.jdbc.plugin.readwritesplitting.balancer.LoadBalancingPolicy;
 import software.amazon.jdbc.plugin.readwritesplitting.balancer.PerQueryBalancedReaderPolicy;
@@ -782,7 +783,7 @@ public abstract class UnifiedReadWriteSplittingPlugin extends AbstractConnection
     if (previousReader != null && previousReader != newReader && previousReader != cachedReader) {
       try {
         if (!previousReader.isClosed()) {
-          previousReader.close();
+          OpenedConnectionTracker.closeConnection(previousReader);
         }
       } catch (final SQLException e) {
         // Do nothing.
@@ -943,7 +944,7 @@ public abstract class UnifiedReadWriteSplittingPlugin extends AbstractConnection
     if (readerConnection != null && readerConnection != currentConnection) {
       try {
         if (!readerConnection.isClosed()) {
-          readerConnection.close();
+          OpenedConnectionTracker.closeConnection(readerConnection);
         }
       } catch (final SQLException e) {
         // Do nothing.
@@ -959,7 +960,7 @@ public abstract class UnifiedReadWriteSplittingPlugin extends AbstractConnection
     if (writerConn != null && writerConn != currentConnection) {
       try {
         if (!writerConn.isClosed()) {
-          writerConn.close();
+          OpenedConnectionTracker.closeConnection(writerConn);
         }
       } catch (final SQLException e) {
         // Do nothing.

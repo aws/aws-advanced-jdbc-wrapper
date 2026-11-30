@@ -40,6 +40,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import software.amazon.jdbc.cleanup.CanReleaseResources;
 import software.amazon.jdbc.dialect.Dialect;
+import software.amazon.jdbc.plugin.OpenedConnectionTracker;
+import software.amazon.jdbc.plugin.bluegreen.BlueGreenConnectionPools;
 import software.amazon.jdbc.targetdriverdialect.ConnectInfo;
 import software.amazon.jdbc.targetdriverdialect.TargetDriverDialect;
 import software.amazon.jdbc.util.HikariCPSQLException;
@@ -327,10 +329,12 @@ public class HikariPooledConnectionProvider implements PooledConnectionProvider,
     final HostSpec finalHostSpec = connectionHostSpec;
     dialect.prepareConnectProperties(copy, protocol, finalHostSpec, true);
 
+    final Pair<String, Object> poolKey =
+        Pair.create(hostSpec.getUrl(), BlueGreenConnectionPools.scopeKey(getPoolKey(finalHostSpec, copy)));
     final HikariDataSource ds;
     try {
       ds = (HikariDataSource) HikariPoolsHolder.databasePools.computeIfAbsent(
-          Pair.create(hostSpec.getUrl(), getPoolKey(finalHostSpec, copy)),
+          poolKey,
           (lambdaPoolKey) -> createHikariDataSource(protocol, finalHostSpec, copy, targetDriverDialect),
           poolExpirationCheckNanos
       );
@@ -345,11 +349,30 @@ public class HikariPooledConnectionProvider implements PooledConnectionProvider,
           e);
     }
 
+    BlueGreenConnectionPools.track(HikariDataSource.class, ds, pool -> {
+      pool.getHikariConfigMXBean().setMinimumIdle(0);
+      drainRetiredPool(poolKey, pool);
+    });
     ds.setPassword(copy.getProperty(PropertyDefinition.PASSWORD.name));
 
     final Connection connection = ds.getConnection();
     pooledConnections.put(connection, ds);
     return new ConnectionInfo(connection, true);
+  }
+
+  private static void drainRetiredPool(final Pair<String, Object> key, final HikariDataSource pool) {
+    if (pool.isClosed()) {
+      return;
+    }
+    final HikariPoolMXBean manager = pool.getHikariPoolMXBean();
+    // No further checkouts can start on this generation. Closing is safe once all leases are back.
+    if (manager == null || manager.getActiveConnections() == 0) {
+      HikariPoolsHolder.databasePools.remove(key);
+      return;
+    }
+    manager.softEvictConnections();
+    // HikariCP 4 can recycle a marked lease until the next checkout, which this retired pool will never see.
+    OpenedConnectionTracker.retryBlueGreenPoolCleanup(() -> drainRetiredPool(key, pool));
   }
 
   /**

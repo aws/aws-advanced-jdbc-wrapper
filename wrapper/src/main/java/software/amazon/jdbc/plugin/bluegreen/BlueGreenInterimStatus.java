@@ -32,6 +32,10 @@ public class BlueGreenInterimStatus {
   public String version;
   public int port;
   public List<HostSpec> startTopology;
+  // Single-instance RDS reports physical IDs in deployment metadata independently of its URL topology.
+  @Nullable List<HostSpec> deploymentInstances;
+  // IDs from AVAILABLE instance rows in the latest poll; null when the role did not confirm AVAILABLE.
+  @Nullable List<String> availableInstanceIds;
   public List<HostSpec> currentTopology;
   public Map<String, Optional<String>> startIpAddressesByHostMap;
   public Map<String, Optional<String>> currentIpAddressesByHostMap;
@@ -73,6 +77,10 @@ public class BlueGreenInterimStatus {
     this.allStartTopologyEndpointsRemoved = allStartTopologyEndpointsRemoved;
     this.allTopologyChanged = allTopologyChanged;
     this.endpointUnreachable = endpointUnreachable;
+  }
+
+  List<HostSpec> getConnectionHosts() {
+    return this.deploymentInstances != null ? this.deploymentInstances : this.startTopology;
   }
 
   @Override
@@ -166,6 +174,22 @@ public class BlueGreenInterimStatus {
                 .map(x -> x.getKey() + x.getValue())
                 .sorted(Comparator.comparing(x -> x))
                 .collect(Collectors.joining(",")));
+    return result;
+  }
+
+  int getGraceHashCode() {
+    int result = this.getCustomHashCode();
+    if (this.startTopology != null) {
+      result = this.getValueHash(result, this.startTopology.stream()
+          .map(host -> host.getHostAndPort() + "=" + host.getHostId()).sorted().collect(Collectors.joining(",")));
+    }
+    if (this.deploymentInstances != null) {
+      result = this.getValueHash(result, this.deploymentInstances.stream()
+          .map(host -> host.getHostAndPort() + "=" + host.getHostId()).sorted().collect(Collectors.joining(",")));
+    }
+    if (this.availableInstanceIds != null) {
+      result = this.getValueHash(result, this.availableInstanceIds.stream().sorted().collect(Collectors.joining(",")));
+    }
     return result;
   }
 

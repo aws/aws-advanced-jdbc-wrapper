@@ -19,13 +19,16 @@ package software.amazon.jdbc.plugin.bluegreen.routing;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.Properties;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import software.amazon.jdbc.ConnectionPlugin;
 import software.amazon.jdbc.HostSpec;
 import software.amazon.jdbc.JdbcCallable;
 import software.amazon.jdbc.PluginService;
+import software.amazon.jdbc.plugin.bluegreen.BlueGreenConnectionPlugin;
 import software.amazon.jdbc.plugin.bluegreen.BlueGreenRole;
+import software.amazon.jdbc.plugin.bluegreen.BlueGreenStatus;
 import software.amazon.jdbc.util.storage.StorageService;
 
 public abstract class BaseConnectRouting extends BaseRouting implements ConnectRouting {
@@ -38,6 +41,27 @@ public abstract class BaseConnectRouting extends BaseRouting implements ConnectR
   public BaseConnectRouting(@Nullable String hostAndPort, @Nullable BlueGreenRole role) {
     this.hostAndPort = hostAndPort == null ? null : hostAndPort.toLowerCase();
     this.role = role;
+  }
+
+  protected static @Nullable Long sharedConnectDeadline(final ConnectionPlugin plugin) {
+    return plugin instanceof BlueGreenConnectionPlugin
+        ? ((BlueGreenConnectionPlugin) plugin).getConnectDeadlineNano() : null;
+  }
+
+  protected boolean connectTimedOut(final long localDeadline, final @Nullable Long sharedDeadline) {
+    return sharedDeadline == null ? this.getNanoTime() > localDeadline : sharedDeadline - this.getNanoTime() <= 0;
+  }
+
+  protected void delayConnectPoll(final @Nullable Long sharedDeadline, final BlueGreenStatus status,
+      final StorageService storageService, final String bgdId) throws InterruptedException {
+    final long pollMs = 100L;
+    if (sharedDeadline == null) {
+      this.delay(pollMs, status, storageService, bgdId);
+    } else {
+      final long now = this.getNanoTime();
+      this.delayUntil(now + Math.min(TimeUnit.MILLISECONDS.toNanos(pollMs), sharedDeadline - now),
+          status, storageService, bgdId);
+    }
   }
 
   @Override

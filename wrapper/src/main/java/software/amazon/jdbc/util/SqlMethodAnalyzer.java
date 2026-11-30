@@ -53,6 +53,19 @@ public class SqlMethodAnalyzer {
           JdbcMethod.PREPAREDSTATEMENT_EXECUTEUPDATE.methodName
       )));
 
+  private static final Set<String> GRACE_EXECUTE_SQL_METHOD_NAMES;
+
+  static {
+    final Set<String> methods = new HashSet<>(EXECUTE_SQL_METHOD_NAMES);
+    Collections.addAll(methods,
+        JdbcMethod.CALLABLESTATEMENT_EXECUTEBATCH.methodName,
+        JdbcMethod.CALLABLESTATEMENT_EXECUTELARGEUPDATE.methodName,
+        JdbcMethod.PREPAREDSTATEMENT_EXECUTEBATCH.methodName,
+        JdbcMethod.PREPAREDSTATEMENT_EXECUTELARGEUPDATE.methodName,
+        JdbcMethod.STATEMENT_EXECUTEBATCH.methodName);
+    GRACE_EXECUTE_SQL_METHOD_NAMES = Collections.unmodifiableSet(methods);
+  }
+
   private static final String AUTOCOMMIT_KEYWORD = "AUTOCOMMIT";
   private static final String SET_AUTOCOMMIT_PREFIX = "SET " + AUTOCOMMIT_KEYWORD;
 
@@ -133,6 +146,18 @@ public class SqlMethodAnalyzer {
   public static final SqlStatementAnalysis NO_STATEMENT =
       new SqlStatementAnalysis(false, false, false, false, false, null);
 
+  private final boolean trackExecutionsWithoutSql;
+  private final Set<String> executeSqlMethods;
+
+  public SqlMethodAnalyzer() {
+    this(false);
+  }
+
+  public SqlMethodAnalyzer(final boolean trackExecutionsWithoutSql) {
+    this.trackExecutionsWithoutSql = trackExecutionsWithoutSql;
+    this.executeSqlMethods = trackExecutionsWithoutSql ? GRACE_EXECUTE_SQL_METHOD_NAMES : EXECUTE_SQL_METHOD_NAMES;
+  }
+
   /**
    * Analyzes the SQL of a JDBC call once, so the result can be handed to every question about it.
    *
@@ -181,7 +206,12 @@ public class SqlMethodAnalyzer {
    */
   public boolean doesOpenTransaction(final Connection conn, final String methodName,
       final @Nullable Object[] args, final SqlStatementAnalysis analysis) {
-    if (!(EXECUTE_SQL_METHOD_NAMES.contains(methodName) && args != null && args.length >= 1)) {
+    final boolean sqlUnavailable = args == null || args.length == 0;
+    if (!this.executeSqlMethods.contains(methodName) || (sqlUnavailable && !this.trackExecutionsWithoutSql)) {
+      return false;
+    }
+    if (sqlUnavailable && methodName.startsWith("Statement.")
+        && !JdbcMethod.STATEMENT_EXECUTEBATCH.methodName.equals(methodName)) {
       return false;
     }
 
@@ -196,7 +226,7 @@ public class SqlMethodAnalyzer {
       return false;
     }
 
-    return !autocommit && analysis.isDml();
+    return !autocommit && (sqlUnavailable || analysis.isDml());
   }
 
   private String getFirstSqlStatement(final String sql) {
@@ -468,7 +498,7 @@ public class SqlMethodAnalyzer {
   public boolean isStatementSettingAutoCommit(
       final String methodName, final SqlStatementAnalysis analysis) {
     return analysis.isPresent()
-        && EXECUTE_SQL_METHOD_NAMES.contains(methodName)
+        && this.executeSqlMethods.contains(methodName)
         && analysis.isSettingAutoCommit();
   }
 
@@ -487,7 +517,7 @@ public class SqlMethodAnalyzer {
    * @return whether the call might be a {@code SET AUTOCOMMIT} statement.
    */
   public boolean mayBeStatementSettingAutoCommit(final String methodName, final @Nullable Object[] args) {
-    if (args == null || args.length < 1 || !EXECUTE_SQL_METHOD_NAMES.contains(methodName)) {
+    if (args == null || args.length < 1 || !this.executeSqlMethods.contains(methodName)) {
       return false;
     }
     return containsIgnoreCase(String.valueOf(args[0]), AUTOCOMMIT_KEYWORD);

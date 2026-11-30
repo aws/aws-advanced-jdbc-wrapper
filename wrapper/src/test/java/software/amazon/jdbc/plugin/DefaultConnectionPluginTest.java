@@ -43,9 +43,13 @@ import java.util.function.Supplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import software.amazon.jdbc.ConnectionInfo;
+import software.amazon.jdbc.ConnectionPlugin;
+import software.amazon.jdbc.ConnectionPluginChainBuilder;
 import software.amazon.jdbc.ConnectionProvider;
 import software.amazon.jdbc.ConnectionProviderManager;
 import software.amazon.jdbc.HostRole;
@@ -53,9 +57,13 @@ import software.amazon.jdbc.HostSpec;
 import software.amazon.jdbc.JdbcCallable;
 import software.amazon.jdbc.PluginManagerService;
 import software.amazon.jdbc.PluginService;
+import software.amazon.jdbc.PooledConnectionProvider;
+import software.amazon.jdbc.plugin.bluegreen.BlueGreenConnectionPlugin;
+import software.amazon.jdbc.plugin.bluegreen.BlueGreenConnectionPools;
 import software.amazon.jdbc.targetdriverdialect.TargetDriverDialect;
 import software.amazon.jdbc.util.FullServicesContainer;
 import software.amazon.jdbc.util.ImportantEventService;
+import software.amazon.jdbc.util.Pair;
 import software.amazon.jdbc.util.telemetry.GaugeCallable;
 import software.amazon.jdbc.util.telemetry.TelemetryContext;
 import software.amazon.jdbc.util.telemetry.TelemetryCounter;
@@ -181,6 +189,28 @@ class DefaultConnectionPluginTest {
     verify(pluginManagerService, times(2)).setInTransaction(false);
   }
 
+  @ParameterizedTest
+  @CsvSource({"bg,,true,false", "bg,0,true,false", "bg,100,false,false", "'',100,true,false", "bg,100,true,true"})
+  void preparedQueryWithoutSqlIsTrackedOnlyWithBlueGreenGrace(
+      final String plugins, final String grace, final boolean dropConnections, final boolean tracks)
+      throws SQLException {
+    final Properties props = new Properties();
+    props.setProperty("wrapperPlugins", plugins);
+    props.setProperty("bgDropBlueConnections", Boolean.toString(dropConnections));
+    if (grace != null) {
+      props.setProperty("bgDropBlueConnectionsGraceMs", grace);
+    }
+    when(servicesContainer.getPluginManagerService()).thenReturn(pluginManagerService);
+    final List<ConnectionPlugin> chain = new ConnectionPluginChainBuilder()
+        .getPlugins(servicesContainer, connectionProvider, null, props, null);
+    when(pluginService.getCurrentConnection()).thenReturn(conn);
+    when(conn.getAutoCommit()).thenReturn(false);
+    chain.get(chain.size() - 1).execute(Void.class, SQLException.class, mockStatement,
+        "PreparedStatement.executeQuery", mockSqlFunction, null);
+    verify(pluginManagerService, times(tracks ? 1 : 0)).setInTransaction(true);
+    verify(conn, times(tracks ? 1 : 0)).getAutoCommit();
+  }
+
   @Test
   void testExecute_tracksDmlWithAutoCommitOff_whenDriverReportsNothing() throws SQLException {
     when(pluginService.getCurrentConnection()).thenReturn(conn);
@@ -301,6 +331,23 @@ class DefaultConnectionPluginTest {
     plugin.connect("anyProtocol", mockHostSpec, new Properties(), true, mockConnectFunction);
     verify(connectionProvider, atLeastOnce()).connect(anyString(), any(), any(), any(), any());
     verify(mockConnectionProviderManager, atLeastOnce()).initConnection(any(), anyString(), any(), any());
+  }
+
+  @Test
+  void pooledCheckoutUsesTheBlueGreenGenerationOnlyForThisConnect() throws SQLException {
+    final PooledConnectionProvider pooled = mock(PooledConnectionProvider.class);
+    when(mockConnectionProviderManager.getConnectionProvider(anyString(), any(), any())).thenReturn(pooled);
+    final BlueGreenConnectionPlugin bg = mock(BlueGreenConnectionPlugin.class);
+    when(pluginService.getPlugin(BlueGreenConnectionPlugin.class)).thenReturn(bg);
+    final BlueGreenConnectionPools generation = new BlueGreenConnectionPools(5);
+    when(bg.getConnectionPools()).thenReturn(generation);
+    when(pooled.connect(anyString(), any(), any(), any(), any())).thenAnswer(invocation -> {
+      assertEquals(Pair.create(generation, "user"), BlueGreenConnectionPools.scopeKey("user"));
+      return new ConnectionInfo(conn, true);
+    });
+
+    assertEquals(conn, plugin.connect("anyProtocol", mockHostSpec, new Properties(), true, mockConnectFunction));
+    assertEquals("user", BlueGreenConnectionPools.scopeKey("user"));
   }
 
   @Test

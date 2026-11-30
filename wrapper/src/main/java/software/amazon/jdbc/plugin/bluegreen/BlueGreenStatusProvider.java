@@ -47,6 +47,7 @@ import software.amazon.jdbc.dialect.BlueGreenDialect;
 import software.amazon.jdbc.dialect.Dialect;
 import software.amazon.jdbc.hostavailability.SimpleHostAvailabilityStrategy;
 import software.amazon.jdbc.plugin.OpenedConnectionTracker;
+import software.amazon.jdbc.plugin.OpenedConnectionTracker.BlueGreenRoutingUpdate;
 import software.amazon.jdbc.plugin.bluegreen.routing.ConnectRouting;
 import software.amazon.jdbc.plugin.bluegreen.routing.ExecuteRouting;
 import software.amazon.jdbc.plugin.bluegreen.routing.RejectConnectRouting;
@@ -93,7 +94,7 @@ public class BlueGreenStatusProvider {
 
   public static final AwsWrapperProperty BG_DROP_BLUE_CONNECTIONS = new AwsWrapperProperty(
       "bgDropBlueConnections", "true",
-      "If set to true, allows to drops all connections to blue cluster when Blue/Green switchover starts.");
+      "If set to true, abort tracked blue connections during a Blue/Green Deployment switchover.");
 
   public static final AwsWrapperProperty BG_DEPLOYMENT_REMOVED_GRACE_MS = new AwsWrapperProperty(
       "bgDeploymentRemovedGraceMs", "30000",
@@ -177,7 +178,11 @@ public class BlueGreenStatusProvider {
   protected final RdsUtils rdsUtils = new RdsUtils();
   protected @Nullable OpenedConnectionTracker tracker = null;
   protected final boolean dropBlueConnectionsSetting;
+  private final long dropBlueConnectionsGraceMs;
   protected boolean blueConnectionsDropped = false;
+  private boolean resetSinceBlueGrace;
+  private boolean newBlueGraceCycle;
+  private boolean retryRoutingUpdate;
 
   // initMonitoring() creates and starts the monitor threads; it only reads fields assigned earlier
   // in this constructor and publishes 'this' as a status-change callback that fires after
@@ -204,17 +209,20 @@ public class BlueGreenStatusProvider {
     this.deploymentRemovedGraceNano =
         TimeUnit.MILLISECONDS.toNanos(BG_DEPLOYMENT_REMOVED_GRACE_MS.getLong(props));
 
+    this.dropBlueConnectionsGraceMs =
+        BlueGreenConnectionPlugin.BG_DROP_BLUE_CONNECTIONS_GRACE_MS.getLong(props);
+    this.dropBlueConnectionsSetting = BG_DROP_BLUE_CONNECTIONS.getBoolean(props);
+    if (dropBlueConnectionsSetting) {
+      this.tracker = this.dropBlueConnectionsGraceMs > 0 ? OpenedConnectionTracker.forBlueGreen(this.pluginService)
+          : new OpenedConnectionTracker(this.pluginService);
+    }
+
     final Dialect dialect = this.pluginService.getDialect();
     if (dialect instanceof BlueGreenDialect) {
       this.initMonitoring();
     } else {
       LOGGER.warning(() -> Messages.get("bgd.unsupportedDialect",
           new Object[] {this.bgdId, dialect.getClass().getSimpleName()}));
-    }
-
-    this.dropBlueConnectionsSetting = BG_DROP_BLUE_CONNECTIONS.getBoolean(props);
-    if (dropBlueConnectionsSetting) {
-      this.tracker = new OpenedConnectionTracker(this.pluginService);
     }
   }
 
@@ -321,102 +329,128 @@ public class BlueGreenStatusProvider {
       final @NonNull BlueGreenInterimStatus interimStatus) {
 
     try (ResourceLock ignored = this.processStatusLock.obtain()) {
-
-      // The check has to happen under the lock, together with the work it guards. resetContext() runs
-      // on one monitor's thread while the other monitor may already be inside this method, blocked on
-      // this very lock. Stopping a monitor does not interrupt that: it waits up to five seconds for
-      // termination and the blocked thread is not terminating, so once resetContext() releases the
-      // lock the discarded monitor proceeds and writes its stale view into the freshly cleared
-      // context. That is how a deleted deployment's green node reappeared in roleByHost and
-      // hostIpAddresses and survived into the next deployment, since neither map is ever pruned.
-      if (reportingMonitor != null && this.monitors[role.getValue()] != reportingMonitor) {
-        LOGGER.finest(() -> Messages.get("bgd.statusFromDiscardedMonitor",
-            new Object[] {this.bgdId, role}));
-        return;
+      try {
+        this.processMonitorReport(reportingMonitor, role, interimStatus);
+      } catch (RuntimeException ex) {
+        if (this.retryRoutingUpdate) {
+          OpenedConnectionTracker.failBlueGreenRouting(this.bgdId);
+        }
+        throw ex;
       }
+    }
+  }
 
-      // Detect changes
-      int statusHash = interimStatus.getCustomHashCode();
-      int contextHash = this.getContextHash();
-      if (this.interimStatusHashes[role.getValue()] == statusHash
-          && this.lastContextHash == contextHash) {
-        // no changes detected
+  private void processMonitorReport(final @Nullable BlueGreenStatusMonitor reportingMonitor,
+      final BlueGreenRole role, final BlueGreenInterimStatus interimStatus) {
 
-        // Even when no changes are detected, check if the switchover timer has expired.
-        // This prevents the plugin from remaining stuck in IN_PROGRESS when the monitor
-        // cannot reconnect to detect the phase change from RDS.
-        this.checkSwitchoverTimerExpiry();
+    // The check has to happen under the lock, together with the work it guards. resetContext() runs
+    // on one monitor's thread while the other monitor may already be inside this method, blocked on
+    // this very lock. Stopping a monitor does not interrupt that: it waits up to five seconds for
+    // termination and the blocked thread is not terminating, so once resetContext() releases the
+    // lock the discarded monitor proceeds and writes its stale view into the freshly cleared
+    // context. That is how a deleted deployment's green node reappeared in roleByHost and
+    // hostIpAddresses and survived into the next deployment, since neither map is ever pruned.
+    if (reportingMonitor != null && this.monitors[role.getValue()] != reportingMonitor) {
+      LOGGER.finest(() -> Messages.get("bgd.statusFromDiscardedMonitor",
+          new Object[] {this.bgdId, role}));
+      return;
+    }
 
-        // Same reasoning for a deleted deployment: it is detected from how long the status
-        // information has been missing, and a deleted deployment reports an identical interim
-        // status on every tick, so this check has to keep running once changes stop arriving.
-        this.checkDeploymentRemoved();
+    // Detect changes
+    final int statusHash = this.dropBlueConnectionsSetting && this.dropBlueConnectionsGraceMs > 0
+        ? interimStatus.getGraceHashCode() : interimStatus.getCustomHashCode();
+    int contextHash = this.getContextHash();
+    if (!this.retryRoutingUpdate && this.interimStatusHashes[role.getValue()] == statusHash
+        && this.lastContextHash == contextHash) {
+      // no changes detected
 
-        return;
-      }
+      // Even when no changes are detected, check if the switchover timer has expired.
+      // This prevents the plugin from remaining stuck in IN_PROGRESS when the monitor
+      // cannot reconnect to detect the phase change from RDS.
+      this.checkSwitchoverTimerExpiry();
 
-      // There are some changes detected.
-
-      if (this.isFinishedSwitchoverStatus(interimStatus)) {
-        // Record the hash so that identical reads take the unchanged path above, but keep the status
-        // itself out of the context: storing it would let a later CREATED from the TARGET monitor be
-        // mistaken for a rollback, and its hosts and IP addresses belong to a deployment that is gone.
-        this.interimStatusHashes[role.getValue()] = statusHash;
-        this.lastContextHash = contextHash;
-        LOGGER.fine(() -> Messages.get("bgd.ignoringFinishedSwitchoverStatus",
-            new Object[] {this.bgdId, role, interimStatus.blueGreenPhase}));
-        return;
-      }
-
-      // Let's update summary status.
-
-      LOGGER.finest(() -> Messages.get("bgd.interimStatus",
-          new Object[] {this.bgdId, role, interimStatus}));
-
-      this.updatePhase(role, interimStatus);
-
-      // Store interimStatus and corresponding hash
-      this.interimStatuses[role.getValue()] = interimStatus;
-      this.interimStatusHashes[role.getValue()] = statusHash;
-      this.lastContextHash = contextHash;
-
-      // Record that the green environment has confirmed its membership of this deployment. The
-      // status was just stored, so a role that is not reporting an absent deployment is reporting a
-      // real phase. See getRoleReportingDeploymentAbsent() for why this matters.
-      if (role == BlueGreenRole.TARGET && !this.reportsDeploymentAbsent(BlueGreenRole.TARGET)) {
-        this.targetDeploymentSeen = true;
-      }
-
-      // Update map of IP addresses.
-      this.hostIpAddresses.putAll(interimStatus.startIpAddressesByHostMap);
-
-      // Update roleByHost based on provided host names.
-      interimStatus.hostNames.forEach(x -> this.roleByHost.put(x.toLowerCase(), role));
-
-      this.updateCorrespondingNodes();
-      this.updateSummaryStatus(role, interimStatus);
-      this.updateMonitors();
-      this.updateStatusCache();
-      this.logCurrentContext();
-
-      // Report a green environment the driver cannot reach. This runs before the readiness event
-      // below because it re-arms it, so that recovery is logged and not only the outage.
-      this.checkGreenReachability();
-
-      // Log a one-time readiness event once the target green topology has been recognized,
-      // so operators can confirm per-instance readiness before starting a manual switchover.
-      this.logGreenTopologyRecognized();
-
-      // Log final switchover results.
-      this.logSwitchoverFinalSummary();
-
-      this.resetContextWhenCompleted();
-
-      // Checked last so that a completed switchover is handled by resetContextWhenCompleted()
-      // above; after that call the interim statuses are cleared and this becomes a no-op.
+      // Same reasoning for a deleted deployment: it is detected from how long the status
+      // information has been missing, and a deleted deployment reports an identical interim
+      // status on every tick, so this check has to keep running once changes stop arriving.
       this.checkDeploymentRemoved();
 
+      return;
     }
+
+    // There are some changes detected.
+
+    if (this.isFinishedSwitchoverStatus(interimStatus)) {
+      // Record the hash so that identical reads take the unchanged path above, but keep the status
+      // itself out of the context: storing it would let a later CREATED from the TARGET monitor be
+      // mistaken for a rollback, and its hosts and IP addresses belong to a deployment that is gone.
+      this.interimStatusHashes[role.getValue()] = statusHash;
+      this.lastContextHash = contextHash;
+      LOGGER.fine(() -> Messages.get("bgd.ignoringFinishedSwitchoverStatus",
+          new Object[] {this.bgdId, role, interimStatus.blueGreenPhase}));
+      return;
+    }
+
+    // Let's update summary status.
+
+    LOGGER.finest(() -> Messages.get("bgd.interimStatus",
+        new Object[] {this.bgdId, role, interimStatus}));
+
+    this.retryRoutingUpdate = this.dropBlueConnectionsSetting && this.dropBlueConnectionsGraceMs > 0;
+    this.updatePhase(role, interimStatus);
+
+    if (this.resetSinceBlueGrace && (interimStatus.blueGreenPhase == BlueGreenPhase.CREATED
+        || interimStatus.blueGreenPhase == BlueGreenPhase.PREPARATION)) {
+      this.newBlueGraceCycle = true;
+    }
+    if (this.shouldStartBlueGrace()) {
+      final boolean targetBeforePromotion = role == BlueGreenRole.TARGET && interimStatus.blueGreenPhase != null
+          && interimStatus.blueGreenPhase.getValue() <= BlueGreenPhase.IN_PROGRESS.getValue();
+      this.startBlueGrace(
+          role == BlueGreenRole.SOURCE ? interimStatus : this.interimStatuses[BlueGreenRole.SOURCE.getValue()],
+          targetBeforePromotion ? interimStatus : this.interimStatuses[BlueGreenRole.TARGET.getValue()]);
+    }
+
+    // Store interimStatus and corresponding hash
+    this.interimStatuses[role.getValue()] = interimStatus;
+    this.interimStatusHashes[role.getValue()] = statusHash;
+    this.lastContextHash = contextHash;
+
+    // Record that the green environment has confirmed its membership of this deployment. The
+    // status was just stored, so a role that is not reporting an absent deployment is reporting a
+    // real phase. See getRoleReportingDeploymentAbsent() for why this matters.
+    if (role == BlueGreenRole.TARGET && !this.reportsDeploymentAbsent(BlueGreenRole.TARGET)) {
+      this.targetDeploymentSeen = true;
+    }
+
+    // Update map of IP addresses.
+    this.hostIpAddresses.putAll(interimStatus.startIpAddressesByHostMap);
+
+    // Update roleByHost based on provided host names.
+    interimStatus.hostNames.forEach(x -> this.roleByHost.put(x.toLowerCase(), role));
+
+    this.updateCorrespondingNodes();
+    this.updateSummaryStatus(role, interimStatus);
+    this.updateMonitors();
+    this.updateStatusCache();
+    this.retryRoutingUpdate = false;
+    this.logCurrentContext();
+
+    // Report a green environment the driver cannot reach. This runs before the readiness event
+    // below because it re-arms it, so that recovery is logged and not only the outage.
+    this.checkGreenReachability();
+
+    // Log a one-time readiness event once the target green topology has been recognized,
+    // so operators can confirm per-instance readiness before starting a manual switchover.
+    this.logGreenTopologyRecognized();
+
+    // Log final switchover results.
+    this.logSwitchoverFinalSummary();
+
+    this.resetContextWhenCompleted();
+
+    // Checked last so that a completed switchover is handled by resetContextWhenCompleted()
+    // above; after that call the interim statuses are cleared and this becomes a no-op.
+    this.checkDeploymentRemoved();
   }
 
   /**
@@ -483,7 +517,35 @@ public class BlueGreenStatusProvider {
     // into a local and guard so the checker can prove non-null across the storageService call.
     final BlueGreenStatus summary = this.summaryStatus;
     if (summary != null) {
-      this.storageService.set(this.bgdId, summary);
+      if (this.blueConnectionsDropped && this.dropBlueConnectionsGraceMs > 0) {
+        final BlueGreenInterimStatus source = this.interimStatuses[BlueGreenRole.SOURCE.getValue()];
+        final BlueGreenInterimStatus target = this.interimStatuses[BlueGreenRole.TARGET.getValue()];
+        // Only the RDS status view supplies durable physical IDs. Aurora names may be reused.
+        final boolean stableIds = !this.resetSinceBlueGrace && ((source != null && source.deploymentInstances != null)
+            || (target != null && target.deploymentInstances != null));
+        final boolean promoted = this.latestStatusPhase == BlueGreenPhase.POST
+            || this.latestStatusPhase == BlueGreenPhase.COMPLETED || this.releasedOnBlueDnsUpdate.get();
+        final BlueGreenRoutingUpdate update;
+        final boolean timedOut = this.latestStatusPhase == BlueGreenPhase.IN_PROGRESS
+            && summary.getCurrentPhase() == BlueGreenPhase.COMPLETED;
+        if (stableIds && promoted && !this.rollback) {
+          update = BlueGreenRoutingUpdate.PROMOTED;
+        } else if (stableIds && (this.rollback || timedOut)) {
+          update = BlueGreenRoutingUpdate.BLOCK_KNOWN_SOURCE;
+        } else {
+          update = BlueGreenRoutingUpdate.ROUTING_ONLY;
+        }
+
+        // Only AVAILABLE rows from the new monitors can restore individual sources.
+        final List<String> availableSourceIds = this.resetSinceBlueGrace
+            && this.latestStatusPhase == BlueGreenPhase.CREATED && source != null && target != null
+            && source.availableInstanceIds != null && target.availableInstanceIds != null
+            ? source.availableInstanceIds : Collections.emptyList();
+        OpenedConnectionTracker.publishBlueGreenRouting(this.bgdId, update, availableSourceIds,
+            () -> this.storageService.set(this.bgdId, summary));
+      } else {
+        this.storageService.set(this.bgdId, summary);
+      }
       this.storePhaseTime(summary.getCurrentPhase());
     }
 
@@ -627,6 +689,13 @@ public class BlueGreenStatusProvider {
   }
 
   protected void updateSummaryStatus(BlueGreenRole role, BlueGreenInterimStatus interimStatus) {
+    final BlueGreenInterimStatus source = this.interimStatuses[BlueGreenRole.SOURCE.getValue()];
+    if (this.shouldStartBlueGrace()) {
+      this.startBlueGrace(source, this.interimStatuses[BlueGreenRole.TARGET.getValue()]);
+    } else if (this.blueConnectionsDropped && !this.resetSinceBlueGrace && this.dropBlueConnectionsGraceMs > 0
+        && this.tracker != null && source != null) {
+      this.tracker.addBlueGreenHosts(this.bgdId, source.getConnectionHosts());
+    }
     // Start the switchover timer in every phase from PREPARATION onwards, not only in PREPARATION.
     // A context does not necessarily observe PREPARATION: a fast switchover can go from CREATED
     // straight to a later phase, and a context created mid-switchover (for example after a timeout
@@ -778,17 +847,27 @@ public class BlueGreenStatusProvider {
   protected void dropBlueConnections() {
     // Capture the field into a final local so its non-null narrowing survives into the lambda.
     final OpenedConnectionTracker trackerCopy = this.tracker;
-    if (!this.dropBlueConnectionsSetting || this.blueConnectionsDropped || trackerCopy == null) {
+    if (!this.dropBlueConnectionsSetting || trackerCopy == null) {
       return;
     }
 
     BlueGreenInterimStatus sourceInterimStatus = this.interimStatuses[BlueGreenRole.SOURCE.getValue()];
-    if (sourceInterimStatus == null || Utils.isNullOrEmpty(sourceInterimStatus.startTopology)) {
+    if (sourceInterimStatus == null) {
+      return;
+    }
+
+    if (this.dropBlueConnectionsGraceMs > 0) {
+      if (!this.resetSinceBlueGrace) {
+        trackerCopy.addBlueGreenHosts(this.bgdId, sourceInterimStatus.getConnectionHosts());
+      }
+      return;
+    }
+    if (this.blueConnectionsDropped || Utils.isNullOrEmpty(sourceInterimStatus.startTopology)) {
       return;
     }
 
     try {
-      sourceInterimStatus.startTopology.forEach(x -> trackerCopy.invalidateAllConnections(x));
+      sourceInterimStatus.startTopology.forEach(trackerCopy::invalidateAllConnections);
       this.phaseTimeNano.putIfAbsent("Blue connections dropped",
           new PhaseTimeInfo(Instant.now(), this.getNanoTime(), null));
     } catch (Exception ex) {
@@ -796,6 +875,46 @@ public class BlueGreenStatusProvider {
           () -> Messages.get("bgd.failedDropBlueConnections", new Object[] {this.bgdId}));
     } finally {
       this.blueConnectionsDropped = true;
+    }
+  }
+
+  private boolean shouldStartBlueGrace() {
+    // Polling can skip IN_PROGRESS on a fast switchover and first observe POST or COMPLETED.
+    return this.dropBlueConnectionsSetting && this.dropBlueConnectionsGraceMs > 0
+        && (!this.blueConnectionsDropped || this.newBlueGraceCycle)
+        && this.latestStatusPhase.getValue() >= BlueGreenPhase.IN_PROGRESS.getValue();
+  }
+
+  private void startBlueGrace(final @Nullable BlueGreenInterimStatus source,
+      final @Nullable BlueGreenInterimStatus target) {
+    final OpenedConnectionTracker trackerCopy = this.tracker;
+    if (!this.dropBlueConnectionsSetting || trackerCopy == null) {
+      return;
+    }
+    if (this.newBlueGraceCycle) {
+      if (OpenedConnectionTracker.resetCompletedBlueGreenGrace(this.bgdId)) {
+        this.blueConnectionsDropped = false;
+        this.resetSinceBlueGrace = false;
+      }
+      // A phase reported while the previous cleanup is still active is not enough to identify a
+      // different deployment. Do not let it rearm the old switchover after its deadline.
+      this.newBlueGraceCycle = false;
+    }
+    final List<HostSpec> hosts = source == null ? Collections.emptyList() : source.getConnectionHosts();
+    if (!this.blueConnectionsDropped) {
+      // Freeze the target identities at detection. Subsequent endpoint renames may reuse a source name.
+      final List<HostSpec> targetHosts = target != null && target.deploymentInstances != null
+          && (target.blueGreenPhase == BlueGreenPhase.CREATED
+          || target.blueGreenPhase == BlueGreenPhase.PREPARATION || target.blueGreenPhase == BlueGreenPhase.IN_PROGRESS)
+          ? target.deploymentInstances : Collections.emptyList();
+      trackerCopy.startBlueGreenGrace(this.bgdId, this.dropBlueConnectionsGraceMs, hosts, targetHosts);
+      this.blueConnectionsDropped = true;
+      this.resetSinceBlueGrace = false;
+      this.newBlueGraceCycle = false;
+      this.phaseTimeNano.putIfAbsent("Blue connection grace period started",
+          new PhaseTimeInfo(Instant.now(), this.getNanoTime(), null));
+    } else if (!this.resetSinceBlueGrace) {
+      trackerCopy.addBlueGreenHosts(this.bgdId, hosts);
     }
   }
 
@@ -1590,7 +1709,12 @@ public class BlueGreenStatusProvider {
     this.greenTopologyRecognizedLogged.set(false);
     this.greenUnreachableLogged.set(false);
     this.targetDeploymentSeen = false;
-    this.blueConnectionsDropped = false;
+    if (this.dropBlueConnectionsGraceMs == 0) {
+      this.blueConnectionsDropped = false;
+    } else if (this.dropBlueConnectionsSetting) {
+      this.resetSinceBlueGrace = true;
+      OpenedConnectionTracker.blueGreenMonitoringReset(this.bgdId);
+    }
 
     this.initMonitoring();
   }
@@ -1630,8 +1754,10 @@ public class BlueGreenStatusProvider {
       this.summaryStatus = this.getStatusOfCompleted();
     }
 
+    this.retryRoutingUpdate = this.dropBlueConnectionsSetting && this.dropBlueConnectionsGraceMs > 0;
     this.updateMonitors();
     this.updateStatusCache();
+    this.retryRoutingUpdate = false;
     this.logCurrentContext();
 
     // Without this the forced status is only applied, and the timeout warning repeats on every

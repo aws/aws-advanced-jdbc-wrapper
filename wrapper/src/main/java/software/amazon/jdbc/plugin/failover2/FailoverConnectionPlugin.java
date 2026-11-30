@@ -46,6 +46,7 @@ import software.amazon.jdbc.PropertyDefinition;
 import software.amazon.jdbc.hostavailability.HostAvailability;
 import software.amazon.jdbc.hostlistprovider.HostListProviderService;
 import software.amazon.jdbc.plugin.AbstractConnectionPlugin;
+import software.amazon.jdbc.plugin.OpenedConnectionTracker;
 import software.amazon.jdbc.plugin.failover.FailoverFailedSQLException;
 import software.amazon.jdbc.plugin.failover.FailoverMode;
 import software.amazon.jdbc.plugin.failover.FailoverSuccessSQLException;
@@ -567,7 +568,7 @@ public class FailoverConnectionPlugin extends AbstractConnectionPlugin implement
 
           // The role is WRITER or UNKNOWN, and we are in STRICT_READER mode, so the connection is not valid.
           remainingReaders.remove(readerCandidate);
-          candidateConn.close();
+          OpenedConnectionTracker.closeConnection(candidateConn);
           candidateConn = null;
 
           if (role == HostRole.WRITER) {
@@ -583,7 +584,7 @@ public class FailoverConnectionPlugin extends AbstractConnectionPlugin implement
         } finally {
           if (candidateConn != null) {
             try {
-              candidateConn.close();
+              OpenedConnectionTracker.closeConnection(candidateConn);
             } catch (SQLException e) {
               // Ignore
             }
@@ -617,7 +618,7 @@ public class FailoverConnectionPlugin extends AbstractConnectionPlugin implement
         }
 
         // The role is WRITER or UNKNOWN, and we are in STRICT_READER mode, so the connection is not valid.
-        candidateConn.close();
+        OpenedConnectionTracker.closeConnection(candidateConn);
         candidateConn = null;
 
         if (role == HostRole.WRITER) {
@@ -630,7 +631,7 @@ public class FailoverConnectionPlugin extends AbstractConnectionPlugin implement
       } finally {
         if (candidateConn != null) {
           try {
-            candidateConn.close();
+            OpenedConnectionTracker.closeConnection(candidateConn);
           } catch (SQLException e) {
             // Ignore
           }
@@ -750,7 +751,7 @@ public class FailoverConnectionPlugin extends AbstractConnectionPlugin implement
           && this.pluginService.getCurrentConnection() != results.getConnection()
           && results.getConnection() != null) {
         try {
-          results.getConnection().close();
+          OpenedConnectionTracker.closeConnection(results.getConnection());
         } catch (SQLException ex) {
           // do nothing
         }
@@ -782,7 +783,7 @@ public class FailoverConnectionPlugin extends AbstractConnectionPlugin implement
 
     try {
       if (!conn.isClosed()) {
-        conn.close();
+        OpenedConnectionTracker.closeConnection(conn);
       }
     } catch (final SQLException e) {
       // swallow this exception, current connection should be useless anyway.

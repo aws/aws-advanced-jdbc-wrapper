@@ -18,6 +18,7 @@ package software.amazon.jdbc.plugin.bluegreen;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -29,6 +30,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.Collections;
 import java.util.EnumMap;
 import java.util.Map;
 import java.util.Optional;
@@ -37,6 +39,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
@@ -45,7 +48,12 @@ import software.amazon.jdbc.HostSpecBuilder;
 import software.amazon.jdbc.PluginService;
 import software.amazon.jdbc.dialect.BlueGreenDialect;
 import software.amazon.jdbc.dialect.Dialect;
+import software.amazon.jdbc.dialect.RdsMysqlDialect;
+import software.amazon.jdbc.dialect.RdsPgDialect;
 import software.amazon.jdbc.hostavailability.SimpleHostAvailabilityStrategy;
+import software.amazon.jdbc.hostlistprovider.HostListProvider;
+import software.amazon.jdbc.plugin.OpenedConnectionTracker;
+import software.amazon.jdbc.util.ConnectionUrlParser;
 import software.amazon.jdbc.util.FullServicesContainer;
 
 /**
@@ -83,6 +91,131 @@ class BlueGreenStatusMonitorTest {
   @AfterEach
   void tearDown() throws Exception {
     closeable.close();
+  }
+
+  @ParameterizedTest
+  @CsvSource({"SOURCE,6d5cc64c-6935-4437-8621-cd0cc7787601", "TARGET,6d5cc64c-6935-4437-8621-cd0cc7787601",
+      "SOURCE,db-ABCDEFGHIJKLMNOP", "TARGET,db-ABCDEFGHIJKLMNOP"})
+  void identifiesOnlyTheReportingEnvironment(final BlueGreenRole role, final String databaseId) throws SQLException {
+    final Dialect dialect = databaseId.startsWith("db-") ? mock(RdsPgDialect.class) : mock(RdsMysqlDialect.class);
+    when(mockPluginService.getDialect()).thenReturn(dialect);
+    when(((BlueGreenDialect) dialect).isBlueGreenStatusAvailable(mockConnection)).thenReturn(true);
+    when(((BlueGreenDialect) dialect).getBlueGreenStatusWithIdentityQuery()).thenReturn("SELECT with_identity");
+    final String endpoint = "orders.abcdef123456.us-east-2.rds.amazonaws.com";
+    final HostSpec urlHost = ConnectionUrlParser.parseHostPortPair(endpoint,
+        () -> new HostSpecBuilder(new SimpleHostAvailabilityStrategy()));
+    final Properties props = new Properties();
+    props.setProperty("bgDropBlueConnectionsGraceMs", "10000");
+    final BlueGreenStatusMonitor monitor = new BlueGreenStatusMonitor(
+        role, "rds", urlHost, mockServicesContainer, props, Collections.emptyMap(), null);
+    monitor.connection.set(mockConnection);
+    monitor.connectionHostSpecCorrect.set(true);
+    monitor.hostListProvider = mock(HostListProvider.class);
+    monitor.startTopology = Collections.singletonList(urlHost);
+
+    final ResultSet rows = mock(ResultSet.class);
+    when(mockStatement.executeQuery()).thenReturn(rows);
+    when(rows.next()).thenReturn(true, true, false);
+    when(rows.getString("version")).thenReturn("1.0");
+    when(rows.getString("endpoint")).thenReturn(endpoint, "orders-green.abcdef123456.us-east-2.rds.amazonaws.com");
+    when(rows.getString("role")).thenReturn("BLUE_GREEN_DEPLOYMENT_SOURCE", "BLUE_GREEN_DEPLOYMENT_TARGET");
+    when(rows.getString("status")).thenReturn("AVAILABLE");
+    when(rows.getString("local_instance_id")).thenReturn(
+        role == BlueGreenRole.SOURCE ? databaseId : null, role == BlueGreenRole.TARGET ? databaseId : null);
+    monitor.collectStatus();
+
+    final BlueGreenInterimStatus status = monitor.getInterimStatus();
+    assertEquals("orders", status.startTopology.get(0).getHostId());
+    assertEquals(1, status.getConnectionHosts().size());
+    assertEquals(databaseId, status.getConnectionHosts().get(0).getHostId());
+    assertEquals(Collections.singletonList(databaseId), status.availableInstanceIds);
+    final OpenedConnectionTracker tracker = OpenedConnectionTracker.forBlueGreen(mockPluginService);
+    final HostSpec tracked = new HostSpecBuilder(new SimpleHostAvailabilityStrategy())
+        .copyFrom(urlHost).hostId(databaseId).build();
+    try {
+      tracker.populateOpenedConnectionQueue(tracked, mockConnection, false, "rds");
+      final HostSpec otherSource = new HostSpecBuilder(new SimpleHostAvailabilityStrategy())
+          .host("blue").hostId("distinct-source-id").build();
+      tracker.startBlueGreenGrace("rds", 10000,
+          role == BlueGreenRole.SOURCE ? status.getConnectionHosts() : Collections.singletonList(otherSource),
+          role == BlueGreenRole.TARGET ? status.getConnectionHosts() : Collections.emptyList());
+      assertEquals(role == BlueGreenRole.SOURCE, OpenedConnectionTracker.isBlueGreenCaptured(mockConnection, "rds"));
+      assertEquals(role == BlueGreenRole.SOURCE ? endpoint : "orders-green.abcdef123456.us-east-2.rds.amazonaws.com",
+          status.getConnectionHosts().get(0).getHost());
+    } finally {
+      OpenedConnectionTracker.releaseResources();
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void missingIdentitySupportOrConflictingRoleRowsNeverCertifyGreen(final boolean unsupported) throws SQLException {
+    final RdsMysqlDialect dialect = mock(RdsMysqlDialect.class);
+    when(mockPluginService.getDialect()).thenReturn(dialect);
+    when(dialect.isBlueGreenStatusAvailable(mockConnection)).thenReturn(true);
+    when(dialect.getBlueGreenStatusWithIdentityQuery()).thenReturn("SELECT with_identity");
+    when(dialect.getBlueGreenStatusQuery()).thenReturn("SELECT status_only");
+    if (unsupported) {
+      when(mockConnection.prepareStatement("SELECT with_identity")).thenThrow(new SQLException("unsupported"));
+    }
+    final Properties props = new Properties();
+    props.setProperty("bgDropBlueConnectionsGraceMs", "1000");
+    final BlueGreenStatusMonitor monitor = new BlueGreenStatusMonitor(
+        BlueGreenRole.TARGET, "rds", productionHostSpec, mockServicesContainer, props, Collections.emptyMap(), null);
+    monitor.connection.set(mockConnection);
+    monitor.connectionHostSpecCorrect.set(true);
+    monitor.hostListProvider = mock(HostListProvider.class);
+    final ResultSet rows = mock(ResultSet.class);
+    when(mockStatement.executeQuery()).thenReturn(rows);
+    when(rows.next()).thenReturn(true, true, false);
+    when(rows.getString("version")).thenReturn("1.0");
+    when(rows.getString("endpoint")).thenReturn("orders.abcdef123456.us-east-2.rds.amazonaws.com",
+        "orders-green.abcdef123456.us-east-2.rds.amazonaws.com");
+    when(rows.getString("role")).thenReturn("BLUE_GREEN_DEPLOYMENT_SOURCE", "BLUE_GREEN_DEPLOYMENT_TARGET");
+    when(rows.getString("status")).thenReturn("AVAILABLE");
+    when(rows.getString("local_instance_id")).thenReturn("duplicated-id");
+    monitor.collectStatus();
+    final BlueGreenInterimStatus status = monitor.getInterimStatus();
+    assertEquals(BlueGreenPhase.CREATED, status.blueGreenPhase);
+    assertTrue(status.getConnectionHosts().isEmpty());
+    assertNull(status.availableInstanceIds);
+  }
+
+  @Test
+  void recoveryUsesAvailableRowsFromTheLatestSuccessfulPoll() throws SQLException {
+    final RdsPgDialect dialect = mock(RdsPgDialect.class);
+    when(mockPluginService.getDialect()).thenReturn(dialect);
+    when(dialect.isBlueGreenStatusAvailable(mockConnection)).thenReturn(true);
+    when(dialect.getBlueGreenStatusWithIdentityQuery()).thenReturn("SELECT with_identity");
+    final Properties props = new Properties();
+    props.setProperty("bgDropBlueConnectionsGraceMs", "200");
+    final BlueGreenStatusMonitor monitor = new BlueGreenStatusMonitor(
+        BlueGreenRole.SOURCE, "rds", productionHostSpec, mockServicesContainer, props, Collections.emptyMap(), null);
+    monitor.connection.set(mockConnection);
+    monitor.connectionHostSpecCorrect.set(true);
+    monitor.hostListProvider = mock(HostListProvider.class);
+
+    final ResultSet rows = mock(ResultSet.class);
+    when(mockStatement.executeQuery()).thenReturn(rows);
+    when(rows.next()).thenReturn(true, true, false, true, true, false);
+    when(rows.getString("version")).thenReturn("1.0");
+    final String writer = "orders.abcdef123456.us-east-2.rds.amazonaws.com";
+    final String reader = "orders-reader.abcdef123456.us-east-2.rds.amazonaws.com";
+    when(rows.getString("endpoint")).thenReturn(writer, reader, writer, reader);
+    when(rows.getString("role")).thenReturn("BLUE_GREEN_DEPLOYMENT_SOURCE");
+    when(rows.getString("status")).thenReturn("AVAILABLE", "AVAILABLE", "AVAILABLE", "SWITCHOVER_IN_PROGRESS");
+    when(rows.getString("local_instance_id")).thenReturn("db-writer", null, null, "db-reader");
+    monitor.collectStatus();
+    assertEquals(Collections.singletonList("db-writer"), monitor.getInterimStatus().availableInstanceIds);
+
+    monitor.collectStatus();
+    final BlueGreenInterimStatus current = monitor.getInterimStatus();
+    assertEquals(1, current.getConnectionHosts().size());
+    assertEquals(Collections.emptyList(), current.availableInstanceIds);
+
+    monitor.connection.set(null);
+    monitor.collectStatus();
+    assertNull(monitor.getInterimStatus().availableInstanceIds);
   }
 
   /** A monitor connected to the application's endpoint, which has not chosen its cluster yet. */

@@ -16,7 +16,10 @@
 
 package software.amazon.jdbc;
 
+import com.mchange.v2.c3p0.C3P0ProxyConnection;
 import com.mchange.v2.c3p0.ComboPooledDataSource;
+import java.lang.reflect.InvocationTargetException;
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -25,12 +28,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.StringJoiner;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import software.amazon.jdbc.cleanup.CanReleaseResources;
 import software.amazon.jdbc.dialect.Dialect;
+import software.amazon.jdbc.plugin.bluegreen.BlueGreenConnectionPools;
 import software.amazon.jdbc.targetdriverdialect.ConnectInfo;
 import software.amazon.jdbc.targetdriverdialect.TargetDriverDialect;
 import software.amazon.jdbc.util.Messages;
@@ -42,6 +47,31 @@ import software.amazon.jdbc.util.storage.SlidingExpirationCache;
 
 public class C3P0PooledConnectionProvider implements PooledConnectionProvider, CanReleaseResources {
 
+  /**
+   * Aborts the physical connection while the c3p0 proxy is attached, then checks the broken lease in.
+   */
+  public static boolean abortPooledConnection(final Connection connection, final Executor executor)
+      throws SQLException {
+    if (!(connection instanceof C3P0ProxyConnection)) {
+      return false;
+    }
+    final C3P0ProxyConnection proxy = (C3P0ProxyConnection) connection;
+    try {
+      proxy.rawConnectionOperation(Connection.class.getMethod("abort", Executor.class),
+          C3P0ProxyConnection.RAW_CONNECTION, new Object[] {executor});
+    } catch (InvocationTargetException ex) {
+      final Throwable cause = ex.getCause();
+      if (cause instanceof SQLException) {
+        throw (SQLException) cause;
+      }
+      throw new SQLException("Unable to abort c3p0 connection", cause);
+    } catch (ReflectiveOperationException ex) {
+      throw new SQLException("Unable to abort c3p0 connection", ex);
+    }
+    proxy.close();
+    return true;
+  }
+
   private static final Logger LOGGER = Logger.getLogger(C3P0PooledConnectionProvider.class.getName());
 
   private static final String CONNECTION_POOL_PROPERTY_PREFIX = "cp-";
@@ -49,7 +79,7 @@ public class C3P0PooledConnectionProvider implements PooledConnectionProvider, C
   // A null shouldDisposeFunc is valid (SlidingExpirationCache stores it in a @Nullable field); only
   // the constructor parameter is typed @NonNull, so the argument is suppressed here.
   @SuppressWarnings("argument")
-  protected static final SlidingExpirationCache<String, ComboPooledDataSource> databasePools =
+  protected static final SlidingExpirationCache<Object, ComboPooledDataSource> databasePools =
       new SlidingExpirationCache<>(null, ComboPooledDataSource::close);
 
   protected static final Map<String, HostSelector> acceptedStrategies =
@@ -109,12 +139,22 @@ public class C3P0PooledConnectionProvider implements PooledConnectionProvider, C
     final Properties copy = PropertyUtils.copyProperties(props);
     dialect.prepareConnectProperties(copy, protocol, hostSpec, true);
 
+    final Object poolKey = BlueGreenConnectionPools.scopeKey(hostSpec.getUrl());
     final ComboPooledDataSource ds = databasePools.computeIfAbsent(
-        hostSpec.getUrl(),
+        poolKey,
         (key) -> createDataSource(protocol, hostSpec, copy, targetDriverDialect),
         poolExpirationCheckNanos
     );
 
+    // Leave checked-out transactions attached until their leases are returned.
+    BlueGreenConnectionPools.track(ComboPooledDataSource.class, ds, pool -> {
+      synchronized (pool) {
+        pool.resetPoolManager(false);
+        // Detach checked-out leases first, then prevent diagnostics from recreating the retired pool.
+        pool.close();
+      }
+      databasePools.remove(poolKey);
+    });
     ds.setPassword(copy.getProperty(PropertyDefinition.PASSWORD.name));
 
     return new ConnectionInfo(ds.getConnection(), true);
@@ -227,7 +267,7 @@ public class C3P0PooledConnectionProvider implements PooledConnectionProvider, C
       } catch (SQLException e) {
         // ignore
       }
-      pools.add(Pair.create(key, poolInfo));
+      pools.add(Pair.create(key.toString(), poolInfo));
     });
     state.add(Pair.create("pools", pools));
     return state;

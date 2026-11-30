@@ -19,10 +19,13 @@ package software.amazon.jdbc.plugin;
 import java.lang.ref.WeakReference;
 import java.sql.Connection;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
 import org.checkerframework.checker.nullness.qual.Nullable;
+import software.amazon.jdbc.PluginService;
 
 /**
  * A thread-safe doubly-linked list for tracking opened connections.
@@ -42,13 +45,57 @@ public class TrackedConnectionList {
   public static class Node {
     final WeakReference<Connection> connectionRef;
     final TrackedConnectionList ownerList;
+    final @Nullable WeakReference<PluginService> ownerService;
+    volatile boolean invalidateAliases;
+    final boolean pooled;
+    final long registrationNano;
+    final long registrationSequence;
+    volatile long checkedCaptureVersion;
+    final Set<String> hostKeys;
+    final @Nullable String instanceId;
+    final @Nullable String blueGreenDeploymentId;
     @Nullable Node prev;
     @Nullable Node next;
     boolean removed;
 
-    Node(final WeakReference<Connection> connectionRef, final TrackedConnectionList ownerList) {
+    Node(final WeakReference<Connection> connectionRef, final TrackedConnectionList ownerList,
+        final @Nullable WeakReference<PluginService> ownerService, final boolean pooled,
+        final long registrationNano, final long registrationSequence, final Set<String> hostKeys,
+        final @Nullable String instanceId, final @Nullable String blueGreenDeploymentId) {
       this.connectionRef = connectionRef;
       this.ownerList = ownerList;
+      this.ownerService = ownerService;
+      this.invalidateAliases = ownerService != null;
+      this.pooled = pooled;
+      this.registrationNano = registrationNano;
+      this.registrationSequence = registrationSequence;
+      this.hostKeys = hostKeys;
+      this.instanceId = instanceId;
+      this.blueGreenDeploymentId = blueGreenDeploymentId;
+    }
+
+    public boolean tracks(final @Nullable Connection connection) {
+      return connection != null && this.connectionRef.get() == connection;
+    }
+
+    public boolean isAlive() {
+      return this.connectionRef.get() != null;
+    }
+
+    public boolean isPooled() {
+      return this.pooled;
+    }
+
+    // Grace cleanup claims all aliases together. The ordinary tracker removes each list entry independently.
+    private @Nullable Connection takeConnection() {
+      if (!this.invalidateAliases) {
+        return this.connectionRef.get();
+      }
+      synchronized (this.connectionRef) {
+        final Connection connection = this.connectionRef.get();
+        this.connectionRef.clear();
+        return connection;
+      }
     }
   }
 
@@ -59,7 +106,15 @@ public class TrackedConnectionList {
    * @return the node representing this connection, for O(1) removal later
    */
   public Node add(final Connection connection) {
-    final Node node = new Node(new WeakReference<>(connection), this);
+    return addReference(new WeakReference<>(connection), null, false, 0, 0, Collections.emptySet(), null, null);
+  }
+
+  Node addReference(
+      final WeakReference<Connection> connectionRef, final @Nullable WeakReference<PluginService> ownerService,
+      final boolean pooled, final long registrationNano, final long registrationSequence, final Set<String> hostKeys,
+      final @Nullable String instanceId, final @Nullable String blueGreenDeploymentId) {
+    final Node node = new Node(connectionRef, this, ownerService, pooled, registrationNano, registrationSequence,
+        hostKeys, instanceId, blueGreenDeploymentId);
     lock.lock();
     try {
       if (tail == null) {
@@ -84,13 +139,17 @@ public class TrackedConnectionList {
    * @param node the node to remove
    */
   public void remove(final Node node) {
+    removeAndGet(node);
+  }
+
+  @Nullable Connection removeAndGet(final Node node) {
     if (node == null) {
-      return;
+      return null;
     }
     lock.lock();
     try {
       if (node.removed) {
-        return;
+        return null;
       }
       node.removed = true;
 
@@ -109,6 +168,19 @@ public class TrackedConnectionList {
       node.prev = null;
       node.next = null;
       size--;
+      return node.takeConnection();
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  // Keep nodes tracked during the grace period so normal close and failover can still remove them.
+  void collectNodes(final List<Node> snapshot) {
+    lock.lock();
+    try {
+      for (Node node = head; node != null; node = node.next) {
+        snapshot.add(node);
+      }
     } finally {
       lock.unlock();
     }
@@ -127,7 +199,7 @@ public class TrackedConnectionList {
       Node current = head;
       while (current != null) {
         current.removed = true;
-        final Connection conn = current.connectionRef.get();
+        final Connection conn = current.takeConnection();
         if (conn != null) {
           connections.add(conn);
         }
@@ -158,6 +230,9 @@ public class TrackedConnectionList {
         final Node next = current.next;
         if (predicate.test(current.connectionRef)) {
           current.removed = true;
+          if (current.invalidateAliases) {
+            current.connectionRef.clear();
+          }
           if (current.prev != null) {
             current.prev.next = current.next;
           } else {

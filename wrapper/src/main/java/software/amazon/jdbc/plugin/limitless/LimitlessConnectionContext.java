@@ -26,6 +26,7 @@ import org.checkerframework.dataflow.qual.Pure;
 import software.amazon.jdbc.ConnectionPlugin;
 import software.amazon.jdbc.HostSpec;
 import software.amazon.jdbc.JdbcCallable;
+import software.amazon.jdbc.plugin.OpenedConnectionTracker;
 
 public class LimitlessConnectionContext {
   private HostSpec hostSpec;
@@ -70,7 +71,7 @@ public class LimitlessConnectionContext {
   public void setConnection(final @NonNull Connection connection) {
     if (this.connection != null && this.connection != connection) {
       try {
-        this.connection.close();
+        OpenedConnectionTracker.closeConnection(this.connection);
       } catch (SQLException ex) {
         // ignore
       }

@@ -24,6 +24,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import software.amazon.jdbc.ConnectionPlugin;
 import software.amazon.jdbc.JdbcCallable;
 import software.amazon.jdbc.PluginService;
+import software.amazon.jdbc.plugin.OpenedConnectionTracker;
 import software.amazon.jdbc.plugin.bluegreen.BlueGreenRole;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.WrapperUtils;
@@ -54,7 +55,7 @@ public class CloseConnectionExecuteRouting extends BaseExecuteRouting {
     try {
       if (pluginService.getCurrentConnection() != null
           && !pluginService.getCurrentConnection().isClosed()) {
-        pluginService.getCurrentConnection().close();
+        OpenedConnectionTracker.closeConnection(pluginService.getCurrentConnection());
       }
 
       throw new SQLException(Messages.get("bgd.inProgressConnectionClosed"), "08001");

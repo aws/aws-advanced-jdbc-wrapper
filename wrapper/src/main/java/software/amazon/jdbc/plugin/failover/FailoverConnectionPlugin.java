@@ -44,6 +44,7 @@ import software.amazon.jdbc.PropertyDefinition;
 import software.amazon.jdbc.hostavailability.HostAvailability;
 import software.amazon.jdbc.hostlistprovider.HostListProviderService;
 import software.amazon.jdbc.plugin.AbstractConnectionPlugin;
+import software.amazon.jdbc.plugin.OpenedConnectionTracker;
 import software.amazon.jdbc.plugin.staledns.AuroraStaleDnsHelper;
 import software.amazon.jdbc.targetdriverdialect.TargetDriverDialect;
 import software.amazon.jdbc.util.FullServicesContainer;
@@ -874,7 +875,7 @@ public class FailoverConnectionPlugin extends AbstractConnectionPlugin implement
 
     try {
       if (!conn.isClosed()) {
-        conn.close();
+        OpenedConnectionTracker.closeConnection(conn);
       }
     } catch (final SQLException e) {
       // swallow this exception, current connection should be useless anyway.

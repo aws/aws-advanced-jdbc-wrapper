@@ -25,6 +25,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import software.amazon.jdbc.HostRole;
 import software.amazon.jdbc.HostSpec;
 import software.amazon.jdbc.JdbcCallable;
+import software.amazon.jdbc.plugin.OpenedConnectionTracker;
 import software.amazon.jdbc.plugin.readwritesplitting.RwSplitContext;
 import software.amazon.jdbc.plugin.readwritesplitting.cache.NanoTimeSource;
 import software.amazon.jdbc.util.Messages;
@@ -115,7 +116,7 @@ public class EndpointConnectionVerifier {
   private void closeConnection(final @Nullable Connection connection) {
     if (connection != null) {
       try {
-        connection.close();
+        OpenedConnectionTracker.closeConnection(connection);
       } catch (final SQLException ex) {
         // ignore
       }

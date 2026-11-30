@@ -51,4 +51,20 @@ public abstract class BaseRouting {
             && !Thread.currentThread().isInterrupted());
     }
   }
+
+  @SuppressWarnings("SynchronizationOnLocalVariableOrMethodParameter")
+  protected void delayUntil(long endNano, BlueGreenStatus bgStatus, StorageService storageService, String bgdId)
+      throws InterruptedException {
+    final long chunkNano = TimeUnit.MILLISECONDS.toNanos(SLEEP_CHUNK);
+    if (bgStatus == null) {
+      TimeUnit.NANOSECONDS.sleep(endNano - this.getNanoTime());
+      return;
+    }
+    do {
+      synchronized (bgStatus) {
+        TimeUnit.NANOSECONDS.timedWait(bgStatus, Math.min(chunkNano, endNano - this.getNanoTime()));
+      }
+    } while (bgStatus == storageService.get(BlueGreenStatus.class, bgdId)
+        && endNano - this.getNanoTime() > 0 && !Thread.currentThread().isInterrupted());
+  }
 }

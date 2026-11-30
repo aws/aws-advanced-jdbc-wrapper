@@ -46,6 +46,7 @@ import software.amazon.jdbc.hostavailability.HostAvailabilityStrategyFactory;
 import software.amazon.jdbc.hostlistprovider.HostListProvider;
 import software.amazon.jdbc.hostlistprovider.HostListProviderService;
 import software.amazon.jdbc.hostlistprovider.StaticHostListProvider;
+import software.amazon.jdbc.plugin.OpenedConnectionTracker;
 import software.amazon.jdbc.plugin.TrackedConnectionList;
 import software.amazon.jdbc.profile.ConfigurationProfile;
 import software.amazon.jdbc.states.SessionStateService;
@@ -83,7 +84,7 @@ public class PluginServiceImpl implements PluginService, CanReleaseResources,
   protected @Nullable HostSpec currentHostSpec;
   protected HostSpec initialConnectionHostSpec;
   protected @Nullable HostSpec routedHostSpec;
-  private boolean isInTransaction;
+  private volatile boolean isInTransaction;
   private volatile boolean isXaTransactionActive;
   private boolean isDialectConfirmed;
   private final ExceptionManager exceptionManager;
@@ -403,7 +404,7 @@ public class PluginServiceImpl implements PluginService, CanReleaseResources,
               }
 
               try {
-                oldConnection.close();
+                OpenedConnectionTracker.closeConnection(oldConnection);
               } catch (final SQLException e) {
                 // Ignore any exception
               }
@@ -730,7 +731,7 @@ public class PluginServiceImpl implements PluginService, CanReleaseResources,
 
     try {
       if (this.currentConnection != null && !this.currentConnection.isClosed()) {
-        this.currentConnection.close();
+        OpenedConnectionTracker.closeConnection(this.currentConnection);
       }
     } catch (final SQLException e) {
       // Ignore an exception

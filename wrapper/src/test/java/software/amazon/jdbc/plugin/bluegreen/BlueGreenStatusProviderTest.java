@@ -18,32 +18,49 @@ package software.amazon.jdbc.plugin.bluegreen;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.same;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.SQLTimeoutException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Properties;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import software.amazon.jdbc.HostSpec;
 import software.amazon.jdbc.HostSpecBuilder;
 import software.amazon.jdbc.PluginService;
 import software.amazon.jdbc.dialect.Dialect;
 import software.amazon.jdbc.hostavailability.SimpleHostAvailabilityStrategy;
+import software.amazon.jdbc.plugin.OpenedConnectionTracker;
 import software.amazon.jdbc.targetdriverdialect.PgTargetDriverDialect;
 import software.amazon.jdbc.util.FullServicesContainer;
 import software.amazon.jdbc.util.Pair;
@@ -87,6 +104,255 @@ class BlueGreenStatusProviderTest {
 
   private BlueGreenStatusProvider newProvider() {
     return new BlueGreenStatusProvider(mockServicesContainer, props, BGD_ID, CLUSTER_ID);
+  }
+
+  @ParameterizedTest
+  @NullSource
+  @ValueSource(strings = "0")
+  void defaultOrExplicitZeroGraceDropsBlueImmediately(final String graceMs) {
+    BlueGreenConnectionPlugin.BG_DROP_BLUE_CONNECTIONS_GRACE_MS.set(props, graceMs);
+    final BlueGreenStatusProvider provider = newProvider();
+    final OpenedConnectionTracker tracker = mock(OpenedConnectionTracker.class);
+    provider.tracker = tracker;
+    final BlueGreenInterimStatus source = collectedInterimStatus(BlueGreenPhase.IN_PROGRESS, "blue", false);
+    provider.interimStatuses[BlueGreenRole.SOURCE.getValue()] = source;
+
+    provider.dropBlueConnections();
+    verify(tracker).invalidateAllConnections(source.startTopology.get(0));
+    verifyNoMoreInteractions(tracker);
+  }
+
+  @Test
+  void newRoutingGenerationBecomesAvailableAfterTheStatusIsStored() throws Exception {
+    props.setProperty("bgDropBlueConnectionsGraceMs", "2000");
+    final TestableProvider provider = newTestableProvider();
+    final BlueGreenInterimStatus source = collectedInterimStatus(BlueGreenPhase.IN_PROGRESS, "blue", false);
+    try {
+      doAnswer(invocation -> {
+        assertThrows(SQLTimeoutException.class, () -> OpenedConnectionTracker.awaitBlueGreenRouting(
+            BGD_ID, System.nanoTime()));
+        return null;
+      }).when(mockStorageService).set(eq(BGD_ID), any(BlueGreenStatus.class));
+
+      provider.prepareStatus(BlueGreenRole.SOURCE, source);
+      verify(mockStorageService).set(eq(BGD_ID), any(BlueGreenStatus.class));
+      assertTrue(OpenedConnectionTracker.awaitBlueGreenRouting(BGD_ID, System.nanoTime()).getRoutingVersion() > 0);
+    } finally {
+      OpenedConnectionTracker.releaseResources();
+    }
+  }
+
+  @Test
+  void failedPublicationWakesConnectsAndAnIdenticalReportCanRecover() throws Exception {
+    props.setProperty("bgDropBlueConnectionsGraceMs", "2000");
+    final TestableProvider provider = newTestableProvider();
+    final BlueGreenInterimStatus source = collectedInterimStatus(BlueGreenPhase.IN_PROGRESS, "blue", false);
+    try {
+      org.mockito.Mockito.doThrow(new IllegalStateException("storage unavailable")).doNothing()
+          .when(mockStorageService).set(eq(BGD_ID), any(BlueGreenStatus.class));
+      assertThrows(IllegalStateException.class, () -> provider.prepareStatus(BlueGreenRole.SOURCE, source));
+      final SQLException failure = assertThrows(SQLException.class, () -> OpenedConnectionTracker.awaitBlueGreenRouting(
+          BGD_ID, System.nanoTime() + TimeUnit.MINUTES.toNanos(1)));
+      assertEquals("08001", failure.getSQLState());
+      provider.prepareStatus(BlueGreenRole.SOURCE, source);
+      assertTrue(OpenedConnectionTracker.awaitBlueGreenRouting(BGD_ID, System.nanoTime()).getRoutingVersion() > 0);
+    } finally {
+      OpenedConnectionTracker.releaseResources();
+    }
+  }
+
+  @Test
+  void positiveGraceSchedulesOnceAndAllowsPhaseChanges() {
+    props.setProperty("bgDropBlueConnectionsGraceMs", "200");
+    final TestableProvider provider = newTestableProvider();
+    final OpenedConnectionTracker tracker = mock(OpenedConnectionTracker.class);
+    provider.tracker = tracker;
+    final BlueGreenInterimStatus source = collectedInterimStatus(BlueGreenPhase.IN_PROGRESS, "blue", false);
+    source.deploymentInstances = Collections.singletonList(new HostSpecBuilder(new SimpleHostAvailabilityStrategy())
+        .copyFrom(source.startTopology.get(0)).hostId("123456789").build());
+    provider.interimStatuses[BlueGreenRole.SOURCE.getValue()] = source;
+
+    provider.latestStatusPhase = BlueGreenPhase.IN_PROGRESS;
+    provider.updateSummaryStatus(BlueGreenRole.SOURCE, source);
+    assertTrue(provider.phaseTimeNano.containsKey("Blue connection grace period started"));
+    assertFalse(provider.summaryStatus.getExecuteRouting().isEmpty());
+    provider.updateSummaryStatus(BlueGreenRole.SOURCE, source);
+    provider.latestStatusPhase = BlueGreenPhase.POST;
+    provider.updateSummaryStatus(BlueGreenRole.SOURCE, source);
+    assertEquals(BlueGreenPhase.POST, provider.summaryStatus.getCurrentPhase());
+    provider.latestStatusPhase = BlueGreenPhase.COMPLETED;
+    provider.blueDnsUpdateCompleted = true;
+    provider.greenDnsRemoved = true;
+    provider.updateSummaryStatus(BlueGreenRole.SOURCE, source);
+    assertEquals(BlueGreenPhase.COMPLETED, provider.summaryStatus.getCurrentPhase());
+
+    provider.resetContext();
+    provider.interimStatuses[BlueGreenRole.SOURCE.getValue()] = source;
+    provider.latestStatusPhase = BlueGreenPhase.IN_PROGRESS;
+    provider.updateSummaryStatus(BlueGreenRole.SOURCE, source);
+
+    verify(tracker).startBlueGreenGrace(
+        eq(BGD_ID), eq(200L), same(source.deploymentInstances), eq(Collections.emptyList()));
+    verify(tracker, atLeastOnce()).addBlueGreenHosts(eq(BGD_ID), same(source.deploymentInstances));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"POST", "COMPLETED"})
+  void observedPromotionAfterPreparationRetiresBlueWhenInProgressWasMissed(final String phase) throws Exception {
+    props.setProperty("bgDropBlueConnectionsGraceMs", "20");
+    final TestableProvider provider = newTestableProvider();
+    final Connection blue = mock(Connection.class);
+    final BlueGreenInterimStatus before = collectedInterimStatus(BlueGreenPhase.PREPARATION, "blue", false);
+    final OpenedConnectionTracker tracker = OpenedConnectionTracker.forBlueGreen(mockPluginService);
+    try {
+      provider.prepareStatus(BlueGreenRole.SOURCE, before);
+      tracker.populateOpenedConnectionQueue(before.startTopology.get(0), blue, false, BGD_ID);
+      final BlueGreenInterimStatus promoted = collectedInterimStatus(BlueGreenPhase.valueOf(phase), "blue", false);
+      provider.prepareStatus(BlueGreenRole.SOURCE, promoted);
+      verify(blue, timeout(5000)).abort(any());
+    } finally {
+      OpenedConnectionTracker.releaseResources();
+    }
+  }
+
+  @Test
+  void monitorResetAndRepeatedDetectionDoNotRestartTheDeadline() throws Exception {
+    props.setProperty("bgDropBlueConnectionsGraceMs", "1500");
+    final TestableProvider provider = newTestableProvider();
+    final OpenedConnectionTracker tracker = OpenedConnectionTracker.forBlueGreen(mockPluginService);
+    provider.tracker = tracker;
+    final BlueGreenInterimStatus source = collectedInterimStatus(BlueGreenPhase.IN_PROGRESS, "blue", false);
+    final Connection connection = mock(Connection.class);
+    final CountDownLatch aborted = new CountDownLatch(1);
+    doAnswer(invocation -> {
+      aborted.countDown();
+      return null;
+    }).when(connection).abort(any());
+    tracker.populateOpenedConnectionQueue(source.startTopology.get(0), connection);
+    try {
+      provider.interimStatuses[BlueGreenRole.SOURCE.getValue()] = source;
+      provider.latestStatusPhase = BlueGreenPhase.IN_PROGRESS;
+      provider.updateSummaryStatus(BlueGreenRole.SOURCE, source);
+      Thread.sleep(700);
+      provider.resetContext();
+      provider.interimStatuses[BlueGreenRole.SOURCE.getValue()] = source;
+      provider.latestStatusPhase = BlueGreenPhase.IN_PROGRESS;
+      provider.updateSummaryStatus(BlueGreenRole.SOURCE, source);
+      assertTrue(aborted.await(1100, TimeUnit.MILLISECONDS));
+      verify(connection).abort(any());
+    } finally {
+      OpenedConnectionTracker.releaseResources();
+    }
+  }
+
+  @Test
+  void monitorResetDoesNotClassifyNewSourceTopologyAsOldBlue() throws Exception {
+    props.setProperty("bgDropBlueConnectionsGraceMs", "150");
+    final TestableProvider provider = newTestableProvider();
+    final OpenedConnectionTracker tracker = OpenedConnectionTracker.forBlueGreen(mockPluginService);
+    provider.tracker = tracker;
+    final BlueGreenInterimStatus target = collectedInterimStatus(BlueGreenPhase.IN_PROGRESS, "green", false);
+    final Connection green = mock(Connection.class);
+    tracker.populateOpenedConnectionQueue(target.startTopology.get(0), green);
+    try {
+      provider.latestStatusPhase = BlueGreenPhase.IN_PROGRESS;
+      provider.updateSummaryStatus(BlueGreenRole.TARGET, target);
+      provider.resetContext();
+      provider.interimStatuses[BlueGreenRole.SOURCE.getValue()] = target;
+      provider.latestStatusPhase = BlueGreenPhase.IN_PROGRESS;
+      provider.updateSummaryStatus(BlueGreenRole.SOURCE, target);
+      Thread.sleep(300);
+      verify(green, org.mockito.Mockito.never()).abort(any());
+    } finally {
+      OpenedConnectionTracker.releaseResources();
+    }
+  }
+
+  @Test
+  void stalePreparationDuringGraceDoesNotRearmTheOldSwitchoverAfterExpiry() throws Exception {
+    props.setProperty("bgDropBlueConnectionsGraceMs", "400");
+    final TestableProvider provider = newTestableProvider();
+    final OpenedConnectionTracker tracker = OpenedConnectionTracker.forBlueGreen(mockPluginService);
+    provider.tracker = tracker;
+    final BlueGreenInterimStatus source = collectedInterimStatus(BlueGreenPhase.IN_PROGRESS, "blue", false);
+    final BlueGreenInterimStatus stalePreparation =
+        collectedInterimStatus(BlueGreenPhase.PREPARATION, "green", false);
+    final Connection oldConnection = mock(Connection.class);
+    final CountDownLatch oldAborted = new CountDownLatch(1);
+    doAnswer(invocation -> {
+      oldAborted.countDown();
+      return null;
+    }).when(oldConnection).abort(any());
+    tracker.populateOpenedConnectionQueue(source.startTopology.get(0), oldConnection);
+    try {
+      provider.interimStatuses[BlueGreenRole.SOURCE.getValue()] = source;
+      provider.latestStatusPhase = BlueGreenPhase.IN_PROGRESS;
+      provider.updateSummaryStatus(BlueGreenRole.SOURCE, source);
+      provider.resetContext();
+      provider.prepareStatus(BlueGreenRole.TARGET, stalePreparation);
+      provider.prepareStatus(BlueGreenRole.SOURCE, source);
+      assertTrue(oldAborted.await(3, TimeUnit.SECONDS));
+
+      final Connection laterConnection = mock(Connection.class);
+      tracker.populateOpenedConnectionQueue(source.startTopology.get(0), laterConnection);
+      provider.allGreenNodesChangedName.set(true);
+      provider.prepareStatus(BlueGreenRole.SOURCE, source);
+      Thread.sleep(700);
+      verify(laterConnection, org.mockito.Mockito.never()).abort(any());
+    } finally {
+      OpenedConnectionTracker.releaseResources();
+    }
+  }
+
+  @Test
+  void sourceTopologyCanArriveAfterAResetThatPrecedesTheGracePeriod() {
+    props.setProperty("bgDropBlueConnectionsGraceMs", "1000");
+    final TestableProvider provider = newTestableProvider();
+    final OpenedConnectionTracker tracker = mock(OpenedConnectionTracker.class);
+    provider.tracker = tracker;
+    final BlueGreenInterimStatus target = collectedInterimStatus(BlueGreenPhase.IN_PROGRESS, "green", false);
+    final BlueGreenInterimStatus source = collectedInterimStatus(BlueGreenPhase.IN_PROGRESS, "blue", false);
+    provider.resetContext();
+    provider.latestStatusPhase = BlueGreenPhase.IN_PROGRESS;
+    provider.interimStatuses[BlueGreenRole.TARGET.getValue()] = target;
+    provider.updateSummaryStatus(BlueGreenRole.TARGET, target);
+    provider.interimStatuses[BlueGreenRole.SOURCE.getValue()] = source;
+    provider.updateSummaryStatus(BlueGreenRole.SOURCE, source);
+    verify(tracker).startBlueGreenGrace(BGD_ID, 1000L, Collections.emptyList(), Collections.emptyList());
+    verify(tracker, atLeastOnce()).addBlueGreenHosts(BGD_ID, source.startTopology);
+  }
+
+  @Test
+  void disabledDropSkipsGracePeriod() {
+    BlueGreenStatusProvider.BG_DROP_BLUE_CONNECTIONS.set(props, "false");
+    BlueGreenConnectionPlugin.BG_DROP_BLUE_CONNECTIONS_GRACE_MS.set(props, "200");
+    final BlueGreenStatusProvider provider = newProvider();
+    final OpenedConnectionTracker tracker = mock(OpenedConnectionTracker.class);
+    provider.tracker = tracker;
+    provider.interimStatuses[BlueGreenRole.SOURCE.getValue()] =
+        collectedInterimStatus(BlueGreenPhase.IN_PROGRESS, "blue", false);
+    provider.dropBlueConnections();
+    verifyNoInteractions(tracker);
+  }
+
+  @Test
+  void rejectsNegativeDropGrace() {
+    props.setProperty("bgDropBlueConnectionsGraceMs", "-1");
+    assertThrows(IllegalArgumentException.class, () -> new BlueGreenConnectionPlugin(mockServicesContainer, props));
+    assertThrows(IllegalArgumentException.class, this::newProvider);
+  }
+
+  @Test
+  void onlyGraceMonitoringTreatsAPhysicalIdChangeAsANewStatus() {
+    final BlueGreenInterimStatus status = collectedInterimStatus(BlueGreenPhase.PREPARATION, "blue", false);
+    status.startTopology = Collections.singletonList(new HostSpecBuilder(new SimpleHostAvailabilityStrategy())
+        .host("blue.example.com").hostId("first").build());
+    final int originalHash = status.getCustomHashCode();
+    final int graceHash = status.getGraceHashCode();
+    status.startTopology = Collections.singletonList(new HostSpecBuilder(new SimpleHostAvailabilityStrategy())
+        .host("blue.example.com").hostId("second").build());
+    assertEquals(originalHash, status.getCustomHashCode());
+    assertNotEquals(graceHash, status.getGraceHashCode());
   }
 
   private BlueGreenInterimStatus interimStatus(final BlueGreenPhase phase) {
@@ -785,6 +1051,140 @@ class BlueGreenStatusProviderTest {
         argThat((BlueGreenStatus status) -> status.getCurrentPhase() == BlueGreenPhase.COMPLETED));
     assertEquals(1, provider.initMonitoringCount);
     assertEquals(BlueGreenPhase.NOT_CREATED, provider.latestStatusPhase);
+  }
+
+  @Test
+  void timeoutRejectsOnlyKnownBlueUntilTheMonitorsConfirmItsReturn() throws Exception {
+    props.setProperty("bgDropBlueConnectionsGraceMs", "200");
+    final TestableProvider provider = newTestableProvider();
+    final OpenedConnectionTracker tracker = OpenedConnectionTracker.forBlueGreen(mockPluginService);
+    final HostSpec blue = new HostSpecBuilder(new SimpleHostAvailabilityStrategy())
+        .host("orders").hostId("db-original").build();
+    final HostSpec oldReader = new HostSpecBuilder(new SimpleHostAvailabilityStrategy())
+        .host("orders-reader").hostId("db-old-reader").build();
+    final HostSpec green = new HostSpecBuilder(new SimpleHostAvailabilityStrategy())
+        .host("orders-green").hostId("db-target").build();
+    final HostSpec replacement = new HostSpecBuilder(new SimpleHostAvailabilityStrategy())
+        .host("orders").hostId("db-replacement").build();
+    final BlueGreenInterimStatus source = collectedInterimStatus(BlueGreenPhase.IN_PROGRESS, "orders", false);
+    source.deploymentInstances = Arrays.asList(blue, oldReader);
+    final BlueGreenInterimStatus target = collectedInterimStatus(BlueGreenPhase.CREATED, "orders-green", false);
+    target.deploymentInstances = Collections.singletonList(green);
+    target.availableInstanceIds = Collections.singletonList("db-target");
+
+    try {
+      provider.prepareStatus(BlueGreenRole.TARGET, target);
+      provider.prepareStatus(BlueGreenRole.SOURCE, source);
+      provider.advanceMs(SWITCHOVER_TIMEOUT_MS + 1);
+      provider.prepareStatus(BlueGreenRole.SOURCE, source);
+      assertEquals(1, provider.initMonitoringCount);
+      final long version = OpenedConnectionTracker.awaitBlueGreenRouting(BGD_ID, System.nanoTime()).getRoutingVersion();
+      assertFalse(tracker.tryRegisterBlueGreenConnection(
+          BGD_ID, version, blue, mock(Connection.class), false, new ArrayList<>()));
+      assertTrue(tracker.tryRegisterBlueGreenConnection(
+          BGD_ID, version, replacement, mock(Connection.class), false, new ArrayList<>()));
+
+      final BlueGreenInterimStatus restored = collectedInterimStatus(BlueGreenPhase.CREATED, "orders", false);
+      restored.deploymentInstances = Collections.singletonList(blue);
+      restored.availableInstanceIds = Collections.singletonList("db-original");
+      provider.prepareStatus(BlueGreenRole.SOURCE, restored);
+      assertFalse(tracker.tryRegisterBlueGreenConnection(
+          BGD_ID, version, blue, mock(Connection.class), false, new ArrayList<>()));
+      provider.prepareStatus(BlueGreenRole.TARGET, target);
+      assertTrue(tracker.tryRegisterBlueGreenConnection(
+          BGD_ID, version, blue, mock(Connection.class), false, new ArrayList<>()));
+      assertFalse(tracker.tryRegisterBlueGreenConnection(
+          BGD_ID, version, oldReader, mock(Connection.class), false, new ArrayList<>()));
+    } finally {
+      OpenedConnectionTracker.releaseResources();
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void rollbackKeepsKnownBlueBlockedUntilFreshAvailability(final boolean sawPost) throws Exception {
+    props.setProperty("bgDropBlueConnectionsGraceMs", "200");
+    final TestableProvider provider = newTestableProvider();
+    final OpenedConnectionTracker tracker = OpenedConnectionTracker.forBlueGreen(mockPluginService);
+    final HostSpec writer = new HostSpecBuilder(new SimpleHostAvailabilityStrategy())
+        .host("orders").hostId("db-original").build();
+    final HostSpec reader = new HostSpecBuilder(new SimpleHostAvailabilityStrategy())
+        .host("orders-reader").hostId("db-reader").build();
+    final BlueGreenInterimStatus source = collectedInterimStatus(BlueGreenPhase.CREATED, "orders", false);
+    source.deploymentInstances = Arrays.asList(writer, reader);
+    source.availableInstanceIds = Arrays.asList("db-original", "db-reader");
+    final BlueGreenInterimStatus target = collectedInterimStatus(BlueGreenPhase.CREATED, "orders-green", false);
+    target.availableInstanceIds = Collections.emptyList();
+    final BlueGreenInterimStatus preparing = interimStatus(BlueGreenPhase.PREPARATION);
+
+    try {
+      provider.prepareStatus(BlueGreenRole.SOURCE, source);
+      provider.prepareStatus(BlueGreenRole.TARGET, target);
+      provider.prepareStatus(BlueGreenRole.TARGET, interimStatus(BlueGreenPhase.IN_PROGRESS));
+      if (sawPost) {
+        provider.prepareStatus(BlueGreenRole.TARGET, interimStatus(BlueGreenPhase.POST));
+      }
+      provider.prepareStatus(BlueGreenRole.TARGET, preparing);
+      assertTrue(provider.rollback);
+      final long version = OpenedConnectionTracker.awaitBlueGreenRouting(BGD_ID, System.nanoTime()).getRoutingVersion();
+      assertFalse(tracker.tryRegisterBlueGreenConnection(
+          BGD_ID, version, writer, mock(Connection.class), false, new ArrayList<>()));
+      final HostSpec lateReader = new HostSpecBuilder(new SimpleHostAvailabilityStrategy())
+          .host("orders-reader-2").hostId("db-reader-2").build();
+      tracker.addBlueGreenHosts(BGD_ID, Collections.singletonList(lateReader));
+      assertFalse(tracker.tryRegisterBlueGreenConnection(
+          BGD_ID, version, lateReader, mock(Connection.class), false, new ArrayList<>()));
+
+      if (sawPost) {
+        provider.advanceMs(SWITCHOVER_TIMEOUT_MS + 1);
+        provider.prepareStatus(BlueGreenRole.TARGET, preparing);
+      } else {
+        provider.prepareStatus(BlueGreenRole.TARGET, target);
+      }
+      assertEquals(1, provider.initMonitoringCount);
+      assertFalse(tracker.tryRegisterBlueGreenConnection(
+          BGD_ID, version, writer, mock(Connection.class), false, new ArrayList<>()));
+
+      provider.prepareStatus(BlueGreenRole.TARGET, target);
+      assertFalse(tracker.tryRegisterBlueGreenConnection(
+          BGD_ID, version, writer, mock(Connection.class), false, new ArrayList<>()));
+      final BlueGreenInterimStatus cached = collectedInterimStatus(BlueGreenPhase.CREATED, "orders", false);
+      cached.deploymentInstances = source.deploymentInstances;
+      provider.prepareStatus(BlueGreenRole.SOURCE, cached);
+      assertFalse(tracker.tryRegisterBlueGreenConnection(
+          BGD_ID, version, writer, mock(Connection.class), false, new ArrayList<>()));
+      final BlueGreenInterimStatus restored = collectedInterimStatus(BlueGreenPhase.CREATED, "orders", false);
+      restored.deploymentInstances = source.deploymentInstances;
+      restored.availableInstanceIds = Collections.singletonList("db-original");
+      provider.prepareStatus(BlueGreenRole.SOURCE, restored);
+      assertTrue(tracker.tryRegisterBlueGreenConnection(
+          BGD_ID, version, writer, mock(Connection.class), false, new ArrayList<>()));
+      assertFalse(tracker.tryRegisterBlueGreenConnection(
+          BGD_ID, version, reader, mock(Connection.class), false, new ArrayList<>()));
+    } finally {
+      OpenedConnectionTracker.releaseResources();
+    }
+  }
+
+  @Test
+  void timeoutAllowsAnAuroraWriterWhoseInstanceNameWasReused() throws Exception {
+    props.setProperty("bgDropBlueConnectionsGraceMs", "200");
+    final TestableProvider provider = newTestableProvider();
+    final OpenedConnectionTracker tracker = OpenedConnectionTracker.forBlueGreen(mockPluginService);
+    final HostSpec writer = new HostSpecBuilder(new SimpleHostAvailabilityStrategy())
+        .host("orders").hostId("orders").build();
+    final BlueGreenInterimStatus source = collectedInterimStatus(BlueGreenPhase.IN_PROGRESS, "orders", false);
+    source.startTopology = Collections.singletonList(writer);
+    try {
+      provider.prepareStatus(BlueGreenRole.SOURCE, source);
+      provider.advanceMs(SWITCHOVER_TIMEOUT_MS + 1);
+      provider.prepareStatus(BlueGreenRole.SOURCE, source);
+      final long version = OpenedConnectionTracker.awaitBlueGreenRouting(BGD_ID, System.nanoTime()).getRoutingVersion();
+      assertTrue(tracker.tryRegisterBlueGreenConnection(
+          BGD_ID, version, writer, mock(Connection.class), false, new ArrayList<>()));
+    } finally {
+      OpenedConnectionTracker.releaseResources();
+    }
   }
 
   /**

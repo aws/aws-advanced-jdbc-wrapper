@@ -32,6 +32,7 @@ import software.amazon.jdbc.AwsWrapperProperty;
 import software.amazon.jdbc.HostRole;
 import software.amazon.jdbc.HostSpec;
 import software.amazon.jdbc.PropertyDefinition;
+import software.amazon.jdbc.plugin.OpenedConnectionTracker;
 import software.amazon.jdbc.plugin.failover.FailoverFailedSQLException;
 import software.amazon.jdbc.plugin.failover.FailoverSuccessSQLException;
 import software.amazon.jdbc.plugin.failover.XaFailoverNotSupportedSQLException;
@@ -421,7 +422,7 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
           && result.getConnection() != null
           && result.getConnection() != this.pluginService.getCurrentConnection()) {
         try {
-          result.getConnection().close();
+          OpenedConnectionTracker.closeConnection(result.getConnection());
         } catch (SQLException ex) {
           // do nothing
         }
@@ -474,7 +475,7 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
     } finally {
       if (result != null && result.getConnection() != this.pluginService.getCurrentConnection()) {
         try {
-          result.getConnection().close();
+          OpenedConnectionTracker.closeConnection(result.getConnection());
         } catch (SQLException ex) {
           // do nothing
         }

@@ -39,8 +39,11 @@ import software.amazon.jdbc.NodeChangeOptions;
 import software.amazon.jdbc.OldConnectionSuggestedAction;
 import software.amazon.jdbc.PluginManagerService;
 import software.amazon.jdbc.PluginService;
+import software.amazon.jdbc.PooledConnectionProvider;
 import software.amazon.jdbc.hostavailability.HostAvailability;
 import software.amazon.jdbc.hostlistprovider.HostListProviderService;
+import software.amazon.jdbc.plugin.bluegreen.BlueGreenConnectionPlugin;
+import software.amazon.jdbc.plugin.bluegreen.BlueGreenConnectionPools;
 import software.amazon.jdbc.targetdriverdialect.TargetDriverDialect;
 import software.amazon.jdbc.util.FullServicesContainer;
 import software.amazon.jdbc.util.Messages;
@@ -60,7 +63,7 @@ public final class DefaultConnectionPlugin implements ConnectionPlugin {
   private static final Logger LOGGER =  Logger.getLogger(DefaultConnectionPlugin.class.getName());
   private static final Set<String> subscribedMethods = Collections.unmodifiableSet(new HashSet<>(
       Collections.singletonList("*")));
-  private static final SqlMethodAnalyzer sqlMethodAnalyzer = new SqlMethodAnalyzer();
+  private final SqlMethodAnalyzer sqlMethodAnalyzer;
 
   private final @NonNull ConnectionProvider defaultConnProvider;
 
@@ -74,10 +77,17 @@ public final class DefaultConnectionPlugin implements ConnectionPlugin {
       final ConnectionProvider defaultConnProvider,
       final @Nullable ConnectionProvider effectiveConnProvider,
       final PluginManagerService pluginManagerService) {
-    this(servicesContainer,
-        defaultConnProvider,
-        pluginManagerService,
-        new ConnectionProviderManager(defaultConnProvider, effectiveConnProvider));
+    this(servicesContainer, defaultConnProvider, effectiveConnProvider, pluginManagerService, false);
+  }
+
+  public DefaultConnectionPlugin(
+      final FullServicesContainer servicesContainer,
+      final ConnectionProvider defaultConnProvider,
+      final @Nullable ConnectionProvider effectiveConnProvider,
+      final PluginManagerService pluginManagerService,
+      final boolean blueGreenGraceEnabled) {
+    this(servicesContainer, defaultConnProvider, pluginManagerService,
+        new ConnectionProviderManager(defaultConnProvider, effectiveConnProvider), blueGreenGraceEnabled);
   }
 
   public DefaultConnectionPlugin(
@@ -85,7 +95,16 @@ public final class DefaultConnectionPlugin implements ConnectionPlugin {
       final ConnectionProvider defaultConnProvider,
       final PluginManagerService pluginManagerService,
       final ConnectionProviderManager connProviderManager) {
+    this(servicesContainer, defaultConnProvider, pluginManagerService, connProviderManager, false);
+  }
 
+  private DefaultConnectionPlugin(
+      final FullServicesContainer servicesContainer,
+      final ConnectionProvider defaultConnProvider,
+      final PluginManagerService pluginManagerService,
+      final ConnectionProviderManager connProviderManager,
+      final boolean blueGreenGraceEnabled) {
+    this.sqlMethodAnalyzer = new SqlMethodAnalyzer(blueGreenGraceEnabled);
     this.servicesContainer = servicesContainer;
     this.pluginService = servicesContainer.getPluginService();
     if (this.pluginService == null) {
@@ -239,12 +258,15 @@ public final class DefaultConnectionPlugin implements ConnectionPlugin {
 
     ConnectionInfo connectionInfo;
     try {
-      connectionInfo = connProvider.connect(
-          driverProtocol,
-          this.pluginService.getDialect(),
-          this.pluginService.getTargetDriverDialect(),
-          hostSpec,
-          props);
+      final JdbcCallable<ConnectionInfo, SQLException> open = () -> connProvider.connect(
+          driverProtocol, this.pluginService.getDialect(), this.pluginService.getTargetDriverDialect(),
+          hostSpec, props);
+      if (connProvider instanceof PooledConnectionProvider) {
+        final BlueGreenConnectionPlugin bg = this.pluginService.getPlugin(BlueGreenConnectionPlugin.class);
+        connectionInfo = BlueGreenConnectionPools.borrow(bg == null ? null : bg.getConnectionPools(), open);
+      } else {
+        connectionInfo = open.call();
+      }
     } finally {
       if (telemetryContext != null) {
         telemetryContext.closeContext();

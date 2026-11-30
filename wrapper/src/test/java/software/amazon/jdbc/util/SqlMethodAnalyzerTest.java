@@ -76,6 +76,18 @@ class SqlMethodAnalyzerTest {
     assertDoesNotThrow(() -> sqlMethodAnalyzer.doesOpenTransaction(conn, EXECUTE_METHOD, new String[]{EMPTY_SQL}));
   }
 
+  @Test
+  void preparedStatementWithoutSqlArgumentsStartsTransactionInManualCommitMode() throws SQLException {
+    final SqlMethodAnalyzer graceAnalyzer = new SqlMethodAnalyzer(true);
+    assertFalse(sqlMethodAnalyzer.doesOpenTransaction(conn, "PreparedStatement.executeQuery", null));
+    when(conn.getAutoCommit()).thenReturn(false);
+    assertTrue(graceAnalyzer.doesOpenTransaction(conn, "PreparedStatement.executeQuery", null));
+    assertTrue(graceAnalyzer.doesOpenTransaction(conn, "PreparedStatement.executeBatch", new Object[] {}));
+    assertFalse(graceAnalyzer.doesOpenTransaction(conn, "Statement.execute", null));
+    when(conn.getAutoCommit()).thenReturn(true);
+    assertFalse(graceAnalyzer.doesOpenTransaction(conn, "PreparedStatement.executeQuery", null));
+  }
+
   @ParameterizedTest
   @MethodSource("closeTransactionQueries")
   void testCloseTransaction(final String methodName, final String sql, final boolean expected) {

@@ -38,6 +38,7 @@ import software.amazon.jdbc.plugin.DefaultConnectionPlugin;
 import software.amazon.jdbc.plugin.DriverMetaDataConnectionPluginFactory;
 import software.amazon.jdbc.plugin.ExecutionTimeConnectionPluginFactory;
 import software.amazon.jdbc.plugin.LogQueryConnectionPluginFactory;
+import software.amazon.jdbc.plugin.bluegreen.BlueGreenConnectionPlugin;
 import software.amazon.jdbc.plugin.bluegreen.BlueGreenConnectionPluginFactory;
 import software.amazon.jdbc.plugin.cache.DataLocalCacheConnectionPluginFactory;
 import software.amazon.jdbc.plugin.cache.RemoteQueryCachePluginFactory;
@@ -311,7 +312,9 @@ public class ConnectionPluginChainBuilder {
         servicesContainer,
         defaultConnProvider,
         effectiveConnProvider,
-        servicesContainer.getPluginManagerService());
+        servicesContainer.getPluginManagerService(),
+        plugins.stream().anyMatch(plugin -> plugin instanceof BlueGreenConnectionPlugin
+            && ((BlueGreenConnectionPlugin) plugin).isGraceEnabled()));
 
     plugins.add(defaultPlugin);
 

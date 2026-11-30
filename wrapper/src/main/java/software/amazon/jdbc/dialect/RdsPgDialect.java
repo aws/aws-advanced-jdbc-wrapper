@@ -48,8 +48,10 @@ public class RdsPgDialect extends PgDialect implements BlueGreenDialect {
           + " FROM rds_tools.show_topology()"
           + " WHERE id OPERATOR(pg_catalog.=) rds_tools.dbi_resource_id()";
 
-  protected static final String BG_STATUS_QUERY =
-      "SELECT * FROM rds_tools.show_topology('aws_jdbc_driver-" + DriverInfo.DRIVER_VERSION + "')";
+  private static final String BG_STATUS_VIEW =
+      "rds_tools.show_topology('aws_jdbc_driver-" + DriverInfo.DRIVER_VERSION + "')";
+
+  protected static final String BG_STATUS_QUERY = "SELECT * FROM " + BG_STATUS_VIEW;
 
   private static final Logger LOGGER = Logger.getLogger(RdsPgDialect.class.getName());
   private static final List<String> dialectUpdateCandidates = Arrays.asList(
@@ -88,6 +90,17 @@ public class RdsPgDialect extends PgDialect implements BlueGreenDialect {
   @Override
   public boolean isBlueGreenStatusAvailable(final Connection connection) {
     return dialectUtils.checkExistenceQueries(connection, TOPOLOGY_TABLE_EXISTS_QUERY);
+  }
+
+  @Override
+  public String getBlueGreenStatusWithIdentityQuery() {
+    return "SELECT t.*, CASE WHEN t.id OPERATOR(pg_catalog.=) rds_tools.dbi_resource_id()"
+        + " THEN t.id END AS local_instance_id FROM " + BG_STATUS_VIEW + " t";
+  }
+
+  @Override
+  public String getBlueGreenPhysicalIdQuery() {
+    return "SELECT rds_tools.dbi_resource_id()";
   }
 
   @Override

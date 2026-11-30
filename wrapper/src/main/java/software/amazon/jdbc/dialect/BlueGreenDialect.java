@@ -17,9 +17,20 @@
 package software.amazon.jdbc.dialect;
 
 import java.sql.Connection;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 public interface BlueGreenDialect {
   boolean isBlueGreenStatusAvailable(final Connection connection);
 
   String getBlueGreenStatusQuery();
+
+  /** Status query that returns local_instance_id only on the connected server's own topology row. */
+  default @Nullable String getBlueGreenStatusWithIdentityQuery() {
+    return null;
+  }
+
+  /** Query for a physical instance ID that survives endpoint renames and deployment metadata removal. */
+  default @Nullable String getBlueGreenPhysicalIdQuery() {
+    return null;
+  }
 }

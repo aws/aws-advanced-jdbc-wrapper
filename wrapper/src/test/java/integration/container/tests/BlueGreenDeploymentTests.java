@@ -81,8 +81,11 @@ import software.amazon.awssdk.services.rds.model.BlueGreenDeployment;
 import software.amazon.awssdk.services.rds.model.DBCluster;
 import software.amazon.awssdk.services.rds.model.DBInstance;
 import software.amazon.jdbc.PropertyDefinition;
+import software.amazon.jdbc.dialect.BlueGreenDialect;
 import software.amazon.jdbc.dialect.DialectCodes;
 import software.amazon.jdbc.dialect.DialectManager;
+import software.amazon.jdbc.dialect.RdsMysqlDialect;
+import software.amazon.jdbc.dialect.RdsPgDialect;
 import software.amazon.jdbc.hostlistprovider.RdsHostListProvider;
 import software.amazon.jdbc.plugin.bluegreen.BlueGreenConnectionPlugin;
 import software.amazon.jdbc.plugin.bluegreen.BlueGreenPhase;
@@ -300,6 +303,18 @@ public class BlueGreenDeploymentTests {
     final List<String> topologyInstances = this.getBlueGreenEndpoints(info.getBlueGreenDeploymentId());
     LOGGER.finest("topologyInstances: \n" + String.join("\n", topologyInstances));
 
+    // The single-instance fixture returns the source and target instance endpoints in that order.
+    final boolean checkPhysicalIds = info.getRequest().getDatabaseEngineDeployment()
+        == DatabaseEngineDeployment.RDS_MULTI_AZ_INSTANCE;
+    final String greenId;
+    if (checkPhysicalIds) {
+      final String blueId = readPhysicalId(topologyInstances.get(0), testInstance.getPort(), dbName, "SOURCE");
+      greenId = readPhysicalId(topologyInstances.get(1), testInstance.getPort(), dbName, "TARGET");
+      assertNotEquals(blueId, greenId, "Blue and green must have distinct physical identities");
+    } else {
+      greenId = null;
+    }
+
     for (String host : topologyInstances) {
       final String hostId = host.substring(0, host.indexOf('.'));
       assertNotNull(hostId);
@@ -441,8 +456,43 @@ public class BlueGreenDeploymentTests {
     }
 
     this.assertTest();
+    if (checkPhysicalIds) {
+      assertEquals(greenId, readPhysicalId(topologyInstances.get(0), testInstance.getPort(), dbName, null),
+          "The production endpoint must now return the original green physical ID");
+    }
 
     LOGGER.finest("Completed");
+  }
+
+  private String readPhysicalId(final String endpoint, final int port, final String dbName,
+      final String expectedRole) throws SQLException {
+    final BlueGreenDialect dialect = TestEnvironment.getCurrent().getInfo().getRequest().getDatabaseEngine()
+        == DatabaseEngine.MYSQL ? new RdsMysqlDialect() : new RdsPgDialect();
+    try (Connection conn = DriverManager.getConnection(ConnectionStringHelper.getUrl(endpoint, port, dbName),
+             ConnectionStringHelper.getDefaultProperties());
+         Statement statement = conn.createStatement()) {
+      final String id;
+      try (ResultSet rows = statement.executeQuery(dialect.getBlueGreenPhysicalIdQuery())) {
+        assertTrue(rows.next());
+        id = rows.getString(1);
+        assertNotNull(id);
+        assertFalse(id.isEmpty());
+      }
+      if (expectedRole != null) {
+        int matches = 0;
+        try (ResultSet rows = statement.executeQuery(dialect.getBlueGreenStatusWithIdentityQuery())) {
+          while (rows.next()) {
+            if (id.equals(rows.getString("local_instance_id"))
+                && endpoint.equalsIgnoreCase(rows.getString("endpoint"))) {
+              assertEquals("BLUE_GREEN_DEPLOYMENT_" + expectedRole, rows.getString("role"));
+              matches++;
+            }
+          }
+        }
+        assertEquals(1, matches, "The connected server must match its own deployment row");
+      }
+      return id;
+    }
   }
 
   // Blue node

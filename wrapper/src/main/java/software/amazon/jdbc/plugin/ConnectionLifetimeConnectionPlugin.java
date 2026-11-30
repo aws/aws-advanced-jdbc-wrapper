@@ -257,7 +257,7 @@ public class ConnectionLifetimeConnectionPlugin extends AbstractConnectionPlugin
     SQLException closeFailure = null;
 
     try {
-      currentConnection.close();
+      OpenedConnectionTracker.closeConnection(currentConnection);
     } catch (final SQLException exception) {
       closeFailure = exception;
       LOGGER.warning(
@@ -366,7 +366,7 @@ public class ConnectionLifetimeConnectionPlugin extends AbstractConnectionPlugin
 
     this.connectionCreationTimes.remove(connection);
     try {
-      connection.close();
+      OpenedConnectionTracker.closeConnection(connection);
     } catch (final SQLException closeException) {
       reconnectFailure.addSuppressed(closeException);
       LOGGER.warning(
@@ -385,7 +385,7 @@ public class ConnectionLifetimeConnectionPlugin extends AbstractConnectionPlugin
 
     this.connectionCreationTimes.remove(replacementConnection);
     try {
-      replacementConnection.close();
+      OpenedConnectionTracker.closeConnection(replacementConnection);
     } catch (final SQLException closeException) {
       reconnectFailure.addSuppressed(closeException);
       LOGGER.warning(
