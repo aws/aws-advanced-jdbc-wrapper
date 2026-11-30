@@ -1085,14 +1085,15 @@ public class CachedResultSet implements ResultSet {
 
   @Override
   public boolean relative(final int rows) throws SQLException {
-    this.currentRow += rows;
-    if (this.currentRow < 0) {
+    final long targetRow = (long) this.currentRow + rows;
+    if (targetRow < 0) {
       this.beforeFirst();
       return false;
-    } else if (this.currentRow >= this.rows.size()) {
+    } else if (targetRow >= this.rows.size()) {
       this.afterLast();
       return false;
     }
+    this.currentRow = (int) targetRow;
     return true;
   }
 

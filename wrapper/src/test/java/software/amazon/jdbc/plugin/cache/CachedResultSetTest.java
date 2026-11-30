@@ -53,6 +53,7 @@ import java.util.Calendar;
 import java.util.HashSet;
 import java.util.TimeZone;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -289,6 +290,21 @@ public class CachedResultSetTest {
     } catch (SQLException e) {
       // Expected an exception if the column doesn't exist
     }
+  }
+
+  @Test
+  void test_relative_past_last_row_does_not_wrap() throws SQLException {
+    final AtomicInteger rows = new AtomicInteger(2);
+    when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetadata);
+    when(mockResultSetMetadata.getColumnCount()).thenReturn(1);
+    when(mockResultSetMetadata.getColumnLabel(1)).thenReturn("id");
+    when(mockResultSet.next()).thenAnswer(call -> rows.getAndDecrement() > 0);
+    when(mockResultSet.getObject(1)).thenReturn(1);
+    final CachedResultSet cached = new CachedResultSet(mockResultSet);
+    assertTrue(cached.next());
+    assertTrue(cached.next());
+    assertFalse(cached.relative(Integer.MAX_VALUE));
+    assertTrue(cached.isAfterLast());
   }
 
   @Test
