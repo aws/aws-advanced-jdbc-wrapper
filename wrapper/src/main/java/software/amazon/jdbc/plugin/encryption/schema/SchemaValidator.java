@@ -136,14 +136,16 @@ public class SchemaValidator {
           + " ORDER BY c.conname, k.ord";
 
   // PostgreSQL: one row per column of every foreign key on the table, with the column it references.
-  // The referenced table must be in the same schema.
+  // The referenced table must be in the same schema. The key arrays are zipped with ROWS FROM because
+  // the multi-argument unnest(a, b) shorthand is only recognized when unnest is not schema-qualified.
   private static final String PG_FOREIGN_KEYS_SQL =
       "SELECT a.attname, rt.relname, ra.attname"
           + " FROM pg_catalog.pg_constraint c"
           + " JOIN pg_catalog.pg_class t ON t.oid OPERATOR(pg_catalog.=) c.conrelid"
           + " JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) t.relnamespace"
           + " JOIN pg_catalog.pg_class rt ON rt.oid OPERATOR(pg_catalog.=) c.confrelid"
-          + " CROSS JOIN LATERAL pg_catalog.unnest(c.conkey, c.confkey) AS k(attnum, refnum)"
+          + " CROSS JOIN LATERAL ROWS FROM (pg_catalog.unnest(c.conkey), pg_catalog.unnest(c.confkey))"
+          + "  AS k(attnum, refnum)"
           + " JOIN pg_catalog.pg_attribute a ON a.attrelid OPERATOR(pg_catalog.=) t.oid"
           + "  AND a.attnum OPERATOR(pg_catalog.=) k.attnum"
           + " JOIN pg_catalog.pg_attribute ra ON ra.attrelid OPERATOR(pg_catalog.=) rt.oid"
