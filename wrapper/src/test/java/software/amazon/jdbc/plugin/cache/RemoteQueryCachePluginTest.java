@@ -45,6 +45,7 @@ import java.sql.Statement;
 import java.util.EnumSet;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.junit.jupiter.api.AfterEach;
@@ -52,6 +53,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import software.amazon.jdbc.JdbcCallable;
@@ -396,6 +398,39 @@ public class RemoteQueryCachePluginTest {
     verify(mockTelemetryFactory).openTelemetryContext("jdbc-database-query", TelemetryTraceLevel.NESTED);
     verify(mockTelemetryFactory, never()).openTelemetryContext(eq("jdbc-cache-lookup"), any());
     verify(mockTelemetryContext).closeContext();
+  }
+
+  @Test
+  void test_zeroColumnResultIsServedFromCache() throws Exception {
+    plugin = new RemoteQueryCachePlugin(mockServicesContainer, props);
+    plugin.setCacheConnection(mockCacheConn);
+    when(mockConnection.getMetaData()).thenReturn(mockDbMetadata);
+    when(mockPluginService.getSessionStateService()).thenReturn(mockSessionStateService);
+    when(mockCallable.call()).thenReturn(mockResult1);
+    when(mockMetaData.getColumnCount()).thenReturn(0);
+    final int rowCount = 4097;
+    final AtomicInteger remaining = new AtomicInteger(rowCount);
+    when(mockResult1.next()).thenAnswer(call -> remaining.getAndDecrement() > 0);
+    final String[] query = {"/*+CACHE_PARAM(ttl=50s)*/ SELECT FROM A"};
+    final ResultSet fromDatabase = plugin.execute(
+        ResultSet.class, SQLException.class, mockStatement, methodName, mockCallable, query);
+    assertTrue(fromDatabase.isBeforeFirst());
+    assertTrue(fromDatabase.last());
+    assertEquals(rowCount, fromDatabase.getRow());
+    final ArgumentCaptor<String> key = ArgumentCaptor.forClass(String.class);
+    final ArgumentCaptor<byte[]> value = ArgumentCaptor.forClass(byte[].class);
+    verify(mockCacheConn).writeToCache(key.capture(), value.capture(), eq(50));
+    when(mockCacheConn.readFromCache(key.getValue())).thenReturn(value.getValue());
+
+    final ResultSet fromCache = plugin.execute(
+        ResultSet.class, SQLException.class, mockStatement, methodName, mockCallable, query);
+    assertTrue(fromCache.isBeforeFirst());
+    assertTrue(fromCache.absolute(-1));
+    assertEquals(rowCount, fromCache.getRow());
+    assertFalse(fromCache.next());
+    verify(mockCallable).call();
+    verify(mockCacheMissCounter).inc();
+    verify(mockCacheHitCounter).inc();
   }
 
   @Test
