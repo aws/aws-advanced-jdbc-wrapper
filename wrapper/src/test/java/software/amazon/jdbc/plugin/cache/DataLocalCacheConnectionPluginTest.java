@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -60,6 +61,7 @@ import software.amazon.jdbc.PluginService;
 import software.amazon.jdbc.PropertyDefinition;
 import software.amazon.jdbc.states.AuthorizationSessionState;
 import software.amazon.jdbc.states.SessionStateService;
+import software.amazon.jdbc.targetdriverdialect.MariadbTargetDriverDialect;
 import software.amazon.jdbc.targetdriverdialect.TargetDriverDialect;
 import software.amazon.jdbc.targetdriverdialect.TargetDriverDialect.AuthorizationStateImpact;
 import software.amazon.jdbc.util.telemetry.TelemetryCounter;
@@ -561,6 +563,33 @@ class DataLocalCacheConnectionPluginTest {
     when(mockSessionState.getAuthorizationState()).thenReturn(Optional.of(
         new AuthorizationSessionState("app@%", "app@%", "", "", "", "tenant2db")));
     assertEquals("bar2", firstValue(query(plugin, "foo")));
+  }
+
+  @Test
+  void test_mariadbSessionAuthorizationSwitchIsAMiss() throws Exception {
+    // Uses the real MariaDB classification, so the test fails if the dialect stops recognizing it.
+    final MariadbTargetDriverDialect mariadb = new MariadbTargetDriverDialect();
+    when(mockDialect.getAuthorizationStateImpact(any()))
+        .thenAnswer(inv -> mariadb.getAuthorizationStateImpact(inv.getArgument(0)));
+    when(mockSessionState.getAuthorizationState()).thenReturn(Optional.of(
+        new AuthorizationSessionState("tenant_a@%", "tenant_a@%", "", "", "", "appdb")));
+    // The re-read after the switch returns the new account, as USER() and CURRENT_USER() do.
+    doAnswer(inv -> {
+      when(mockSessionState.getAuthorizationState()).thenReturn(Optional.of(
+          new AuthorizationSessionState("tenant_b@%", "tenant_b@%", "", "", "", "appdb")));
+      return null;
+    }).when(mockSessionState).refreshAuthorizationState();
+    final DataLocalCacheConnectionPlugin plugin = new DataLocalCacheConnectionPlugin(mockPluginService, props);
+    when(mockCallable.call()).thenReturn(mockResult1, mockResult2);
+
+    assertEquals("bar1", firstValue(query(plugin, "foo")));
+    plugin.execute(
+        Boolean.class, SQLException.class, mockStatement, JdbcMethod.STATEMENT_EXECUTE.methodName,
+        () -> false, new String[] {"SET SESSION AUTHORIZATION 'tenant_b'@'%'"});
+
+    verify(mockSessionState).refreshAuthorizationState();
+    assertEquals("bar2", firstValue(query(plugin, "foo")));
+    verify(mockCallable, times(2)).call();
   }
 
   @Test
