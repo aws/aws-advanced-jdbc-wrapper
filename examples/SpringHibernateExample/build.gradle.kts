@@ -28,7 +28,7 @@ java {
 dependencies {
     implementation("org.springframework.boot:spring-boot-starter-data-jpa")
     implementation("org.springframework.boot:spring-boot-starter-web")
-    implementation("org.postgresql:postgresql:42.7.14")
+    implementation("org.postgresql:postgresql:42.7.15")
     implementation("software.amazon.awssdk:rds:2.59.11")
     implementation(project(":aws-advanced-jdbc-wrapper"))
 }

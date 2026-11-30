@@ -22,7 +22,7 @@ val nativeClassifier: String = osdetector.classifier
 
 dependencies {
     jmhImplementation(project(":aws-advanced-jdbc-wrapper"))
-    implementation("org.postgresql:postgresql:42.7.14")
+    implementation("org.postgresql:postgresql:42.7.15")
     implementation("com.mysql:mysql-connector-j:26.10.0")
     implementation("org.mariadb.jdbc:mariadb-java-client:3.5.11")
     implementation("com.zaxxer:HikariCP:4.0.3")
