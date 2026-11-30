@@ -245,8 +245,9 @@ public class AuroraInitialConnectionStrategyPlugin extends AbstractConnectionPlu
               // Best effort: keep the current topology; the connection is checked against it below.
             }
             if (this.isActiveClusterWriterEndpoint(originalConnectHost.getHost())) {
-              // The endpoint's region is the primary region now: the connection must be to the writer, and the
-              // next attempt, if any, goes to the writer instance instead of through the endpoint's DNS.
+              // The endpoint's region is the primary region now: only a writer connection should be accepted, so the
+              // connection opened through the endpoint's DNS is verified, and the next attempt, if any, goes to the
+              // writer instance instead of through the endpoint's DNS.
               writerInAnotherRegion = false;
               substitutionStrategy = this.getInstanceSubstitutionStrategy(
                   props, urlType, isInitialConnection, originalConnectHost.getHost());
