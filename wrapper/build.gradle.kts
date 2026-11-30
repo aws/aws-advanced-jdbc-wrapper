@@ -42,7 +42,7 @@ if (useJacoco) {
 
 val awsSdkVersion = "2.59.5"
 val testcontainersVersion = "1.21.4"
-val junitPlatformVersion = "1.14.4"
+val junitPlatformVersion = "1.14.5"
 val junitJupiterVersion = "5.14.4"
 val openTelemetryVersion = "1.68.0"
 

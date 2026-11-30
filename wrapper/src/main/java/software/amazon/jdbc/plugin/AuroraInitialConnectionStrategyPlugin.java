@@ -152,6 +152,8 @@ public class AuroraInitialConnectionStrategyPlugin extends AbstractConnectionPlu
   private final @Nullable String selectionStrategyPropValue;
   private final @Nullable String verifyRolePropValue;
   private final @Nullable Set<String> accessibleRegions;
+  private final ThreadLocal<@Nullable AtomicReference<@Nullable HostSpec>> currentAttemptedHostRef =
+      new ThreadLocal<>();
   private HostListProviderService hostListProviderService;
 
   static {
@@ -205,10 +207,17 @@ public class AuroraInitialConnectionStrategyPlugin extends AbstractConnectionPlu
       final JdbcCallable<Connection, SQLException> connectFunc)
       throws SQLException {
     final RdsUrlType urlType = this.rdsUtils.identifyRdsType(originalConnectHost.getHost());
-    final InstanceSubstitutionStrategy substitutionStrategy =
+    InstanceSubstitutionStrategy substitutionStrategy =
         this.getInstanceSubstitutionStrategy(props, urlType, isInitialConnection, originalConnectHost.getHost());
-    final HostRole roleToVerify = this.getRoleToVerify(
+    HostRole roleToVerify = this.getRoleToVerify(
         urlType, isInitialConnection, props, originalConnectHost.getHost());
+    // A cluster writer endpoint is treated as inactive (Global Database secondary region) when the topology places
+    // the writer in another region. That topology can be outdated, for example during a switchover, so it is
+    // checked again once a connection has been opened. A topology with no writer yet (first connection) is not a
+    // secondary region and gets no recheck.
+    boolean writerInAnotherRegion = isInitialConnection
+        && urlType == RdsUrlType.RDS_WRITER_CLUSTER
+        && this.isWriterInAnotherRegion(originalConnectHost.getHost());
     final long endTimeNano = System.nanoTime() + this.openConnectionRetryTimeoutNano;
 
     // Hold the candidate connection in an AtomicConnection so that it can never leak: its LazyCleaner safety net
@@ -216,20 +225,26 @@ public class AuroraInitialConnectionStrategyPlugin extends AbstractConnectionPlu
     // connection still held. The connection is detached from the holder only when it is returned to the caller.
     final AtomicConnection candidateConnHolder =
         new AtomicConnection(this, PropertyDefinition.LOG_UNCLOSED_CONNECTIONS.getBoolean(props));
+    final AtomicReference<@Nullable SQLException> lastRefreshExceptionRef = new AtomicReference<>(null);
 
     try {
       while (System.nanoTime() < endTimeNano) {
         final AtomicReference<@Nullable HostSpec> attemptedHostRef = new AtomicReference<>(null);
 
         try {
-          final HostSpec candidateHost = this.openCandidateConnection(
-              originalConnectHost,
-              urlType,
-              substitutionStrategy,
-              props,
-              connectFunc,
-              candidateConnHolder,
-              attemptedHostRef);
+          final HostSpec candidateHost;
+          this.currentAttemptedHostRef.set(attemptedHostRef);
+          try {
+            candidateHost = this.openCandidateConnection(
+                originalConnectHost,
+                urlType,
+                substitutionStrategy,
+                props,
+                connectFunc,
+                candidateConnHolder);
+          } finally {
+            this.currentAttemptedHostRef.remove();
+          }
           attemptedHostRef.set(candidateHost);
 
           final Connection candidateConn = candidateConnHolder.get();
@@ -237,6 +252,26 @@ public class AuroraInitialConnectionStrategyPlugin extends AbstractConnectionPlu
             // openCandidateConnection always stores a connection on success; if none is present the
             // attempt did not yield a usable connection, so retry until the timeout is reached.
             continue;
+          }
+
+          if (writerInAnotherRegion) {
+            try {
+              this.pluginService.refreshHostList();
+            } catch (SQLException ex) {
+              // Best effort: keep the current topology; the connection is checked against it below.
+            }
+            if (this.isActiveClusterWriterEndpoint(originalConnectHost.getHost())) {
+              // The endpoint's region is the primary region now: only a writer connection should be accepted, so the
+              // connection opened through the endpoint's DNS is verified, and the next attempt, if any, goes to the
+              // writer instance instead of through the endpoint's DNS.
+              writerInAnotherRegion = false;
+              substitutionStrategy = this.getInstanceSubstitutionStrategy(
+                  props, urlType, isInitialConnection, originalConnectHost.getHost());
+              roleToVerify = this.getRoleToVerify(urlType, isInitialConnection, props, originalConnectHost.getHost());
+              LOGGER.fine(() -> Messages.get(
+                  "AuroraInitialConnectionStrategyPlugin.writerEndpointBecameActive",
+                  new Object[] {originalConnectHost.getHost()}));
+            }
           }
 
           if (roleToVerify == null) {
@@ -258,8 +293,9 @@ public class AuroraInitialConnectionStrategyPlugin extends AbstractConnectionPlu
           }
 
           // Verification failed.
-          // We will try again, unless a reader was requested but the cluster has no readers, which is a special case.
-          this.pluginService.forceRefreshHostList();
+          // Pull any already-stored topology update and wake the monitor (without blocking) before deciding whether
+          // the cluster has no readers or retrying with a new topology snapshot.
+          this.forceRefreshHostListSafely(false, 0, lastRefreshExceptionRef);
           List<HostSpec> allHosts = this.pluginService.getAllHosts();
           if (roleToVerify == HostRole.READER && !Utils.isNullOrEmpty(allHosts) && !this.hasReaders(allHosts)) {
             // A reader was requested but the cluster has no readers.
@@ -277,15 +313,19 @@ public class AuroraInitialConnectionStrategyPlugin extends AbstractConnectionPlu
 
           // Failed to verify the connection. We will try to get a verified connection again on the next iteration.
           final HostSpec finalCandidateHost = candidateHost;
+          final HostRole finalRoleToVerify = roleToVerify;
           LOGGER.finest(() -> Messages.get(
               "AuroraInitialConnectionStrategyPlugin.incorrectRole",
-              new Object[]{finalCandidateHost.getHost(), roleToVerify}));
+              new Object[]{finalCandidateHost.getHost(), finalRoleToVerify}));
           this.servicesContainer.getImportantEventService().registerEvent(() -> Messages.get(
               "AuroraInitialConnectionStrategyPlugin.incorrectRole",
-              new Object[]{finalCandidateHost.getHost(), roleToVerify}));
+              new Object[]{finalCandidateHost.getHost(), finalRoleToVerify}));
           // Close the unverified candidate connection before retrying.
           candidateConnHolder.set(null);
-          this.delay(this.retryDelayMs);
+          this.delayWithinBudget(endTimeNano);
+          if (System.nanoTime() < endTimeNano) {
+            this.forceRefreshHostListSafely(false, 0, lastRefreshExceptionRef);
+          }
         } catch (SQLException ex) {
           // Close the failed candidate connection before retrying or rethrowing.
           candidateConnHolder.set(null);
@@ -303,18 +343,20 @@ public class AuroraInitialConnectionStrategyPlugin extends AbstractConnectionPlu
                   || substitutionStrategy == InstanceSubstitutionStrategy.SUBSTITUTE_WITH_WRITER);
 
           final @Nullable HostSpec attemptedHost = attemptedHostRef.get();
-          if (attemptedHost != null && !isWriterReadOnlyRetry) {
+          if (isNetworkException
+              && attemptedHost != null
+              && this.rdsUtils.isRdsInstance(attemptedHost.getHost())) {
             this.pluginService.setAvailability(attemptedHost, HostAvailability.NOT_AVAILABLE);
           }
 
           if (isNetworkException || isWriterReadOnlyRetry) {
             // Pull any topology update already recorded by the monitor (without blocking for 5s),
-            // wake the monitor if topology is still stale, delay before retrying, and re-sync the
-            // host list afterwards so any updates finished during the delay take effect next attempt.
-            this.forceRefreshHostListSafely(false, 0);
-            this.delay(this.retryDelayMs);
+            // wake the monitor if topology is still stale, delay within the remaining budget, and re-sync
+            // the host list afterwards so any updates finished during the delay take effect next attempt.
+            this.forceRefreshHostListSafely(false, 0, lastRefreshExceptionRef);
+            this.delayWithinBudget(endTimeNano);
             if (System.nanoTime() < endTimeNano) {
-              this.forceRefreshHostListSafely(false, 0);
+              this.forceRefreshHostListSafely(false, 0, lastRefreshExceptionRef);
             }
             continue;
           }
@@ -326,6 +368,11 @@ public class AuroraInitialConnectionStrategyPlugin extends AbstractConnectionPlu
       // Closes any connection still held (e.g. a connection left after an unexpected exception) and deregisters
       // the cleanable. Connections returned to the caller have already been detached via set(null, false).
       candidateConnHolder.clean();
+    }
+
+    final @Nullable SQLException lastRefreshException = lastRefreshExceptionRef.get();
+    if (lastRefreshException != null) {
+      throw lastRefreshException;
     }
 
     throw new SQLException(Messages.get(
@@ -361,19 +408,7 @@ public class AuroraInitialConnectionStrategyPlugin extends AbstractConnectionPlu
       final @NonNull JdbcCallable<Connection, SQLException> connectFunc,
       final @NonNull AtomicConnection candidateConnHolder)
       throws SQLException {
-    return this.openCandidateConnection(
-        originalConnectHost, urlType, substitutionStrategy, props, connectFunc, candidateConnHolder, null);
-  }
-
-  private HostSpec openCandidateConnection(
-      final @NonNull HostSpec originalConnectHost,
-      final @NonNull RdsUrlType urlType,
-      final @NonNull InstanceSubstitutionStrategy substitutionStrategy,
-      final @NonNull Properties props,
-      final @NonNull JdbcCallable<Connection, SQLException> connectFunc,
-      final @NonNull AtomicConnection candidateConnHolder,
-      final @Nullable AtomicReference<@Nullable HostSpec> attemptedHostRef)
-      throws SQLException {
+    final @Nullable AtomicReference<@Nullable HostSpec> attemptedHostRef = this.currentAttemptedHostRef.get();
 
     if (substitutionStrategy.equals(InstanceSubstitutionStrategy.DO_NOT_SUBSTITUTE)) {
       if (attemptedHostRef != null) {
@@ -401,6 +436,11 @@ public class AuroraInitialConnectionStrategyPlugin extends AbstractConnectionPlu
       attemptedHostRef.set(originalConnectHost);
     }
     candidateConnHolder.set(connectFunc.call());
+    if (attemptedHostRef != null) {
+      // Clear the reference once the initial-endpoint connection succeeds so subsequent topology work
+      // failures are not attributed to originalConnectHost.
+      attemptedHostRef.set(null);
+    }
 
     if (this.waitForInitialTopologyMs <= 0) {
       // Feature disabled. Preserve the previous behavior.
@@ -412,11 +452,17 @@ public class AuroraInitialConnectionStrategyPlugin extends AbstractConnectionPlu
         originalConnectHost, urlType, substitutionStrategy, props, candidateConnHolder);
   }
 
-  private void forceRefreshHostListSafely(final boolean verifyTopology, final long timeoutMs) {
+  private void forceRefreshHostListSafely(
+      final boolean verifyTopology,
+      final long timeoutMs,
+      final AtomicReference<@Nullable SQLException> lastRefreshExceptionRef) {
     try {
       this.pluginService.forceRefreshHostList(verifyTopology, timeoutMs);
+      lastRefreshExceptionRef.set(null);
     } catch (final SQLException ex) {
-      // Ignore refresh failures during retry so the outer connect retry timeout stays in control.
+      // Retain the refresh failure across retries so transient glitches do not abort early,
+      // while persistent non-recoverable monitor errors are surfaced if the retry budget expires.
+      lastRefreshExceptionRef.set(ex);
     }
   }
 
@@ -517,6 +563,31 @@ public class AuroraInitialConnectionStrategyPlugin extends AbstractConnectionPlu
     }
 
     return InstanceSubstitutionStrategy.DO_NOT_SUBSTITUTE;
+  }
+
+  /**
+   * Whether the current topology places the writer in the region of the given cluster writer endpoint, which makes
+   * the endpoint active.
+   *
+   * @param clusterWriterEndpoint the cluster writer endpoint host
+   * @return true if the topology has a writer instance in the endpoint's region
+   */
+  protected boolean isActiveClusterWriterEndpoint(final @NonNull String clusterWriterEndpoint) {
+    final HostSpec writer = Utils.getWriter(this.pluginService.getAllHosts());
+    return writer != null
+        && this.rdsUtils.isRdsInstance(writer.getHost())
+        && this.rdsUtils.isSameRegion(writer.getHost(), clusterWriterEndpoint);
+  }
+
+  /**
+   * Whether the topology places the writer in a region other than the endpoint's (a Global Database secondary
+   * region). False when the topology has no writer yet.
+   */
+  protected boolean isWriterInAnotherRegion(final @NonNull String clusterWriterEndpoint) {
+    final HostSpec writer = Utils.getWriter(this.pluginService.getAllHosts());
+    return writer != null
+        && this.rdsUtils.isRdsInstance(writer.getHost())
+        && !this.rdsUtils.isSameRegion(writer.getHost(), clusterWriterEndpoint);
   }
 
   protected void validateSubstitutionStrategy(@NonNull InstanceSubstitutionStrategy setting, RdsUrlType urlType)
@@ -637,11 +708,16 @@ public class AuroraInitialConnectionStrategyPlugin extends AbstractConnectionPlu
     }
   }
 
-  private void delay(final long delayMs) {
+  private void delayWithinBudget(final long endTimeNano) {
+    final long remainingNanos = endTimeNano - System.nanoTime();
+    if (remainingNanos <= 0 || this.retryDelayMs <= 0) {
+      return;
+    }
+    final long delayNanos = Math.min(TimeUnit.MILLISECONDS.toNanos(this.retryDelayMs), remainingNanos);
     try {
-      TimeUnit.MILLISECONDS.sleep(delayMs);
+      TimeUnit.NANOSECONDS.sleep(delayNanos);
     } catch (InterruptedException ex) {
-      // ignore
+      Thread.currentThread().interrupt();
     }
   }
 

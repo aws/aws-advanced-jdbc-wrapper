@@ -28,6 +28,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -40,13 +41,17 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Properties;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import software.amazon.jdbc.AtomicConnection;
 import software.amazon.jdbc.HostRole;
 import software.amazon.jdbc.HostSpec;
 import software.amazon.jdbc.HostSpecBuilder;
@@ -58,6 +63,7 @@ import software.amazon.jdbc.hostavailability.SimpleHostAvailabilityStrategy;
 import software.amazon.jdbc.targetdriverdialect.TargetDriverDialect;
 import software.amazon.jdbc.util.FullServicesContainer;
 import software.amazon.jdbc.util.ImportantEventService;
+import software.amazon.jdbc.util.RdsUrlType;
 
 class AuroraInitialConnectionStrategyPluginTest {
 
@@ -72,6 +78,16 @@ class AuroraInitialConnectionStrategyPluginTest {
       "test-postgres-instance-b.123456789012.us-east-2.rds.amazonaws.com";
   private static final String INSTANCE_C_URL =
       "test-postgres-instance-c.123456789012.us-east-2.rds.amazonaws.com";
+
+  private static final HostSpec OHIO_ENDPOINT = buildMysqlHost(
+      "global-ohio-mysql.cluster-abc.us-east-2.rds.amazonaws.com", HostRole.WRITER);
+  private static final HostSpec OHIO_1_READER = buildMysqlHost(
+      "global-ohio-mysql-instance-1.abc.us-east-2.rds.amazonaws.com", HostRole.READER);
+  private static final HostSpec OHIO_1_WRITER = buildMysqlHost(OHIO_1_READER.getHost(), HostRole.WRITER);
+  private static final HostSpec OHIO_2 = buildMysqlHost(
+      "global-ohio-mysql-instance-2.abc.us-east-2.rds.amazonaws.com", HostRole.READER);
+  private static final HostSpec OREGON_1 = buildMysqlHost(
+      "global-oregon-mysql-instance-1.xyz.us-west-2.rds.amazonaws.com", HostRole.WRITER);
 
   @Mock FullServicesContainer mockContainer;
   @Mock PluginService mockPluginService;
@@ -146,6 +162,24 @@ class AuroraInitialConnectionStrategyPluginTest {
         .role(role)
         .availability(HostAvailability.AVAILABLE)
         .build();
+  }
+
+  private static HostSpec buildMysqlHost(final String host, final HostRole role) {
+    return new HostSpecBuilder(new SimpleHostAvailabilityStrategy())
+        .host(host)
+        .port(3306)
+        .role(role)
+        .build();
+  }
+
+  /** The client's Global Database settings for a cluster writer endpoint in a region that may be secondary. */
+  private static Properties inactiveEndpointNoVerification() {
+    final Properties props = new Properties();
+    props.setProperty(AuroraInitialConnectionStrategyPlugin.INACTIVE_CLUSTER_WRITER_SUBSTITUTION_ROLE.name, "none");
+    props.setProperty(
+        AuroraInitialConnectionStrategyPlugin.VERIFY_INACTIVE_CLUSTER_WRITER_CONNECTION_ROLE.name, "none");
+    props.setProperty(AuroraInitialConnectionStrategyPlugin.OPEN_CONNECTION_RETRY_INTERVAL_MS.name, "1");
+    return props;
   }
 
   @Test
@@ -233,12 +267,47 @@ class AuroraInitialConnectionStrategyPluginTest {
           throw networkEx;
         });
 
+    final long startNano = System.nanoTime();
     assertThrows(SQLException.class, () -> plugin.connect(
         PROTOCOL, this.writerClusterHost, this.properties, true, this.mockConnectFunc));
+    final long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNano);
 
-    // With an 80ms retry delay inside a 250ms window, attempts stay bounded (~3-4) instead of spinning.
+    // With an 80ms retry delay inside a 250ms window, attempts stay bounded (~3-4) and total duration
+    // stays close to the configured timeout instead of overrunning by an uncapped interval.
     assertTrue(attempts.get() >= 1 && attempts.get() <= 5,
         "Expected bounded retry attempts with backoff, got: " + attempts.get());
+    assertTrue(elapsedMs >= 150 && elapsedMs < 450,
+        "Expected retry loop to honor interval and stay within retry timeout budget, elapsedMs=" + elapsedMs);
+  }
+
+  @Test
+  void testConnect_retryIntervalExceedsTimeout_capsDelayToRemainingBudget() throws SQLException {
+    this.properties.setProperty(
+        AuroraInitialConnectionStrategyPlugin.OPEN_CONNECTION_RETRY_INTERVAL_MS.name, "3000");
+    this.properties.setProperty(
+        AuroraInitialConnectionStrategyPlugin.OPEN_CONNECTION_RETRY_TIMEOUT_MS.name, "100");
+    final AuroraInitialConnectionStrategyPlugin plugin =
+        new AuroraInitialConnectionStrategyPlugin(this.mockContainer, this.properties);
+    final SQLException networkEx = new SQLException("Connection refused", "08001");
+    final AtomicInteger attempts = new AtomicInteger();
+
+    when(this.mockPluginService.isNetworkException(networkEx, this.mockTargetDriverDialect))
+        .thenReturn(true);
+    when(this.mockPluginService.forceRefreshHostList(false, 0)).thenReturn(true);
+    when(this.mockPluginService.connect(eq(this.writerA), eq(this.properties), eq(plugin)))
+        .thenAnswer(invocation -> {
+          attempts.incrementAndGet();
+          throw networkEx;
+        });
+
+    final long startNano = System.nanoTime();
+    assertThrows(SQLException.class, () -> plugin.connect(
+        PROTOCOL, this.writerClusterHost, this.properties, true, this.mockConnectFunc));
+    final long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNano);
+
+    assertEquals(1, attempts.get());
+    assertTrue(elapsedMs < 1000,
+        "Expected capped delay within remaining retry budget (<1000ms vs 3000ms interval), elapsedMs=" + elapsedMs);
   }
 
   @Test
@@ -310,6 +379,28 @@ class AuroraInitialConnectionStrategyPluginTest {
   }
 
   @Test
+  void testConnect_networkErrorOnClusterEndpoint_doesNotMarkClusterEndpointNotAvailable()
+      throws SQLException {
+    this.properties.setProperty(
+        AuroraInitialConnectionStrategyPlugin.ENDPOINT_SUBSTITUTION_ROLE.name, "none");
+    this.properties.setProperty(
+        AuroraInitialConnectionStrategyPlugin.OPEN_CONNECTION_RETRY_TIMEOUT_MS.name, "60");
+    final AuroraInitialConnectionStrategyPlugin plugin =
+        new AuroraInitialConnectionStrategyPlugin(this.mockContainer, this.properties);
+    final SQLException networkEx = new SQLException("Connection refused", "08001");
+
+    when(this.mockPluginService.isNetworkException(networkEx, this.mockTargetDriverDialect))
+        .thenReturn(true);
+    when(this.mockConnectFunc.call()).thenThrow(networkEx);
+    when(this.mockPluginService.forceRefreshHostList(false, 0)).thenReturn(true);
+
+    assertThrows(SQLException.class, () -> plugin.connect(
+        PROTOCOL, this.writerClusterHost, this.properties, true, this.mockConnectFunc));
+
+    verify(this.mockPluginService, never()).setAvailability(any(), any());
+  }
+
+  @Test
   void testConnect_loginException_throwsImmediatelyWithoutMarkingUnavailableOrRetrying()
       throws SQLException {
     final AuroraInitialConnectionStrategyPlugin plugin =
@@ -331,7 +422,7 @@ class AuroraInitialConnectionStrategyPluginTest {
   }
 
   @Test
-  void testConnect_nonRetryableSqlException_marksHostNotAvailableAndThrows() throws SQLException {
+  void testConnect_nonRetryableSqlException_doesNotMarkHostNotAvailableAndThrows() throws SQLException {
     final AuroraInitialConnectionStrategyPlugin plugin =
         new AuroraInitialConnectionStrategyPlugin(this.mockContainer, this.properties);
     final SQLException sqlEx = new SQLException("Unsupported query", "XX000");
@@ -344,7 +435,7 @@ class AuroraInitialConnectionStrategyPluginTest {
 
     assertSame(sqlEx, thrown);
     verify(this.mockPluginService, times(1)).connect(eq(this.writerA), eq(this.properties), eq(plugin));
-    verify(this.mockPluginService).setAvailability(this.writerA, HostAvailability.NOT_AVAILABLE);
+    verify(this.mockPluginService, never()).setAvailability(any(), any());
     verify(this.mockPluginService, never()).forceRefreshHostList(anyBoolean(), anyLong());
   }
 
@@ -381,18 +472,123 @@ class AuroraInitialConnectionStrategyPluginTest {
   }
 
   @Test
-  void testConnect_wrongRoleOnConnectedInstance_forcesRefreshAndSwitchesToNewWriter()
+  void testConnect_persistentRefreshFailure_reportsRefreshExceptionOnTimeout() throws SQLException {
+    this.properties.setProperty(
+        AuroraInitialConnectionStrategyPlugin.OPEN_CONNECTION_RETRY_TIMEOUT_MS.name, "60");
+    final AuroraInitialConnectionStrategyPlugin plugin =
+        new AuroraInitialConnectionStrategyPlugin(this.mockContainer, this.properties);
+    final SQLException networkEx = new SQLException("Connection refused", "08001");
+    final SQLException fatalRefreshEx =
+        new SQLException("Unable to resolve the DB instance host due to clusterInstanceHostPattern");
+
+    when(this.mockPluginService.isNetworkException(networkEx, this.mockTargetDriverDialect))
+        .thenReturn(true);
+    when(this.mockPluginService.connect(eq(this.writerA), eq(this.properties), eq(plugin)))
+        .thenThrow(networkEx);
+    when(this.mockPluginService.forceRefreshHostList(false, 0)).thenThrow(fatalRefreshEx);
+
+    final SQLException thrown = assertThrows(SQLException.class, () -> plugin.connect(
+        PROTOCOL, this.writerClusterHost, this.properties, true, this.mockConnectFunc));
+
+    assertSame(fatalRefreshEx, thrown);
+  }
+
+  @Test
+  void testConnect_subclassOverridesProtectedOpenCandidateConnection_isInvoked() throws SQLException {
+    final AtomicBoolean overrideInvoked = new AtomicBoolean(false);
+    final AuroraInitialConnectionStrategyPlugin plugin =
+        new AuroraInitialConnectionStrategyPlugin(this.mockContainer, this.properties) {
+          @Override
+          protected HostSpec openCandidateConnection(
+              final @NonNull HostSpec originalConnectHost,
+              final @NonNull RdsUrlType urlType,
+              final @NonNull InstanceSubstitutionStrategy substitutionStrategy,
+              final @NonNull Properties props,
+              final @NonNull JdbcCallable<Connection, SQLException> connectFunc,
+              final @NonNull AtomicConnection candidateConnHolder)
+              throws SQLException {
+            overrideInvoked.set(true);
+            return super.openCandidateConnection(
+                originalConnectHost, urlType, substitutionStrategy, props, connectFunc, candidateConnHolder);
+          }
+        };
+    final SQLException networkEx = new SQLException("Connection refused", "08001");
+
+    when(this.mockPluginService.isNetworkException(networkEx, this.mockTargetDriverDialect))
+        .thenReturn(true);
+    when(this.mockPluginService.connect(eq(this.writerA), eq(this.properties), eq(plugin)))
+        .thenThrow(networkEx);
+    when(this.mockPluginService.forceRefreshHostList(false, 0))
+        .thenAnswer(invocation -> {
+          this.allHostsRef.set(Arrays.asList(this.readerA, this.writerB));
+          return true;
+        });
+    when(this.mockPluginService.connect(eq(this.writerB), eq(this.properties), eq(plugin)))
+        .thenReturn(this.mockConnectionB);
+    when(this.mockPluginService.getHostRole(this.mockConnectionB)).thenReturn(HostRole.WRITER);
+
+    final Connection actual = plugin.connect(
+        PROTOCOL, this.writerClusterHost, this.properties, true, this.mockConnectFunc);
+
+    assertTrue(overrideInvoked.get());
+    assertSame(this.mockConnectionB, actual);
+    verify(this.mockPluginService).setAvailability(this.writerA, HostAvailability.NOT_AVAILABLE);
+  }
+
+  @Test
+  void testConnect_fallbackConnectSucceedsThenWaitForTopologyThrows_doesNotMarkHostNotAvailable()
+      throws SQLException {
+    this.properties.setProperty(
+        AuroraInitialConnectionStrategyPlugin.WAIT_FOR_INITIAL_TOPOLOGY_MS.name, "100");
+    this.properties.setProperty(
+        AuroraInitialConnectionStrategyPlugin.OPEN_CONNECTION_RETRY_TIMEOUT_MS.name, "80");
+    this.allHostsRef.set(Collections.emptyList());
+
+    final AuroraInitialConnectionStrategyPlugin plugin =
+        new AuroraInitialConnectionStrategyPlugin(this.mockContainer, this.properties) {
+          @Override
+          protected @NonNull InstanceSubstitutionStrategy getInstanceSubstitutionStrategy(
+              final Properties props,
+              final RdsUrlType urlType,
+              final boolean isInitialConnection,
+              final @NonNull String originalConnectHost) {
+            return InstanceSubstitutionStrategy.SUBSTITUTE_WITH_WRITER;
+          }
+        };
+    final SQLException refreshNetworkEx = new SQLException("Topology monitor failed", "08001");
+
+    when(this.mockConnectFunc.call()).thenReturn(this.mockConnectionA);
+    when(this.mockPluginService.isNetworkException(refreshNetworkEx, this.mockTargetDriverDialect))
+        .thenReturn(true);
+    when(this.mockPluginService.forceRefreshHostList(true, 100L)).thenThrow(refreshNetworkEx);
+    when(this.mockPluginService.forceRefreshHostList(false, 0)).thenReturn(true);
+
+    assertThrows(SQLException.class, () -> plugin.connect(
+        PROTOCOL, this.writerA, this.properties, true, this.mockConnectFunc));
+
+    verify(this.mockPluginService, never()).setAvailability(any(), any());
+    verify(this.mockConnectionA, atLeastOnce()).close();
+  }
+
+  @Test
+  void testConnect_wrongRoleOnConnectedInstance_forcesNonBlockingRefreshAfterDelayAndSwitchesToNewWriter()
       throws SQLException {
     final AuroraInitialConnectionStrategyPlugin plugin =
         new AuroraInitialConnectionStrategyPlugin(this.mockContainer, this.properties);
+    final AtomicInteger refreshCalls = new AtomicInteger();
 
     when(this.mockPluginService.connect(eq(this.writerA), eq(this.properties), eq(plugin)))
         .thenReturn(this.mockConnectionA);
     when(this.mockPluginService.getHostRole(this.mockConnectionA)).thenReturn(HostRole.READER);
-    doAnswer(invocation -> {
-      this.allHostsRef.set(Arrays.asList(this.readerA, this.writerB));
-      return null;
-    }).when(this.mockPluginService).forceRefreshHostList();
+    when(this.mockPluginService.forceRefreshHostList(false, 0))
+        .thenAnswer(invocation -> {
+          // 1st call sees stale stored topology (modeling when blocking forceRefreshHostList() would time out);
+          // 2nd call (after delay) picks up new writer published by the background monitor.
+          if (refreshCalls.incrementAndGet() >= 2) {
+            this.allHostsRef.set(Arrays.asList(this.readerA, this.writerB));
+          }
+          return true;
+        });
     when(this.mockPluginService.connect(eq(this.writerB), eq(this.properties), eq(plugin)))
         .thenReturn(this.mockConnectionB);
     when(this.mockPluginService.getHostRole(this.mockConnectionB)).thenReturn(HostRole.WRITER);
@@ -402,7 +598,121 @@ class AuroraInitialConnectionStrategyPluginTest {
 
     assertSame(this.mockConnectionB, actual);
     verify(this.mockConnectionA).close();
-    verify(this.mockPluginService).forceRefreshHostList();
+    verify(this.mockPluginService, never()).forceRefreshHostList();
+    verify(this.mockPluginService, times(2)).forceRefreshHostList(false, 0);
     verify(this.mockPluginService).setRoutedHostSpec(this.writerB);
+  }
+
+  @Test
+  void testConnect_wrongRoleOnConnectedInstance_usesAlreadyStoredTopologyWithoutBlocking()
+      throws SQLException {
+    final AuroraInitialConnectionStrategyPlugin plugin =
+        new AuroraInitialConnectionStrategyPlugin(this.mockContainer, this.properties);
+
+    when(this.mockPluginService.connect(eq(this.writerA), eq(this.properties), eq(plugin)))
+        .thenReturn(this.mockConnectionA);
+    when(this.mockPluginService.getHostRole(this.mockConnectionA)).thenReturn(HostRole.READER);
+    when(this.mockPluginService.forceRefreshHostList(false, 0))
+        .thenAnswer(invocation -> {
+          this.allHostsRef.set(Arrays.asList(this.readerA, this.writerB));
+          return true;
+        });
+    when(this.mockPluginService.connect(eq(this.writerB), eq(this.properties), eq(plugin)))
+        .thenReturn(this.mockConnectionB);
+    when(this.mockPluginService.getHostRole(this.mockConnectionB)).thenReturn(HostRole.WRITER);
+
+    final Connection actual = plugin.connect(
+        PROTOCOL, this.writerClusterHost, this.properties, true, this.mockConnectFunc);
+
+    assertSame(this.mockConnectionB, actual);
+    verify(this.mockConnectionA).close();
+    verify(this.mockPluginService, never()).forceRefreshHostList();
+    verify(this.mockPluginService, atLeastOnce()).forceRefreshHostList(false, 0);
+    verify(this.mockPluginService).setRoutedHostSpec(this.writerB);
+  }
+
+  @Test
+  void testEndpointThatBecameActiveDuringConnectMustReachWriter() throws SQLException {
+    // The connection is opened from an outdated topology (writer in the other region), so the endpoint is treated
+    // as inactive. By the time it is open, the topology places the writer in the endpoint's region.
+    this.allHostsRef.set(Arrays.asList(OREGON_1, OHIO_1_READER, OHIO_2));
+    doAnswer(i -> {
+      this.allHostsRef.set(Arrays.asList(OHIO_1_WRITER, OHIO_2));
+      return null;
+    }).when(this.mockPluginService).refreshHostList();
+    when(this.mockConnectFunc.call()).thenReturn(this.mockConnectionA);
+    when(this.mockPluginService.connect(any(HostSpec.class), any(Properties.class), any()))
+        .thenReturn(this.mockConnectionB);
+    when(this.mockPluginService.getHostRole(this.mockConnectionA)).thenReturn(HostRole.READER);
+    when(this.mockPluginService.getHostRole(this.mockConnectionB)).thenReturn(HostRole.WRITER);
+
+    final AuroraInitialConnectionStrategyPlugin plugin =
+        new AuroraInitialConnectionStrategyPlugin(this.mockContainer, inactiveEndpointNoVerification());
+
+    final Connection result = plugin.connect(
+        "jdbc:aws-wrapper:mysql://", OHIO_ENDPOINT, inactiveEndpointNoVerification(), true,
+        this.mockConnectFunc);
+
+    assertSame(this.mockConnectionB, result);
+    verify(this.mockConnectionA).close();
+    verify(this.mockPluginService).connect(any(HostSpec.class), any(Properties.class), any());
+  }
+
+  @Test
+  void testFirstConnectionWithoutTopologyGetsNoRecheck() throws SQLException {
+    // No topology yet is not a secondary region: the recheck is for an endpoint whose topology placed the writer
+    // elsewhere. The connection is accepted as the settings ask, without an extra refresh.
+    this.allHostsRef.set(Collections.emptyList());
+    when(this.mockConnectFunc.call()).thenReturn(this.mockConnectionA);
+    when(this.mockPluginService.getHostRole(this.mockConnectionA)).thenReturn(HostRole.READER);
+
+    final AuroraInitialConnectionStrategyPlugin plugin =
+        new AuroraInitialConnectionStrategyPlugin(this.mockContainer, inactiveEndpointNoVerification());
+
+    final Connection result = plugin.connect(
+        "jdbc:aws-wrapper:mysql://", OHIO_ENDPOINT, inactiveEndpointNoVerification(), true,
+        this.mockConnectFunc);
+
+    assertSame(this.mockConnectionA, result);
+    verify(this.mockPluginService, never()).refreshHostList();
+    verify(this.mockConnectionA, never()).close();
+  }
+
+  @Test
+  void testFailedRecheckRefreshKeepsTheConnection() throws SQLException {
+    // The recheck is best effort: a failed topology refresh must not turn a successful connection into an error.
+    this.allHostsRef.set(Arrays.asList(OREGON_1, OHIO_1_READER, OHIO_2));
+    doThrow(new SQLException("topology refresh failed")).when(this.mockPluginService).refreshHostList();
+    when(this.mockConnectFunc.call()).thenReturn(this.mockConnectionA);
+    when(this.mockPluginService.getHostRole(this.mockConnectionA)).thenReturn(HostRole.READER);
+
+    final AuroraInitialConnectionStrategyPlugin plugin =
+        new AuroraInitialConnectionStrategyPlugin(this.mockContainer, inactiveEndpointNoVerification());
+
+    final Connection result = plugin.connect(
+        "jdbc:aws-wrapper:mysql://", OHIO_ENDPOINT, inactiveEndpointNoVerification(), true,
+        this.mockConnectFunc);
+
+    assertSame(this.mockConnectionA, result);
+    verify(this.mockConnectionA, never()).close();
+  }
+
+  @Test
+  void testInactiveEndpointStillAcceptsReader() throws SQLException {
+    // The writer stays in the other region: the endpoint is inactive and a reader is what the settings ask for.
+    this.allHostsRef.set(Arrays.asList(OREGON_1, OHIO_1_READER, OHIO_2));
+    when(this.mockConnectFunc.call()).thenReturn(this.mockConnectionA);
+    when(this.mockPluginService.getHostRole(this.mockConnectionA)).thenReturn(HostRole.READER);
+
+    final AuroraInitialConnectionStrategyPlugin plugin =
+        new AuroraInitialConnectionStrategyPlugin(this.mockContainer, inactiveEndpointNoVerification());
+
+    final Connection result = plugin.connect(
+        "jdbc:aws-wrapper:mysql://", OHIO_ENDPOINT, inactiveEndpointNoVerification(), true,
+        this.mockConnectFunc);
+
+    assertSame(this.mockConnectionA, result);
+    verify(this.mockConnectionA, never()).close();
+    verify(this.mockPluginService, never()).connect(any(HostSpec.class), any(Properties.class), any());
   }
 }
