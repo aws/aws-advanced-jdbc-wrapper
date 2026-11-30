@@ -444,6 +444,7 @@ public class Driver implements java.sql.Driver {
   }
 
   public static void releaseResources() {
+    BlueGreenConnectionPlugin.releaseResources();
     CoreServicesContainer.getInstance().getMonitorService().releaseResources();
     StorageService storageService = CoreServicesContainer.getInstance().getStorageService();
     if (storageService instanceof CanReleaseResources) {
@@ -452,7 +453,6 @@ public class Driver implements java.sql.Driver {
     BatchingEventPublisher.releaseResources();
     OpenedConnectionTracker.releaseResources();
     HostMonitorV3Impl.releaseAbortExecutor();
-    BlueGreenConnectionPlugin.releaseResources();
     ConnectionProviderManager.releaseResources();
     InternalConnectionPoolService.releaseResources();
     HikariPoolsHolder.closeAllPools();

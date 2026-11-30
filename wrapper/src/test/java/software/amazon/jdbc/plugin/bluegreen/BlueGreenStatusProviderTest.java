@@ -20,10 +20,15 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -32,6 +37,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Properties;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -47,6 +53,7 @@ import software.amazon.jdbc.hostavailability.SimpleHostAvailabilityStrategy;
 import software.amazon.jdbc.targetdriverdialect.PgTargetDriverDialect;
 import software.amazon.jdbc.util.FullServicesContainer;
 import software.amazon.jdbc.util.Pair;
+import software.amazon.jdbc.util.ResourceLock;
 import software.amazon.jdbc.util.events.EventPublisher;
 import software.amazon.jdbc.util.storage.StorageService;
 
@@ -82,11 +89,32 @@ class BlueGreenStatusProviderTest {
 
   @AfterEach
   void tearDown() throws Exception {
+    try (ResourceLock ignored = BlueGreenConnectionPlugin.providerLock.obtain()) {
+      BlueGreenConnectionPlugin.provider.clear();
+    }
     closeable.close();
   }
 
   private BlueGreenStatusProvider newProvider() {
     return new BlueGreenStatusProvider(mockServicesContainer, props, BGD_ID, CLUSTER_ID);
+  }
+
+  private void putProvider(final String id, final BlueGreenStatusProvider statusProvider) {
+    try (ResourceLock ignored = BlueGreenConnectionPlugin.providerLock.obtain()) {
+      BlueGreenConnectionPlugin.provider.put(id, statusProvider);
+    }
+  }
+
+  private BlueGreenStatusProvider getProvider(final String id) {
+    try (ResourceLock ignored = BlueGreenConnectionPlugin.providerLock.obtain()) {
+      return BlueGreenConnectionPlugin.provider.get(id);
+    }
+  }
+
+  private boolean isProviderRegistryEmpty() {
+    try (ResourceLock ignored = BlueGreenConnectionPlugin.providerLock.obtain()) {
+      return BlueGreenConnectionPlugin.provider.isEmpty();
+    }
   }
 
   private BlueGreenInterimStatus interimStatus(final BlueGreenPhase phase) {
@@ -1028,8 +1056,10 @@ class BlueGreenStatusProviderTest {
 
     provider.stop();
 
-    verify(sourceMonitor).setStop(true);
-    verify(targetMonitor).setStop(true);
+    verify(sourceMonitor).requestStop();
+    verify(targetMonitor).requestStop();
+    verify(sourceMonitor).awaitStop(anyLong());
+    verify(targetMonitor).awaitStop(anyLong());
     assertNull(provider.monitors[BlueGreenRole.SOURCE.getValue()]);
     assertNull(provider.monitors[BlueGreenRole.TARGET.getValue()]);
   }
@@ -1039,13 +1069,58 @@ class BlueGreenStatusProviderTest {
   void releaseResourcesStopsEveryProviderAndForgetsIt() {
     final BlueGreenStatusProvider first = mock(BlueGreenStatusProvider.class);
     final BlueGreenStatusProvider second = mock(BlueGreenStatusProvider.class);
-    BlueGreenConnectionPlugin.provider.put("bgd-1", first);
-    BlueGreenConnectionPlugin.provider.put("bgd-2", second);
+    putProvider("bgd-1", first);
+    putProvider("bgd-2", second);
 
     BlueGreenConnectionPlugin.releaseResources();
 
     verify(first).stop();
     verify(second).stop();
-    assertTrue(BlueGreenConnectionPlugin.provider.isEmpty());
+    assertTrue(isProviderRegistryEmpty());
+  }
+
+  @Test
+  void releaseResourcesContinuesAfterProviderStopFails() {
+    final BlueGreenStatusProvider first = mock(BlueGreenStatusProvider.class);
+    final BlueGreenStatusProvider second = mock(BlueGreenStatusProvider.class);
+    doThrow(new IllegalStateException("test failure")).when(first).stop();
+    putProvider("bgd-1", first);
+    putProvider("bgd-2", second);
+
+    BlueGreenConnectionPlugin.releaseResources();
+
+    verify(first).stop();
+    verify(second).stop();
+    assertTrue(isProviderRegistryEmpty());
+  }
+
+  @Test
+  void providerCreatedDuringReleaseRemainsRegistered() throws Exception {
+    final BlueGreenStatusProvider oldProvider = mock(BlueGreenStatusProvider.class);
+    final BlueGreenStatusProvider newProvider = mock(BlueGreenStatusProvider.class);
+    final CountDownLatch stopStarted = new CountDownLatch(1);
+    final CountDownLatch allowStop = new CountDownLatch(1);
+    doAnswer(invocation -> {
+      stopStarted.countDown();
+      allowStop.await(5, TimeUnit.SECONDS);
+      return null;
+    }).when(oldProvider).stop();
+    putProvider("bgd-1", oldProvider);
+
+    final Thread releaseThread = new Thread(
+        BlueGreenConnectionPlugin::releaseResources,
+        "bg-provider-release-test");
+    releaseThread.setDaemon(true);
+    releaseThread.start();
+
+    assertTrue(stopStarted.await(5, TimeUnit.SECONDS));
+    putProvider("bgd-2", newProvider);
+    allowStop.countDown();
+    releaseThread.join(TimeUnit.SECONDS.toMillis(5));
+
+    assertFalse(releaseThread.isAlive());
+    verify(oldProvider).stop();
+    verify(newProvider, never()).stop();
+    assertSame(newProvider, getProvider("bgd-2"));
   }
 }

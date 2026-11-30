@@ -70,6 +70,7 @@ public class BlueGreenStatusMonitor {
 
   private static final Logger LOGGER = Logger.getLogger(BlueGreenStatusMonitor.class.getName());
   protected static final long DEFAULT_CHECK_INTERVAL_MS = TimeUnit.MINUTES.toMillis(5);
+  protected static final long STOP_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(5);
   protected static final String BG_CLUSTER_ID = "941d00a8-8238-4f7d-bf59-771bff783a8e";
 
   protected static final String latestKnownVersion = "1.0";
@@ -237,6 +238,9 @@ public class BlueGreenStatusMonitor {
           LOGGER.finest(() -> Messages.get("bgd.interrupted", new Object[] {this.role}));
           return;
         } catch (Exception ex) {
+          if (this.stop.get()) {
+            return;
+          }
           LOGGER.log(Level.WARNING, ex,
               () -> Messages.get("bgd.monitoringUnhandledException", new Object[] {this.role}));
         }
@@ -300,18 +304,46 @@ public class BlueGreenStatusMonitor {
   }
 
   public void setStop(boolean stop) {
-    this.stop.set(stop);
+    if (!stop) {
+      this.stop.set(false);
+      this.notifyChanges();
+      return;
+    }
+
+    this.requestStop();
+    this.awaitStop(System.nanoTime() + STOP_TIMEOUT_NANOS);
+  }
+
+  protected void requestStop() {
+    this.stop.set(true);
     this.notifyChanges();
+
+    final Future<Void> openConnectionFutureCopy = this.openConnectionFuture;
+    if (openConnectionFutureCopy != null) {
+      openConnectionFutureCopy.cancel(true);
+    }
+
+    this.openConnectionExecutorService.shutdownNow();
+    this.executorService.shutdownNow();
+    this.connection.clean();
+  }
+
+  protected void awaitStop(final long deadlineNano) {
+    this.awaitTermination(this.executorService, deadlineNano);
+    this.awaitTermination(this.openConnectionExecutorService, deadlineNano);
+    this.connection.clean();
+  }
+
+  private void awaitTermination(final ExecutorService executor, final long deadlineNano) {
+    final long remainingNano = deadlineNano - System.nanoTime();
+    if (remainingNano <= 0) {
+      return;
+    }
+
     try {
-      if (!this.executorService.awaitTermination(5, TimeUnit.SECONDS)) {
-        this.executorService.shutdownNow();
-      }
+      executor.awaitTermination(remainingNano, TimeUnit.NANOSECONDS);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
-    }
-    if (stop) {
-      // The monitoring loop is the only submitter; once it has stopped, nothing else uses this executor.
-      this.openConnectionExecutorService.shutdownNow();
     }
   }
 
@@ -714,6 +746,10 @@ public class BlueGreenStatusMonitor {
   }
 
   protected void openConnection() {
+    if (this.stop.get()) {
+      return;
+    }
+
     final Connection conn = this.connection.get();
     if (!this.isConnectionClosed(conn)) {
       return;
@@ -760,14 +796,17 @@ public class BlueGreenStatusMonitor {
           // Try connecting to all known instance IPs in parallel to minimize disconnected time.
           // This is especially important during switchover when individual nodes may be
           // briefly unavailable.
-          Connection established = this.tryConnectToAllInstances(connectionHostSpecCopy);
-          if (established != null) {
-            this.connection.set(established);
+          final Connection established = this.tryConnectToAllInstances(connectionHostSpecCopy);
+          if (established != null && this.installConnection(established)) {
             LOGGER.finest(() -> Messages.get("bgd.openedConnectionWithIp",
                 new Object[] {this.role, this.connectedIpAddress.get()}));
             this.registerConnectSuccess();
             this.panicMode.set(false);
             this.notifyChanges();
+            return null;
+          }
+
+          if (this.stop.get()) {
             return null;
           }
 
@@ -782,7 +821,10 @@ public class BlueGreenStatusMonitor {
                   new Object[] {this.role, finalConnectionHostSpecCopy.getHost()}));
 
           connectedIpAddressCopy = this.getIpAddress(connectionHostSpecCopy.getHost()).orElse(null);
-          this.connection.set(this.pluginService.forceConnect(connectionHostSpecCopy, this.props));
+          final Connection established = this.pluginService.forceConnect(connectionHostSpecCopy, this.props);
+          if (!this.installConnection(established)) {
+            return null;
+          }
           this.connectedIpAddress.set(connectedIpAddressCopy);
 
           LOGGER.finest(() -> Messages.get("bgd.openedConnection",
@@ -793,6 +835,9 @@ public class BlueGreenStatusMonitor {
         this.notifyChanges();
 
       } catch (SQLException ex) {
+        if (this.stop.get()) {
+          return null;
+        }
         // can't open connection
         this.clearCheckStatusStatement();
         this.connection.set(null);
@@ -802,6 +847,38 @@ public class BlueGreenStatusMonitor {
       }
       return null;
     });
+  }
+
+  protected boolean installConnection(final Connection newConnection) {
+    if (this.stop.get()) {
+      this.closeConnection(newConnection);
+      return false;
+    }
+
+    try {
+      this.connection.set(newConnection);
+    } catch (IllegalStateException ex) {
+      this.closeConnection(newConnection);
+      if (!this.stop.get()) {
+        throw ex;
+      }
+      return false;
+    }
+
+    if (this.stop.get()) {
+      this.closeConnection(newConnection);
+      return false;
+    }
+
+    return true;
+  }
+
+  private void closeConnection(final Connection connectionToClose) {
+    try {
+      connectionToClose.close();
+    } catch (SQLException ex) {
+      // Ignore
+    }
   }
 
   /**

@@ -26,7 +26,10 @@ import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -39,8 +42,11 @@ import software.amazon.jdbc.PropertyDefinition;
 import software.amazon.jdbc.plugin.AbstractConnectionPlugin;
 import software.amazon.jdbc.plugin.bluegreen.routing.ConnectRouting;
 import software.amazon.jdbc.plugin.bluegreen.routing.ExecuteRouting;
+import software.amazon.jdbc.util.ExecutorFactory;
 import software.amazon.jdbc.util.FullServicesContainer;
+import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.RdsUtils;
+import software.amazon.jdbc.util.ResourceLock;
 import software.amazon.jdbc.util.storage.StorageService;
 import software.amazon.jdbc.util.telemetry.TelemetryFactory;
 
@@ -56,6 +62,7 @@ public class BlueGreenConnectionPlugin extends AbstractConnectionPlugin {
       "bgdId", "1",
       "Blue/Green Deployment identifier that helps the driver to distinguish different deployments.");
 
+  protected static final ResourceLock providerLock = new ResourceLock();
   protected static Map<String, BlueGreenStatusProvider> provider = new ConcurrentHashMap<>();
 
   private static final Set<String> CLOSING_METHOD_NAMES = Collections.unmodifiableSet(
@@ -357,10 +364,42 @@ public class BlueGreenConnectionPlugin extends AbstractConnectionPlugin {
    * creates a fresh provider.
    */
   public static void releaseResources() {
-    for (final BlueGreenStatusProvider statusProvider : provider.values()) {
-      statusProvider.stop();
+    final Map<String, BlueGreenStatusProvider> providersToStop;
+    try (ResourceLock ignored = providerLock.obtain()) {
+      providersToStop = provider;
+      provider = new ConcurrentHashMap<>();
     }
-    provider.clear();
+
+    if (providersToStop.isEmpty()) {
+      return;
+    }
+
+    final ExecutorService stopExecutor = ExecutorFactory.newFixedThreadPool(
+        providersToStop.size(), "bg-stop-provider");
+    try {
+      for (final Map.Entry<String, BlueGreenStatusProvider> entry : providersToStop.entrySet()) {
+        stopExecutor.execute(() -> {
+          try {
+            entry.getValue().stop();
+          } catch (RuntimeException ex) {
+            LOGGER.log(Level.WARNING, ex,
+                () -> Messages.get("bgd.errorStoppingProvider", new Object[] {entry.getKey()}));
+          }
+        });
+      }
+    } finally {
+      stopExecutor.shutdown();
+    }
+
+    try {
+      if (!stopExecutor.awaitTermination(
+          BlueGreenStatusMonitor.STOP_TIMEOUT_NANOS, TimeUnit.NANOSECONDS)) {
+        stopExecutor.shutdownNow();
+      }
+    } catch (InterruptedException ex) {
+      stopExecutor.shutdownNow();
+      Thread.currentThread().interrupt();
+    }
   }
 
   protected void initProvider() {
@@ -370,8 +409,10 @@ public class BlueGreenConnectionPlugin extends AbstractConnectionPlugin {
       throw new RuntimeException(ex);
     }
 
-    provider.computeIfAbsent(this.bgdId,
-        (key) -> this.providerSupplier.create(this.servicesContainer, this.props, this.bgdId, this.clusterId));
+    try (ResourceLock ignored = providerLock.obtain()) {
+      provider.computeIfAbsent(this.bgdId,
+          (key) -> this.providerSupplier.create(this.servicesContainer, this.props, this.bgdId, this.clusterId));
+    }
   }
 
   // For testing purposes

@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.withSettings;
 
@@ -33,6 +34,7 @@ import java.util.EnumMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
@@ -181,6 +183,32 @@ class BlueGreenStatusMonitorTest {
 
     assertTrue(monitor.connectionHostSpecCorrect.get());
     assertEquals(GREEN_CLUSTER, monitor.connectionHostSpec.get().getHost());
+  }
+
+  @Test
+  void lateConnectionResultIsClosedDuringStop() throws Exception {
+    final BlueGreenStatusMonitor monitor = newMonitor();
+    final Connection lateConnection = mock(Connection.class);
+    final CountDownLatch connectStarted = new CountDownLatch(1);
+    final CountDownLatch blockedConnect = new CountDownLatch(1);
+    monitor.connection.set(null);
+    when(mockPluginService.forceConnect(any(), any())).thenAnswer(invocation -> {
+      connectStarted.countDown();
+      try {
+        blockedConnect.await(5, TimeUnit.SECONDS);
+      } catch (InterruptedException ex) {
+        // Emulate a JDBC driver that completes its connection attempt despite cancellation.
+      }
+      return lateConnection;
+    });
+
+    monitor.openConnection();
+    assertTrue(connectStarted.await(5, TimeUnit.SECONDS));
+    monitor.setStop(true);
+
+    verify(lateConnection).close();
+    assertTrue(monitor.executorService.isShutdown());
+    assertTrue(monitor.openConnectionExecutorService.isShutdown());
   }
 
   /**

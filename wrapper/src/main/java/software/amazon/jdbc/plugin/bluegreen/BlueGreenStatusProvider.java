@@ -1596,14 +1596,46 @@ public class BlueGreenStatusProvider {
    */
   protected void stopMonitors() {
     final BlueGreenStatusMonitor sourceMonitor = this.monitors[BlueGreenRole.SOURCE.getValue()];
-    this.monitors[BlueGreenRole.SOURCE.getValue()] = null;
-    if (sourceMonitor != null) {
-      sourceMonitor.setStop(true);
-    }
     final BlueGreenStatusMonitor targetMonitor = this.monitors[BlueGreenRole.TARGET.getValue()];
+    this.monitors[BlueGreenRole.SOURCE.getValue()] = null;
     this.monitors[BlueGreenRole.TARGET.getValue()] = null;
-    if (targetMonitor != null) {
-      targetMonitor.setStop(true);
+
+    this.requestMonitorStop(sourceMonitor, BlueGreenRole.SOURCE);
+    this.requestMonitorStop(targetMonitor, BlueGreenRole.TARGET);
+
+    final long deadlineNano = System.nanoTime() + BlueGreenStatusMonitor.STOP_TIMEOUT_NANOS;
+    this.awaitMonitorStop(sourceMonitor, BlueGreenRole.SOURCE, deadlineNano);
+    this.awaitMonitorStop(targetMonitor, BlueGreenRole.TARGET, deadlineNano);
+  }
+
+  private void requestMonitorStop(
+      final @Nullable BlueGreenStatusMonitor monitor,
+      final BlueGreenRole role) {
+    if (monitor == null) {
+      return;
+    }
+
+    try {
+      monitor.requestStop();
+    } catch (RuntimeException ex) {
+      LOGGER.log(Level.WARNING, ex,
+          () -> Messages.get("bgd.errorStoppingMonitor", new Object[] {this.bgdId, role}));
+    }
+  }
+
+  private void awaitMonitorStop(
+      final @Nullable BlueGreenStatusMonitor monitor,
+      final BlueGreenRole role,
+      final long deadlineNano) {
+    if (monitor == null) {
+      return;
+    }
+
+    try {
+      monitor.awaitStop(deadlineNano);
+    } catch (RuntimeException ex) {
+      LOGGER.log(Level.WARNING, ex,
+          () -> Messages.get("bgd.errorStoppingMonitor", new Object[] {this.bgdId, role}));
     }
   }
 
