@@ -185,7 +185,14 @@ public final class KmsTestUtility {
   /**
    * Creates the encryption metadata schema and its {@code key_storage} and {@code encryption_metadata}
    * tables from scratch, dropping any existing schema first. On PostgreSQL it also installs the
-   * {@code pgcrypto} extension and the {@code encrypted_data} custom type into the schema.
+   * {@code pgcrypto} extension, the {@code encrypted_data} custom type and the HMAC validation
+   * functions into the first schema on the search_path (normally {@code public}), bound to
+   * {@code metadataSchema}.
+   *
+   * <p>Use this only for the shared metadata schema. For any other schema, call
+   * {@link #createMetadataTables(Connection, SchemaName, boolean, boolean)} with
+   * {@code installHmacValidation} set to {@code false}, or the shared trigger function is rebound to
+   * that schema.
    *
    * <p>This does not create the key rows, the application tables, or the HMAC triggers — each test
    * populates those for its own tables.
@@ -196,6 +203,26 @@ public final class KmsTestUtility {
    */
   public static void createMetadataTables(
       final Connection conn, final SchemaName metadataSchema, final boolean isPg) throws Exception {
+    createMetadataTables(conn, metadataSchema, isPg, true);
+  }
+
+  /**
+   * Same as {@link #createMetadataTables(Connection, SchemaName, boolean)}, but on PostgreSQL the
+   * {@code encrypted_data} type and HMAC validation functions are installed only when
+   * {@code installHmacValidation} is {@code true}. Those functions live in the search_path schema
+   * (normally {@code public}) and are bound to {@code metadataSchema}, so installing them for a
+   * throwaway schema rebinds the trigger function every other test relies on.
+   *
+   * @param conn                  a direct (non-wrapper) connection to the database
+   * @param metadataSchema        the schema to (re)create
+   * @param isPg                  {@code true} for PostgreSQL, {@code false} for MySQL
+   * @param installHmacValidation whether to install the PostgreSQL type and HMAC functions
+   */
+  public static void createMetadataTables(
+      final Connection conn,
+      final SchemaName metadataSchema,
+      final boolean isPg,
+      final boolean installHmacValidation) throws Exception {
     try (Statement stmt = conn.createStatement()) {
       // PostgreSQL supports CASCADE, MySQL doesn't.
       if (isPg) {
@@ -206,9 +233,12 @@ public final class KmsTestUtility {
       stmt.execute("CREATE SCHEMA " + metadataSchema);
 
       if (isPg) {
-        // Pin pgcrypto to public so the HMAC trigger can call it as public.hmac under a locked search_path.
-        stmt.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA public");
-        EncryptedDataTypeInstaller.installEncryptedDataType(conn, metadataSchema);
+        if (installHmacValidation) {
+          // Pin pgcrypto to public so the HMAC trigger can call it as public.hmac under a locked
+          // search_path.
+          stmt.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA public");
+          EncryptedDataTypeInstaller.installEncryptedDataType(conn, metadataSchema);
+        }
         stmt.execute(
             "CREATE TABLE " + metadataSchema + ".key_storage ("
                 + "id SERIAL PRIMARY KEY, "

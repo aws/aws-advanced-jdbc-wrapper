@@ -1232,8 +1232,10 @@ public class KmsEncryptionIntegrationTest {
     try (Connection directConnection = DriverManager.getConnection(
         ConnectionStringHelper.getUrl(), ConnectionStringHelper.getDefaultProperties())) {
       try {
-        // A scratch schema, so the shared metadata schema the other tests use is left intact.
-        KmsTestUtility.createMetadataTables(directConnection, scratchSchema, isPg);
+        // A scratch schema, so the shared metadata schema the other tests use is left intact. The
+        // HMAC validation functions are skipped: they are shared, and installing them here would bind
+        // them to this schema, which is dropped below.
+        KmsTestUtility.createMetadataTables(directConnection, scratchSchema, isPg, false);
         try (Statement stmt = directConnection.createStatement()) {
           stmt.execute("ALTER TABLE " + scratchSchema + ".key_storage DROP COLUMN hmac_key");
         }
