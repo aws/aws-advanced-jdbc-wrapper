@@ -189,16 +189,19 @@ separate cache entries, which lowers hit rates.
 
 When database multi-tenancy protection is enabled, the plugin also reads the MySQL and MariaDB
 authorization session state, such as the authenticated account, active roles, and current database,
-and includes it in the cache key. Changes it recognizes, such as `SET ROLE`, `USE`,
-`RESET CONNECTION`, and `Connection.setCatalog(...)`, cause the state to be read again before
-caching resumes; until then, queries bypass the cache. MySQL servers that do not support roles omit
-only the active-role component. Changes the plugin does not recognize may not be detected, and
-results may be cached under the previous state; see
+and includes it in the cache key. Changes it recognizes, such as `SET ROLE`, MariaDB
+`SET SESSION AUTHORIZATION`, `USE`, `RESET CONNECTION`, and `Connection.setCatalog(...)`, cause
+the state to be read again before caching resumes; until then, queries bypass the cache. The
+plugin classifies a statement wrapped in MariaDB `SET STATEMENT ... FOR` the same way as the
+statement on its own. MySQL servers that do not support roles omit only the active-role
+component. Changes the plugin does not recognize may not be detected, and results may be cached
+under the previous state; see
 [Security scope and application requirements](#security-scope-and-application-requirements).
 Opaque statements and session-variable use such as `CALL`, `DO`, user-defined variable references
 (`@variable`, with or without surrounding whitespace), `HANDLER`, and dynamically prepared SQL
 (`EXECUTE`) disable remote query caching for that connection. An account name with an unquoted user
-or role part, such as `SET ROLE tenant_a@localhost`, cannot be distinguished from a user-defined
+or role part, such as `SET ROLE tenant_a@localhost` or MariaDB
+`SET SESSION AUTHORIZATION tenant_a@localhost`, cannot be distinguished from a user-defined
 variable reference and also disables caching for the connection; use the quoted form
 (`SET ROLE 'tenant_a'@'localhost'`) to keep the statement tracked. PostgreSQL `EXECUTE` (including
 `EXPLAIN ... EXECUTE`) and cursor `FETCH` do the same. Session-dependent queries, such as
@@ -263,8 +266,9 @@ cache reads but may write their database results to the cache.
 >
 > - PostgreSQL: `SET ROLE`, `SET SESSION AUTHORIZATION`, `SET search_path`, `SET SCHEMA`, their
 >   supported `RESET` forms, and JDBC `Connection.setSchema(...)`.
-> - MySQL and MariaDB: `SET ROLE` (quote account names that include a host, for example
->   `'tenant_a'@'%'`), `USE`, `RESET CONNECTION`, and JDBC `Connection.setCatalog(...)`.
+> - MySQL and MariaDB: `SET ROLE` and MariaDB `SET SESSION AUTHORIZATION` (quote account names
+>   that include a host, for example `'tenant_a'@'%'`), `USE`, `RESET CONNECTION`, and JDBC
+>   `Connection.setCatalog(...)`.
 >
 > Recognized opaque or unsupported operations—including PostgreSQL `set_config(...)`, qualified
 > custom settings, `CALL`/`DO`, `EXECUTE`, and `FETCH`; MySQL/MariaDB user variables, `EXECUTE`,

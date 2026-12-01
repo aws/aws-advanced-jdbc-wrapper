@@ -38,22 +38,35 @@ abstract class MysqlCompatibleTargetDriverDialect extends GenericTargetDriverDia
   private static final String AUTHORIZATION_SESSION_STATE_WITHOUT_ROLE_QUERY =
       "SELECT USER(), CURRENT_USER(), DATABASE()";
 
-  private static final Pattern AUTHORIZATION_STATE_STATEMENT_PATTERN = Pattern.compile(
-      "(?:^|;)\\s*(?:SET\\s+ROLE\\b|USE\\b|RESET\\s+CONNECTION\\b)",
-      Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+  // MariaDB SET STATEMENT ... FOR restores only the listed variables, so the wrapped statement's
+  // effect on the session lasts and the dialect classifies it like the statement on its own.
+  private static final Pattern SET_STATEMENT_PATTERN = Pattern.compile(
+      "(?:^|;)\\s*SET\\s+STATEMENT\\b",
+      Pattern.CASE_INSENSITIVE);
 
-  private static final Pattern UNTRACKED_AUTHORIZATION_STATE_STATEMENT_PATTERN = Pattern.compile(
-      "(?:^|;)\\s*(?:"
-          + "CALL\\b"
-          + "|DO\\b"
-          + "|SET\\s*@"
-          + "|EXECUTE\\b"
-          // HANDLER reads through a table handler opened earlier in the session, so the SQL text
-          // does not identify the table or read position.
-          + "|HANDLER\\b"
-          + "|CREATE\\s+(?:OR\\s+REPLACE\\s+)?TEMPORARY\\s+TABLE\\b"
-          + ")",
-      Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+  private static final StatementPattern AUTHORIZATION_STATE_STATEMENT_PATTERN =
+      new StatementPattern(
+          "(?:"
+              + "SET\\s+ROLE\\b"
+              // MariaDB 12.0 and later: switches the session to another account, which changes
+              // USER() and CURRENT_USER() and clears the current database.
+              + "|SET\\s+SESSION\\s+AUTHORIZATION\\b"
+              + "|USE\\b"
+              + "|RESET\\s+CONNECTION\\b"
+              + ")");
+
+  private static final StatementPattern UNTRACKED_AUTHORIZATION_STATE_STATEMENT_PATTERN =
+      new StatementPattern(
+          "(?:"
+              + "CALL\\b"
+              + "|DO\\b"
+              + "|SET\\s*@"
+              + "|EXECUTE\\b"
+              // HANDLER reads through a table handler opened earlier in the session, so the SQL
+              // text does not identify the table or read position.
+              + "|HANDLER\\b"
+              + "|CREATE\\s+(?:OR\\s+REPLACE\\s+)?TEMPORARY\\s+TABLE\\b"
+              + ")");
 
   private static final Pattern EXECUTABLE_COMMENT_PATTERN =
       Pattern.compile("/\\*(?:!|M!)", Pattern.CASE_INSENSITIVE);
@@ -63,9 +76,33 @@ abstract class MysqlCompatibleTargetDriverDialect extends GenericTargetDriverDia
       Pattern.CASE_INSENSITIVE);
 
   // SHOW output depends on session state such as session variables, warnings, and profiles.
-  private static final Pattern SESSION_DEPENDENT_STATEMENT_PATTERN = Pattern.compile(
-      "(?:^|;)\\s*SHOW\\b",
-      Pattern.CASE_INSENSITIVE);
+  private static final StatementPattern SESSION_DEPENDENT_STATEMENT_PATTERN =
+      new StatementPattern("SHOW\\b");
+
+  /**
+   * Finds one of the given statements at the start of the SQL text, after a semicolon, or, when the
+   * text contains {@code SET STATEMENT ... FOR}, after any {@code FOR} keyword. Matching after any
+   * {@code FOR} keeps each scan linear in the length of the SQL text but can over-match, for example
+   * on {@code FOR} inside a string literal. An over-match only errs toward safety: the state is read
+   * again, the query bypasses the cache, or, for untracked statements, caching stays off for the
+   * connection.
+   */
+  private static final class StatementPattern {
+    private final Pattern atStatementStart;
+    private final Pattern afterFor;
+
+    StatementPattern(final String statements) {
+      this.atStatementStart = Pattern.compile(
+          "(?:^|;)\\s*" + statements, Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+      this.afterFor = Pattern.compile(
+          "\\bFOR\\s+" + statements, Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+    }
+
+    boolean find(final String sql, final boolean hasSetStatement) {
+      return this.atStatementStart.matcher(sql).find()
+          || (hasSetStatement && this.afterFor.matcher(sql).find());
+    }
+  }
 
   @Override
   public boolean supportsAuthorizationSessionState() {
@@ -133,17 +170,18 @@ abstract class MysqlCompatibleTargetDriverDialect extends GenericTargetDriverDia
 
     final String sqlWithoutComments = SqlMethodAnalyzer.stripComments(sql);
     final AuthorizationStateImpact variableImpact = classifyVariableReferences(sqlWithoutComments);
-    if (UNTRACKED_AUTHORIZATION_STATE_STATEMENT_PATTERN.matcher(sqlWithoutComments).find()
+    final boolean hasSetStatement = SET_STATEMENT_PATTERN.matcher(sqlWithoutComments).find();
+    if (UNTRACKED_AUTHORIZATION_STATE_STATEMENT_PATTERN.find(sqlWithoutComments, hasSetStatement)
         || variableImpact == AuthorizationStateImpact.UNTRACKED) {
       return AuthorizationStateImpact.UNTRACKED;
     }
 
-    if (AUTHORIZATION_STATE_STATEMENT_PATTERN.matcher(sqlWithoutComments).find()) {
+    if (AUTHORIZATION_STATE_STATEMENT_PATTERN.find(sqlWithoutComments, hasSetStatement)) {
       return AuthorizationStateImpact.TRACKED;
     }
 
     if (SESSION_DEPENDENT_FUNCTION_PATTERN.matcher(sqlWithoutComments).find()
-        || SESSION_DEPENDENT_STATEMENT_PATTERN.matcher(sqlWithoutComments).find()
+        || SESSION_DEPENDENT_STATEMENT_PATTERN.find(sqlWithoutComments, hasSetStatement)
         || variableImpact == AuthorizationStateImpact.UNCACHEABLE) {
       return AuthorizationStateImpact.UNCACHEABLE;
     }

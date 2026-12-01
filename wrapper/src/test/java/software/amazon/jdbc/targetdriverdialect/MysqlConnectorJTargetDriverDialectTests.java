@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
@@ -29,6 +30,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.Optional;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -151,7 +153,16 @@ public class MysqlConnectorJTargetDriverDialectTests {
       "USE tenant_a",
       "RESET CONNECTION",
       "SELECT 1; /* tenant switch */ USE tenant_b",
-      "SET ROLE 'tenant_a'@'%'"
+      "SET ROLE 'tenant_a'@'%'",
+      "SET SESSION AUTHORIZATION 'tenant_b'@'%'",
+      "set session authorization `tenant_b`@`localhost`",
+      "SET  SESSION\n AUTHORIZATION 'tenant_b'@'%'",
+      "SELECT 1; SET SESSION AUTHORIZATION 'tenant_b'@'%'",
+      "SET STATEMENT max_statement_time=10 FOR SET SESSION AUTHORIZATION 'tenant_b'@'%'",
+      "SET STATEMENT max_statement_time=10 FOR SET ROLE tenant_b",
+      "set statement sql_mode='' for use tenant_b",
+      "SET STATEMENT sql_mode='NO_ZERO_DATE', max_statement_time=10\nFOR RESET CONNECTION",
+      "SET STATEMENT sql_mode=';' FOR USE tenant_b"
   })
   void detectsTrackedAuthorizationStateChanges(final String sql) {
     assertEquals(AuthorizationStateImpact.TRACKED, dialect.getAuthorizationStateImpact(sql));
@@ -176,7 +187,12 @@ public class MysqlConnectorJTargetDriverDialectTests {
       "SELECT@tenant_id",
       "SELECT * FROM orders WHERE 'a'='a'OR@tenant_id='x'",
       // An unquoted account name cannot be distinguished from a variable reference.
-      "SET ROLE tenant_a@localhost"
+      "SET ROLE tenant_a@localhost",
+      "SET SESSION AUTHORIZATION tenant_b@localhost",
+      "SET STATEMENT max_statement_time=10 FOR CALL switch_tenant()",
+      "SET STATEMENT max_statement_time=10 FOR EXECUTE tenant_stmt",
+      "SET STATEMENT max_statement_time=10 FOR CREATE TEMPORARY TABLE tenant_orders (id bigint)",
+      "/*M! SET SESSION AUTHORIZATION 'tenant_b'@'%' */"
   })
   void detectsUntrackedAuthorizationStateChanges(final String sql) {
     assertEquals(AuthorizationStateImpact.UNTRACKED, dialect.getAuthorizationStateImpact(sql));
@@ -188,7 +204,8 @@ public class MysqlConnectorJTargetDriverDialectTests {
       "SELECT found_rows()",
       "SELECT ROW_COUNT ()",
       "SELECT @@session.sql_mode",
-      "SHOW SESSION VARIABLES"
+      "SHOW SESSION VARIABLES",
+      "SET STATEMENT max_statement_time=10 FOR SHOW GRANTS"
   })
   void detectsQueriesThatDependOnUntrackedSessionState(final String sql) {
     assertEquals(AuthorizationStateImpact.UNCACHEABLE, dialect.getAuthorizationStateImpact(sql));
@@ -201,6 +218,13 @@ public class MysqlConnectorJTargetDriverDialectTests {
       "PREPARE tenant_stmt FROM 'USE tenant_a'",
       "DEALLOCATE PREPARE tenant_stmt",
       "SELECT 'SET ROLE tenant_a'",
+      "SELECT 'SET SESSION AUTHORIZATION tenant_b'",
+      "SET STATEMENT max_statement_time=10 FOR SELECT * FROM orders",
+      "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED",
+      "SET STATEMENT max_statement_time=10 FOR SELECT * FROM orders FOR UPDATE",
+      "SELECT * FROM orders FOR UPDATE",
+      "SELECT * FROM notes WHERE body = 'ready for use'",
+      "SELECT * FROM notes WHERE body = 'waiting for call back'",
       "SELECT 1 /* USE tenant_a */",
       "SELECT * FROM users WHERE email = 'tenant@example.com'",
       "SELECT `tenant@id` FROM orders",
@@ -208,5 +232,17 @@ public class MysqlConnectorJTargetDriverDialectTests {
   })
   void ignoresStatementsThatDoNotChangeAuthorizationSessionState(final String sql) {
     assertEquals(AuthorizationStateImpact.NONE, dialect.getAuthorizationStateImpact(sql));
+  }
+
+  @Test
+  void classifiesRepeatedSetStatementPrefixesInLinearTime() {
+    final StringBuilder builder = new StringBuilder();
+    for (int i = 0; i < 14000; i++) {
+      builder.append(";SET STATEMENT FOR ");
+    }
+    final String sql = builder.toString();
+    assertTimeoutPreemptively(
+        Duration.ofSeconds(2),
+        () -> assertEquals(AuthorizationStateImpact.NONE, dialect.getAuthorizationStateImpact(sql)));
   }
 }
