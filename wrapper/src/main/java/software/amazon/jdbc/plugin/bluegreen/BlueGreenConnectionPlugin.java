@@ -18,16 +18,16 @@ package software.amazon.jdbc.plugin.bluegreen;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -42,7 +42,6 @@ import software.amazon.jdbc.PropertyDefinition;
 import software.amazon.jdbc.plugin.AbstractConnectionPlugin;
 import software.amazon.jdbc.plugin.bluegreen.routing.ConnectRouting;
 import software.amazon.jdbc.plugin.bluegreen.routing.ExecuteRouting;
-import software.amazon.jdbc.util.ExecutorFactory;
 import software.amazon.jdbc.util.FullServicesContainer;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.RdsUtils;
@@ -374,31 +373,42 @@ public class BlueGreenConnectionPlugin extends AbstractConnectionPlugin {
       return;
     }
 
-    final ExecutorService stopExecutor = ExecutorFactory.newFixedThreadPool(
-        providersToStop.size(), "bg-stop-provider");
-    try {
-      for (final Map.Entry<String, BlueGreenStatusProvider> entry : providersToStop.entrySet()) {
-        stopExecutor.execute(() -> {
-          try {
-            entry.getValue().stop();
-          } catch (RuntimeException ex) {
-            LOGGER.log(Level.WARNING, ex,
-                () -> Messages.get("bgd.errorStoppingProvider", new Object[] {entry.getKey()}));
-          }
-        });
+    final long deadlineNano = System.nanoTime() + BlueGreenStatusMonitor.STOP_TIMEOUT_NANOS;
+    final List<ProviderStopContext> stopContexts = new ArrayList<>(providersToStop.size());
+
+    for (final Map.Entry<String, BlueGreenStatusProvider> entry : providersToStop.entrySet()) {
+      try {
+        final BlueGreenStatusProvider.MonitorStopContext monitorStopContext =
+            entry.getValue().requestStop();
+        stopContexts.add(new ProviderStopContext(entry.getKey(), entry.getValue(), monitorStopContext));
+      } catch (Throwable ex) {
+        LOGGER.log(Level.WARNING, ex,
+            () -> Messages.get("bgd.errorStoppingProvider", new Object[] {entry.getKey()}));
       }
-    } finally {
-      stopExecutor.shutdown();
     }
 
-    try {
-      if (!stopExecutor.awaitTermination(
-          BlueGreenStatusMonitor.STOP_TIMEOUT_NANOS, TimeUnit.NANOSECONDS)) {
-        stopExecutor.shutdownNow();
+    for (final ProviderStopContext stopContext : stopContexts) {
+      try {
+        stopContext.provider.awaitStop(stopContext.monitorStopContext, deadlineNano);
+      } catch (Throwable ex) {
+        LOGGER.log(Level.WARNING, ex,
+            () -> Messages.get("bgd.errorStoppingProvider", new Object[] {stopContext.bgdId}));
       }
-    } catch (InterruptedException ex) {
-      stopExecutor.shutdownNow();
-      Thread.currentThread().interrupt();
+    }
+  }
+
+  protected static class ProviderStopContext {
+    protected final String bgdId;
+    protected final BlueGreenStatusProvider provider;
+    protected final BlueGreenStatusProvider.MonitorStopContext monitorStopContext;
+
+    protected ProviderStopContext(
+        final String bgdId,
+        final BlueGreenStatusProvider provider,
+        final BlueGreenStatusProvider.MonitorStopContext monitorStopContext) {
+      this.bgdId = bgdId;
+      this.provider = provider;
+      this.monitorStopContext = monitorStopContext;
     }
   }
 

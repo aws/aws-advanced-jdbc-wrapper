@@ -131,7 +131,8 @@ public class BlueGreenStatusMonitor {
   protected final AtomicReference<@Nullable String> connectedIpAddress = new AtomicReference<>(null);
   protected final AtomicBoolean connectionHostSpecCorrect = new AtomicBoolean(false);
   protected final AtomicBoolean panicMode = new AtomicBoolean(true);
-  protected @Nullable Future<Void> openConnectionFuture = null;
+  protected volatile @Nullable Future<Void> openConnectionFuture = null;
+  protected volatile @Nullable Thread monitoringThread = null;
 
   // Whether attempts to open a monitoring connection are currently failing, and the nanoTime of the
   // first failure in the current run of failures. A separate flag is used instead of treating 0 as
@@ -190,6 +191,7 @@ public class BlueGreenStatusMonitor {
   }
 
   protected void runMonitoringLoop() {
+    this.monitoringThread = Thread.currentThread();
     try {
       while (!this.stop.get()) {
         try {
@@ -246,6 +248,7 @@ public class BlueGreenStatusMonitor {
         }
       }
     } finally {
+      this.monitoringThread = null;
       this.connection.clean();
       final HostListProvider hostListProviderCopy = this.hostListProvider;
       if (hostListProviderCopy != null) {
@@ -305,11 +308,12 @@ public class BlueGreenStatusMonitor {
 
   public void setStop(boolean stop) {
     if (!stop) {
-      this.stop.set(false);
-      this.notifyChanges();
-      return;
+      throw new IllegalArgumentException(Messages.get("bgd.monitorCannotRestart"));
     }
+    this.stop();
+  }
 
+  public void stop() {
     this.requestStop();
     this.awaitStop(System.nanoTime() + STOP_TIMEOUT_NANOS);
   }
@@ -324,26 +328,35 @@ public class BlueGreenStatusMonitor {
     }
 
     this.openConnectionExecutorService.shutdownNow();
-    this.executorService.shutdownNow();
-    this.connection.clean();
+    this.executorService.shutdown();
   }
 
   protected void awaitStop(final long deadlineNano) {
-    this.awaitTermination(this.executorService, deadlineNano);
-    this.awaitTermination(this.openConnectionExecutorService, deadlineNano);
-    this.connection.clean();
-  }
-
-  private void awaitTermination(final ExecutorService executor, final long deadlineNano) {
-    final long remainingNano = deadlineNano - System.nanoTime();
-    if (remainingNano <= 0) {
+    if (Thread.currentThread() == this.monitoringThread) {
       return;
     }
 
+    if (!this.awaitTermination(this.executorService, deadlineNano)) {
+      this.executorService.shutdownNow();
+    }
+    this.awaitTermination(this.openConnectionExecutorService, deadlineNano);
+
+    if (this.executorService.isTerminated()) {
+      this.connection.clean();
+    }
+  }
+
+  private boolean awaitTermination(final ExecutorService executor, final long deadlineNano) {
+    final long remainingNano = deadlineNano - System.nanoTime();
+    if (remainingNano <= 0) {
+      return executor.isTerminated();
+    }
+
     try {
-      executor.awaitTermination(remainingNano, TimeUnit.NANOSECONDS);
+      return executor.awaitTermination(remainingNano, TimeUnit.NANOSECONDS);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
+      return executor.isTerminated();
     }
   }
 
@@ -860,7 +873,8 @@ public class BlueGreenStatusMonitor {
     } catch (IllegalStateException ex) {
       this.closeConnection(newConnection);
       if (!this.stop.get()) {
-        throw ex;
+        LOGGER.log(Level.WARNING, ex,
+            () -> Messages.get("bgd.errorInstallingConnection", new Object[] {this.role}));
       }
       return false;
     }

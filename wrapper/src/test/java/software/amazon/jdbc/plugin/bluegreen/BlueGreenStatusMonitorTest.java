@@ -18,6 +18,7 @@ package software.amazon.jdbc.plugin.bluegreen;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -37,6 +38,7 @@ import java.util.Properties;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -47,6 +49,7 @@ import org.mockito.MockitoAnnotations;
 import software.amazon.jdbc.HostSpec;
 import software.amazon.jdbc.HostSpecBuilder;
 import software.amazon.jdbc.PluginService;
+import software.amazon.jdbc.PropertyDefinition;
 import software.amazon.jdbc.dialect.BlueGreenDialect;
 import software.amazon.jdbc.dialect.Dialect;
 import software.amazon.jdbc.hostavailability.SimpleHostAvailabilityStrategy;
@@ -209,6 +212,57 @@ class BlueGreenStatusMonitorTest {
     verify(lateConnection).close();
     assertTrue(monitor.executorService.isShutdown());
     assertTrue(monitor.openConnectionExecutorService.isShutdown());
+  }
+
+  @Test
+  void stopFromMonitoringThreadDoesNotWaitForItself() throws Exception {
+    final BlueGreenStatusMonitor monitor = newMonitor();
+    final Future<Boolean> stopCompleted = monitor.executorService.submit(() -> {
+      monitor.monitoringThread = Thread.currentThread();
+      monitor.stop();
+      return true;
+    });
+    monitor.executorService.shutdown();
+
+    assertTrue(stopCompleted.get(1, TimeUnit.SECONDS));
+
+    monitor.monitoringThread = null;
+    monitor.awaitStop(System.nanoTime() + TimeUnit.SECONDS.toNanos(1));
+    assertTrue(monitor.executorService.isTerminated());
+  }
+
+  @Test
+  void stoppedMonitorCannotResume() {
+    final BlueGreenStatusMonitor monitor = newMonitor();
+    try {
+      assertThrows(IllegalArgumentException.class, () -> monitor.setStop(false));
+    } finally {
+      monitor.stop();
+    }
+  }
+
+  @Test
+  void parallelConnectionThreadsAreDaemonThreads() {
+    final BlueGreenStatusMonitor monitor = newMonitor();
+    final AtomicBoolean daemonThread = new AtomicBoolean(false);
+    final Connection ipConnection = mock(Connection.class);
+    monitor.connection.set(null);
+    monitor.startIpAddressesByHostMap.put(PRODUCTION_CLUSTER, Optional.of(PRODUCTION_IP));
+    PropertyDefinition.CONNECT_TIMEOUT.set(monitor.props, "1000");
+    try {
+      when(mockPluginService.forceConnect(any(), any())).thenAnswer(invocation -> {
+        daemonThread.set(Thread.currentThread().isDaemon());
+        return ipConnection;
+      });
+
+      monitor.tryConnectToAllInstances(productionHostSpec);
+
+      assertTrue(daemonThread.get());
+    } catch (SQLException ex) {
+      throw new AssertionError(ex);
+    } finally {
+      monitor.stop();
+    }
   }
 
   /**

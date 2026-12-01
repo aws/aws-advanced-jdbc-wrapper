@@ -165,6 +165,8 @@ public class BlueGreenStatusProvider {
   protected boolean targetDeploymentSeen = false;
 
   protected final ResourceLock processStatusLock = new ResourceLock();
+  // Guarded by processStatusLock. Once set, this provider never starts monitors again.
+  protected boolean stopped = false;
 
   // Status check interval time in millis for each BlueGreenIntervalRate.
   protected final Map<BlueGreenIntervalRate, Long> statusCheckIntervalMap = new HashMap<>();
@@ -223,6 +225,10 @@ public class BlueGreenStatusProvider {
   }
 
   protected void initMonitoring() {
+    if (this.stopped) {
+      return;
+    }
+
     final BlueGreenStatusMonitor sourceMonitor =
         new BlueGreenStatusMonitor(
             BlueGreenRole.SOURCE,
@@ -325,6 +331,10 @@ public class BlueGreenStatusProvider {
       final @NonNull BlueGreenInterimStatus interimStatus) {
 
     try (ResourceLock ignored = this.processStatusLock.obtain()) {
+
+      if (this.stopped) {
+        return;
+      }
 
       // The check has to happen under the lock, together with the work it guards. resetContext() runs
       // on one monitor's thread while the other monitor may already be inside this method, blocked on
@@ -1595,17 +1605,48 @@ public class BlueGreenStatusProvider {
    * started right after) and when the driver releases its resources (no replacement is started).
    */
   protected void stopMonitors() {
+    final MonitorStopContext stopContext = this.detachMonitors();
+    this.requestMonitorStop(stopContext.sourceMonitor, BlueGreenRole.SOURCE);
+    this.requestMonitorStop(stopContext.targetMonitor, BlueGreenRole.TARGET);
+
+    final long deadlineNano = System.nanoTime() + BlueGreenStatusMonitor.STOP_TIMEOUT_NANOS;
+    this.awaitStop(stopContext, deadlineNano);
+  }
+
+  protected MonitorStopContext requestStop() {
+    final MonitorStopContext stopContext;
+    try (ResourceLock ignored = this.processStatusLock.obtain()) {
+      if (this.stopped) {
+        return new MonitorStopContext(null, null);
+      }
+
+      this.stopped = true;
+      stopContext = this.detachMonitors();
+      try {
+        this.storageService.remove(BlueGreenStatus.class, this.bgdId);
+      } catch (Throwable ex) {
+        LOGGER.log(Level.WARNING, ex,
+            () -> Messages.get("bgd.errorRemovingStatus", new Object[] {this.bgdId}));
+      }
+    }
+
+    LOGGER.finest(() -> Messages.get("bgd.stopProvider", new Object[] {this.bgdId}));
+    this.requestMonitorStop(stopContext.sourceMonitor, BlueGreenRole.SOURCE);
+    this.requestMonitorStop(stopContext.targetMonitor, BlueGreenRole.TARGET);
+    return stopContext;
+  }
+
+  protected void awaitStop(final MonitorStopContext stopContext, final long deadlineNano) {
+    this.awaitMonitorStop(stopContext.sourceMonitor, BlueGreenRole.SOURCE, deadlineNano);
+    this.awaitMonitorStop(stopContext.targetMonitor, BlueGreenRole.TARGET, deadlineNano);
+  }
+
+  protected MonitorStopContext detachMonitors() {
     final BlueGreenStatusMonitor sourceMonitor = this.monitors[BlueGreenRole.SOURCE.getValue()];
     final BlueGreenStatusMonitor targetMonitor = this.monitors[BlueGreenRole.TARGET.getValue()];
     this.monitors[BlueGreenRole.SOURCE.getValue()] = null;
     this.monitors[BlueGreenRole.TARGET.getValue()] = null;
-
-    this.requestMonitorStop(sourceMonitor, BlueGreenRole.SOURCE);
-    this.requestMonitorStop(targetMonitor, BlueGreenRole.TARGET);
-
-    final long deadlineNano = System.nanoTime() + BlueGreenStatusMonitor.STOP_TIMEOUT_NANOS;
-    this.awaitMonitorStop(sourceMonitor, BlueGreenRole.SOURCE, deadlineNano);
-    this.awaitMonitorStop(targetMonitor, BlueGreenRole.TARGET, deadlineNano);
+    return new MonitorStopContext(sourceMonitor, targetMonitor);
   }
 
   private void requestMonitorStop(
@@ -1617,7 +1658,7 @@ public class BlueGreenStatusProvider {
 
     try {
       monitor.requestStop();
-    } catch (RuntimeException ex) {
+    } catch (Throwable ex) {
       LOGGER.log(Level.WARNING, ex,
           () -> Messages.get("bgd.errorStoppingMonitor", new Object[] {this.bgdId, role}));
     }
@@ -1633,7 +1674,7 @@ public class BlueGreenStatusProvider {
 
     try {
       monitor.awaitStop(deadlineNano);
-    } catch (RuntimeException ex) {
+    } catch (Throwable ex) {
       LOGGER.log(Level.WARNING, ex,
           () -> Messages.get("bgd.errorStoppingMonitor", new Object[] {this.bgdId, role}));
     }
@@ -1644,8 +1685,20 @@ public class BlueGreenStatusProvider {
    * through {@link BlueGreenConnectionPlugin#releaseResources()}; the provider is discarded afterwards.
    */
   public void stop() {
-    LOGGER.finest(() -> Messages.get("bgd.stopProvider", new Object[] {this.bgdId}));
-    this.stopMonitors();
+    final MonitorStopContext stopContext = this.requestStop();
+    this.awaitStop(stopContext, System.nanoTime() + BlueGreenStatusMonitor.STOP_TIMEOUT_NANOS);
+  }
+
+  protected static class MonitorStopContext {
+    protected final @Nullable BlueGreenStatusMonitor sourceMonitor;
+    protected final @Nullable BlueGreenStatusMonitor targetMonitor;
+
+    protected MonitorStopContext(
+        final @Nullable BlueGreenStatusMonitor sourceMonitor,
+        final @Nullable BlueGreenStatusMonitor targetMonitor) {
+      this.sourceMonitor = sourceMonitor;
+      this.targetMonitor = targetMonitor;
+    }
   }
 
   protected void startSwitchoverTimer() {
