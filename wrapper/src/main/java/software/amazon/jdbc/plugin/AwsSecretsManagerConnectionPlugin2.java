@@ -61,12 +61,13 @@ import software.amazon.jdbc.util.telemetry.TelemetryTraceLevel;
  *       within that time budget, which also applies here.</li>
  * </ul>
  *
- * <p>At most one in-flight refresh exists per {@code (secretId, region)} key
+ * <p>At most one in-flight refresh exists per
+ * {@code (secret ID, region, endpoint, AWS identity, username JSON key, password JSON key)} identity
  * ({@link #pendingRefreshes}), which prevents a thundering herd of Secrets Manager calls when many
  * connections are opened concurrently with an expired cache.
  *
  * <p>Both plugins share the same credential cache (the {@code StorageService}), so credentials
- * cached by one are visible to the other.
+ * cached by one are visible to the other when all six identity parts match.
  */
 public class AwsSecretsManagerConnectionPlugin2 extends AwsSecretsManagerConnectionPlugin {
 
@@ -77,7 +78,10 @@ public class AwsSecretsManagerConnectionPlugin2 extends AwsSecretsManagerConnect
   /** Daemon thread pool shared by all instances for background credential refreshes. */
   static final ExecutorService refreshExecutor = ExecutorFactory.newCachedThreadPool("aws-sm2-refresh");
 
-  /** At most one in-flight refresh per {@code (secretId, region)} key. */
+  /**
+   * At most one in-flight refresh per
+   * {@code (secret ID, region, endpoint, AWS identity, username JSON key, password JSON key)} identity.
+   */
   static final ConcurrentMap<String, CompletableFuture<Secret>> pendingRefreshes =
       new ConcurrentHashMap<>();
 

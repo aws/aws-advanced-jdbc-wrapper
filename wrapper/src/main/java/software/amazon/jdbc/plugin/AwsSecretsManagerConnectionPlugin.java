@@ -563,8 +563,8 @@ public class AwsSecretsManagerConnectionPlugin extends AbstractConnectionPlugin 
 
   /**
    * Returns the key the secret is cached under. Besides the secret ID and region, the key holds the
-   * Secrets Manager endpoint and the AWS identity that reads the secret, so a connection never uses a
-   * secret that its own AWS credentials did not fetch.
+   * Secrets Manager endpoint, AWS identity, and JSON field names used to read the secret, so a connection
+   * never uses a secret fetched by different AWS credentials or parsed with a different field mapping.
    *
    * @param credentials the credentials snapshot that reads the secret.
    * @return the cache key, or {@code null} without credentials: such a connection neither reads nor
@@ -578,16 +578,21 @@ public class AwsSecretsManagerConnectionPlugin extends AbstractConnectionPlugin 
         this.secretKey.getValue1(),
         this.secretKey.getValue2(),
         ENDPOINT_PROPERTY.getString(this.props),
-        IamAuthUtils.getCredentialsIdentity(credentials));
+        IamAuthUtils.getCredentialsIdentity(credentials),
+        this.secretUsername,
+        this.secretPassword);
   }
 
   static String buildSecretCacheKey(
       final String secretId,
       final String region,
       final @Nullable String endpoint,
-      final @Nullable String credentialsIdentity) {
+      final @Nullable String credentialsIdentity,
+      final String usernameKey,
+      final String passwordKey) {
     final StringBuilder key = new StringBuilder();
-    for (final @Nullable String part : new @Nullable String[] {secretId, region, endpoint, credentialsIdentity}) {
+    for (final @Nullable String part : new @Nullable String[] {
+        secretId, region, endpoint, credentialsIdentity, usernameKey, passwordKey}) {
       if (part == null) {
         key.append("-1:");
       } else {

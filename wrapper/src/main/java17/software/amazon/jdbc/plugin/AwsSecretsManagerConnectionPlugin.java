@@ -33,6 +33,9 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import software.amazon.awssdk.auth.credentials.AwsCredentials;
+import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.exception.SdkClientException;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
@@ -48,6 +51,7 @@ import software.amazon.jdbc.PropertyDefinition;
 import software.amazon.jdbc.authentication.AwsCredentialsManager;
 import software.amazon.jdbc.util.CoreServicesContainer;
 import software.amazon.jdbc.util.FullServicesContainer;
+import software.amazon.jdbc.util.IamAuthUtils;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.Pair;
 import software.amazon.jdbc.util.RegionUtils;
@@ -135,8 +139,8 @@ public class AwsSecretsManagerConnectionPlugin extends AbstractConnectionPlugin 
       Pattern.compile("^arn:aws:secretsmanager:(?<region>[^:\\n]*):[^:\\n]*:([^:/\\n]*[:/])?(.*)$");
 
   final Pair<String /* secretId */, String /* region */> secretKey;
-  private final BiFunction<HostSpec, Region, SecretsManagerClient>
-      secretsManagerClientFunc;
+  private final Properties props;
+  private final SecretsManagerClientFactory secretsManagerClientFunc;
   private final Function<String, GetSecretValueRequest> getSecretValueRequestFunc;
 
   /**
@@ -166,13 +170,18 @@ public class AwsSecretsManagerConnectionPlugin extends AbstractConnectionPlugin 
     this(
         servicesContainer,
         props,
-        (hostSpec, region) -> {
+        (SecretsManagerClientFactory) (hostSpec, region, credentialsProvider) -> {
+          // Sign with the credentials snapshot the cache key was built from, so the cached secret is
+          // the one those credentials read. Without a snapshot, the configured provider is used.
+          final AwsCredentialsProvider provider = credentialsProvider != null
+              ? credentialsProvider
+              : AwsCredentialsManager.getProvider(hostSpec, props, region);
           final String endpoint = ENDPOINT_PROPERTY.getString(props);
           if (endpoint != null && !endpoint.isEmpty()) {
             try {
               final URI endpointURI = new URI(endpoint);
               return SecretsManagerClient.builder()
-                  .credentialsProvider(AwsCredentialsManager.getProvider(hostSpec, props))
+                  .credentialsProvider(provider)
                   .endpointOverride(endpointURI)
                   .region(region)
                   .build();
@@ -182,7 +191,7 @@ public class AwsSecretsManagerConnectionPlugin extends AbstractConnectionPlugin 
             }
           } else {
             return SecretsManagerClient.builder()
-                .credentialsProvider(AwsCredentialsManager.getProvider(hostSpec, props))
+                .credentialsProvider(provider)
                 .region(region)
                 .build();
           }
@@ -193,10 +202,24 @@ public class AwsSecretsManagerConnectionPlugin extends AbstractConnectionPlugin 
     );
   }
 
+  // Tests pass a client function that does not need the credentials snapshot.
   AwsSecretsManagerConnectionPlugin(
       final FullServicesContainer servicesContainer,
       final Properties props,
       final BiFunction<HostSpec, Region, SecretsManagerClient> secretsManagerClientFunc,
+      final Function<String, GetSecretValueRequest> getSecretValueRequestFunc) {
+    this(
+        servicesContainer,
+        props,
+        (SecretsManagerClientFactory) (hostSpec, region, credentialsProvider) ->
+            secretsManagerClientFunc.apply(hostSpec, region),
+        getSecretValueRequestFunc);
+  }
+
+  AwsSecretsManagerConnectionPlugin(
+      final FullServicesContainer servicesContainer,
+      final Properties props,
+      final SecretsManagerClientFactory secretsManagerClientFunc,
       final Function<String, GetSecretValueRequest> getSecretValueRequestFunc) {
     this.servicesContainer = servicesContainer;
     this.pluginService = servicesContainer.getPluginService();
@@ -254,6 +277,7 @@ public class AwsSecretsManagerConnectionPlugin extends AbstractConnectionPlugin 
     this.connectRetryIntervalMs =
         AwsSecretsManagerConnectionPlugin.SECRETS_MANAGER_CONNECT_RETRY_INTERVAL_MS_PROPERTY.getLong(props);
     this.secretKey = Pair.create(secretId, region.id());
+    this.props = props;
 
     this.secretsManagerClientFunc = secretsManagerClientFunc;
     this.getSecretValueRequestFunc = getSecretValueRequestFunc;
@@ -459,12 +483,16 @@ public class AwsSecretsManagerConnectionPlugin extends AbstractConnectionPlugin 
       this.fetchCredentialsCounter.inc();
     }
 
-    this.secret = this.servicesContainer.getStorageService().get(Secret.class, this.secretKey);
+    final AwsCredentials credentials = this.resolveCredentials(hostSpec);
+    final String cacheKey = getSecretCacheKey(credentials);
+    this.secret = cacheKey == null
+        ? null
+        : this.servicesContainer.getStorageService().get(Secret.class, cacheKey);
 
     try {
       boolean fetched = false;
       if (secret == null || forceReFetch || secret.isExpired()) {
-        this.secret = fetchAndStoreSecret(hostSpec);
+        this.secret = fetchAndStoreSecret(hostSpec, cacheKey, credentials);
         fetched = this.secret != null;
       }
       return fetched;
@@ -481,11 +509,56 @@ public class AwsSecretsManagerConnectionPlugin extends AbstractConnectionPlugin 
     }
   }
 
-  protected Secret fetchAndStoreSecret(final HostSpec hostSpec) throws SQLException {
+  protected AwsCredentials resolveCredentials(final HostSpec hostSpec) {
     try {
-      final Secret fetched = fetchLatestCredentials(hostSpec);
-      if (fetched != null) {
-        this.servicesContainer.getStorageService().set(this.secretKey, fetched);
+      return AwsCredentialsManager.getProvider(hostSpec, this.props, Region.of(this.secretKey.getValue2()))
+          .resolveCredentials();
+    } catch (final SdkClientException e) {
+      LOGGER.finest(() -> Messages.get("AwsSecretsManagerConnectionPlugin.noCredentialsForCache"));
+      return null;
+    }
+  }
+
+  String getSecretCacheKey(final AwsCredentials credentials) {
+    if (credentials == null) {
+      return null;
+    }
+    return buildSecretCacheKey(
+        this.secretKey.getValue1(),
+        this.secretKey.getValue2(),
+        ENDPOINT_PROPERTY.getString(this.props),
+        IamAuthUtils.getCredentialsIdentity(credentials),
+        this.secretUsername,
+        this.secretPassword);
+  }
+
+  static String buildSecretCacheKey(
+      final String secretId,
+      final String region,
+      final String endpoint,
+      final String credentialsIdentity,
+      final String usernameKey,
+      final String passwordKey) {
+    final StringBuilder key = new StringBuilder();
+    for (final String part : new String[] {
+        secretId, region, endpoint, credentialsIdentity, usernameKey, passwordKey}) {
+      if (part == null) {
+        key.append("-1:");
+      } else {
+        key.append(part.length()).append(':').append(part);
+      }
+    }
+    return key.toString();
+  }
+
+  protected Secret fetchAndStoreSecret(
+      final HostSpec hostSpec,
+      final String cacheKey,
+      final AwsCredentials credentials) throws SQLException {
+    try {
+      final Secret fetched = fetchLatestCredentials(hostSpec, credentials);
+      if (fetched != null && cacheKey != null) {
+        this.servicesContainer.getStorageService().set(cacheKey, fetched);
       }
       return fetched;
     } catch (final SecretsManagerException | JacksonException exception) {
@@ -527,8 +600,10 @@ public class AwsSecretsManagerConnectionPlugin extends AbstractConnectionPlugin 
     }
   }
 
-  Secret fetchLatestCredentials(final HostSpec hostSpec)
+  Secret fetchLatestCredentials(final HostSpec hostSpec, final AwsCredentials credentials)
       throws SecretsManagerException, JacksonException, SQLException {
+    final AwsCredentialsProvider credentialsProvider =
+        credentials == null ? null : StaticCredentialsProvider.create(credentials);
     // When invoked on a connecting thread, reuse (and lazily build) the client owned by
     // connectInternal so retries share one client. Otherwise (e.g. the awsSecretsManager2 async
     // refresh) build a client scoped to this single fetch and close it when done.
@@ -537,12 +612,14 @@ public class AwsSecretsManagerConnectionPlugin extends AbstractConnectionPlugin 
     if (clientHolder != null) {
       SecretsManagerClient reusedClient = clientHolder.client;
       if (reusedClient == null) {
-        reusedClient = secretsManagerClientFunc.apply(hostSpec, Region.of(this.secretKey.getValue2()));
+        reusedClient = secretsManagerClientFunc.create(
+            hostSpec, Region.of(this.secretKey.getValue2()), credentialsProvider);
         clientHolder.client = reusedClient;
       }
       client = reusedClient;
     } else {
-      client = secretsManagerClientFunc.apply(hostSpec, Region.of(this.secretKey.getValue2()));
+      client = secretsManagerClientFunc.create(
+          hostSpec, Region.of(this.secretKey.getValue2()), credentialsProvider);
     }
     final GetSecretValueRequest request = getSecretValueRequestFunc.apply(this.secretKey.getValue1());
 
@@ -670,5 +747,12 @@ public class AwsSecretsManagerConnectionPlugin extends AbstractConnectionPlugin 
           this.password == null ? "<null>" : "***",
           this.expirationTime);
     }
+  }
+
+  /** Builds the Secrets Manager client, signing with the given credentials snapshot when there is one. */
+  @FunctionalInterface
+  interface SecretsManagerClientFactory {
+    SecretsManagerClient create(
+        HostSpec hostSpec, Region region, AwsCredentialsProvider credentialsProvider);
   }
 }
