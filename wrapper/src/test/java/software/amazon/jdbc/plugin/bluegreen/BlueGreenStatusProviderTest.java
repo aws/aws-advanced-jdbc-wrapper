@@ -89,9 +89,7 @@ class BlueGreenStatusProviderTest {
 
   @AfterEach
   void tearDown() throws Exception {
-    try (ResourceLock ignored = BlueGreenConnectionPlugin.providerLock.obtain()) {
-      BlueGreenConnectionPlugin.provider.clear();
-    }
+    BlueGreenConnectionPlugin.provider.clear();
     closeable.close();
   }
 
@@ -100,21 +98,15 @@ class BlueGreenStatusProviderTest {
   }
 
   private void putProvider(final String id, final BlueGreenStatusProvider statusProvider) {
-    try (ResourceLock ignored = BlueGreenConnectionPlugin.providerLock.obtain()) {
-      BlueGreenConnectionPlugin.provider.put(id, statusProvider);
-    }
+    BlueGreenConnectionPlugin.provider.put(id, statusProvider);
   }
 
   private BlueGreenStatusProvider getProvider(final String id) {
-    try (ResourceLock ignored = BlueGreenConnectionPlugin.providerLock.obtain()) {
-      return BlueGreenConnectionPlugin.provider.get(id);
-    }
+    return BlueGreenConnectionPlugin.provider.get(id);
   }
 
   private boolean isProviderRegistryEmpty() {
-    try (ResourceLock ignored = BlueGreenConnectionPlugin.providerLock.obtain()) {
-      return BlueGreenConnectionPlugin.provider.isEmpty();
-    }
+    return BlueGreenConnectionPlugin.provider.isEmpty();
   }
 
   private BlueGreenInterimStatus interimStatus(final BlueGreenPhase phase) {

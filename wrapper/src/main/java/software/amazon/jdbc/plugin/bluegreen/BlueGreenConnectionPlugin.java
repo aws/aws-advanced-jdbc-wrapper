@@ -21,6 +21,7 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -45,7 +46,6 @@ import software.amazon.jdbc.plugin.bluegreen.routing.ExecuteRouting;
 import software.amazon.jdbc.util.FullServicesContainer;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.RdsUtils;
-import software.amazon.jdbc.util.ResourceLock;
 import software.amazon.jdbc.util.storage.StorageService;
 import software.amazon.jdbc.util.telemetry.TelemetryFactory;
 
@@ -61,8 +61,7 @@ public class BlueGreenConnectionPlugin extends AbstractConnectionPlugin {
       "bgdId", "1",
       "Blue/Green Deployment identifier that helps the driver to distinguish different deployments.");
 
-  protected static final ResourceLock providerLock = new ResourceLock();
-  protected static Map<String, BlueGreenStatusProvider> provider = new ConcurrentHashMap<>();
+  protected static final Map<String, BlueGreenStatusProvider> provider = new ConcurrentHashMap<>();
 
   private static final Set<String> CLOSING_METHOD_NAMES = Collections.unmodifiableSet(
       new HashSet<>(Arrays.asList(
@@ -359,14 +358,16 @@ public class BlueGreenConnectionPlugin extends AbstractConnectionPlugin {
 
   /**
    * Stops every Blue/Green status provider in this JVM and forgets it. Called from
-   * {@link software.amazon.jdbc.Driver#releaseResources()}. A later connection with the plugin
-   * creates a fresh provider.
+   * {@link software.amazon.jdbc.Driver#releaseResources()}. Any later connect or JDBC call through a
+   * connection with the plugin, including connections that are still open, creates a fresh provider.
    */
   public static void releaseResources() {
-    final Map<String, BlueGreenStatusProvider> providersToStop;
-    try (ResourceLock ignored = providerLock.obtain()) {
-      providersToStop = provider;
-      provider = new ConcurrentHashMap<>();
+    final Map<String, BlueGreenStatusProvider> providersToStop = new HashMap<>();
+    for (final String bgdId : provider.keySet()) {
+      final BlueGreenStatusProvider removedProvider = provider.remove(bgdId);
+      if (removedProvider != null) {
+        providersToStop.put(bgdId, removedProvider);
+      }
     }
 
     if (providersToStop.isEmpty()) {
@@ -419,10 +420,8 @@ public class BlueGreenConnectionPlugin extends AbstractConnectionPlugin {
       throw new RuntimeException(ex);
     }
 
-    try (ResourceLock ignored = providerLock.obtain()) {
-      provider.computeIfAbsent(this.bgdId,
-          (key) -> this.providerSupplier.create(this.servicesContainer, this.props, this.bgdId, this.clusterId));
-    }
+    provider.computeIfAbsent(this.bgdId,
+        (key) -> this.providerSupplier.create(this.servicesContainer, this.props, this.bgdId, this.clusterId));
   }
 
   // For testing purposes

@@ -19,11 +19,13 @@ package software.amazon.jdbc.plugin.bluegreen;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.withSettings;
@@ -224,7 +226,7 @@ class BlueGreenStatusMonitorTest {
 
     monitor.openConnection();
     assertTrue(connectStarted.await(5, TimeUnit.SECONDS));
-    monitor.setStop(true);
+    monitor.stop();
 
     verify(lateConnection).close();
     assertTrue(monitor.executorService.isShutdown());
@@ -315,10 +317,11 @@ class BlueGreenStatusMonitorTest {
   }
 
   @Test
-  void parallelConnectionThreadsAreDaemonThreads() {
+  void parallelConnectionThreadsAreDaemonThreads() throws SQLException {
     final BlueGreenStatusMonitor monitor = newMonitor();
     final AtomicBoolean daemonThread = new AtomicBoolean(false);
     final Connection ipConnection = mock(Connection.class);
+    @Nullable Connection winner = null;
     monitor.connection.set(null);
     monitor.startIpAddressesByHostMap.put(PRODUCTION_CLUSTER, Optional.of(PRODUCTION_IP));
     PropertyDefinition.CONNECT_TIMEOUT.set(monitor.props, "1000");
@@ -328,12 +331,15 @@ class BlueGreenStatusMonitorTest {
         return ipConnection;
       });
 
-      monitor.tryConnectToAllInstances(productionHostSpec);
+      winner = monitor.tryConnectToAllInstances(productionHostSpec);
 
       assertTrue(daemonThread.get());
-    } catch (SQLException ex) {
-      throw new AssertionError(ex);
+      assertSame(ipConnection, winner);
+      verify(ipConnection, never()).close();
     } finally {
+      if (winner != null) {
+        winner.close();
+      }
       monitor.stop();
     }
   }
@@ -353,7 +359,7 @@ class BlueGreenStatusMonitorTest {
       assertTrue(loopThreadIsDaemon.get(5, TimeUnit.SECONDS));
       assertTrue(openConnectionThreadIsDaemon.get(5, TimeUnit.SECONDS));
     } finally {
-      monitor.setStop(true);
+      monitor.stop();
     }
     assertTrue(monitor.executorService.isShutdown());
     assertTrue(monitor.openConnectionExecutorService.isShutdown());

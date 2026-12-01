@@ -310,6 +310,13 @@ public class BlueGreenStatusMonitor {
     this.useIpAddress.set(useIpAddress);
   }
 
+  /**
+   * Stops this monitor when {@code stop} is {@code true}.
+   *
+   * @param stop must be {@code true}; a stopped monitor cannot be restarted
+   * @deprecated Use {@link #stop()}. A stopped monitor cannot be restarted.
+   */
+  @Deprecated
   public void setStop(boolean stop) {
     if (!stop) {
       throw new IllegalArgumentException(Messages.get("bgd.monitorCannotRestart"));
@@ -980,11 +987,11 @@ public class BlueGreenStatusMonitor {
               if (winnerHolder.compareAndSet(null, taskConnection)) {
                 winnerIp.set(ip);
                 resultReady.countDown(); // Wake up the waiting thread immediately.
+              } else {
+                // If we lost the race, taskConnection still holds our connection and we can close it.
+                // It also will be closed by LazyCleaner when taskConnection becomes unreachable.
+                taskConnection.clean();
               }
-
-              // If we lost the race, taskConnection still holds our connection and we can close it.
-              // It also will be closed by LazyCleaner when taskConnection becomes unreachable.
-              taskConnection.clean();
             }
           } catch (SQLException e) {
             // Connection attempt failed — nothing to clean up.
