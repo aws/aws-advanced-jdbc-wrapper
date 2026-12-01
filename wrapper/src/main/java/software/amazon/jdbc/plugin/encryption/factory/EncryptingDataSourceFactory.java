@@ -74,16 +74,18 @@ public class EncryptingDataSourceFactory {
 
     try {
       // Create properties for AWS JDBC Wrapper
+      // The encryption properties go to the wrapper too: when wrapperPlugins lists kmsEncryption,
+      // the plugin on the wrapper connection reads its configuration from these properties.
       Properties awsWrapperProperties = new Properties();
-      awsWrapperProperties.setProperty("jdbcUrl", jdbcUrl);
-      awsWrapperProperties.setProperty("username", username);
+      if (encryptionProperties != null) {
+        awsWrapperProperties.putAll(encryptionProperties);
+      }
+      awsWrapperProperties.setProperty("user", username);
       awsWrapperProperties.setProperty("password", password);
-
-      // Add any additional AWS wrapper properties from encryption properties
-      copyAwsWrapperProperties(encryptionProperties, awsWrapperProperties);
 
       // Create AWS Wrapper DataSource using reflection to avoid compile-time dependency
       AwsWrapperDataSource awsDataSource = new AwsWrapperDataSource();
+      awsDataSource.setJdbcUrl(jdbcUrl);
       awsDataSource.setTargetDataSourceProperties(awsWrapperProperties);
 
       // Wrap with encryption
@@ -140,28 +142,6 @@ public class EncryptingDataSourceFactory {
    *
    * @param encryptionProperties Source properties
    * @param awsWrapperProperties Target properties
-   */
-  private static void copyAwsWrapperProperties(
-      Properties encryptionProperties, Properties awsWrapperProperties) {
-    // Copy AWS wrapper specific properties
-    String[] awsWrapperKeys = {
-      "wrapperPlugins", "wrapperLogUnclosedConnections", "wrapperLoggerLevel", "aws.region"
-    };
-
-    for (String key : awsWrapperKeys) {
-      String value = encryptionProperties.getProperty(key);
-      if (value != null) {
-        awsWrapperProperties.setProperty(key, value);
-      }
-    }
-  }
-
-  /**
-   * Creates default encryption properties.
-   *
-   * @param allowedMasterKeyArns Comma-separated master keys the encryption may use
-   * @param region The KMS region, or null to take it from the key ARNs
-   * @return Properties with default encryption settings
    */
   private static Properties createDefaultEncryptionProperties(
       String allowedMasterKeyArns, final @Nullable String region) {

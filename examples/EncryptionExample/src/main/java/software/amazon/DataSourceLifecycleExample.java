@@ -64,12 +64,13 @@ public class DataSourceLifecycleExample {
 
     EncryptingDataSource dataSource =
         new EncryptingDataSourceFactory.Builder()
-            .jdbcUrl("jdbc:postgresql://localhost:5432/mydb")
+            .jdbcUrl("jdbc:aws-wrapper:postgresql://localhost:5432/mydb")
             .username("myuser")
             .password("mypassword")
             .allowedMasterKeyArns(
                 "arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012")
             .region("us-east-1")
+            .property("wrapperPlugins", "sqlParser,kmsEncryption")
             .cacheEnabled(true)
             .build();
 

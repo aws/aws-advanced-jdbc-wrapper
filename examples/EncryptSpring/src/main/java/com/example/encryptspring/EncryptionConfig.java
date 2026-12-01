@@ -84,5 +84,11 @@ public class EncryptionConfig implements CommandLineRunner {
                 "users", "ssn", "AES-256-GCM", keyId
             );
         }
+
+        // The HMAC trigger rejects any value written to the column that was not encrypted by the
+        // plugin. Hibernate has created the users table by now, so the trigger can be added.
+        jdbc.execute("DROP TRIGGER IF EXISTS validate_ssn_hmac ON users");
+        jdbc.execute("CREATE TRIGGER validate_ssn_hmac BEFORE INSERT OR UPDATE ON users "
+            + "FOR EACH ROW EXECUTE FUNCTION validate_encrypted_data_hmac('ssn')");
     }
 }

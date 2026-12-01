@@ -182,10 +182,14 @@ public class KmsEncryptionUtility {
         // Log success
         auditLogger.logConnectionParameterExtraction("PluginService", "PLUGIN_SERVICE", true, null);
 
-        // Initialize managers with PluginService
-        this.keyManager = new KeyManager(kmsClient, currentPluginService, config);
-        this.metadataManager = new MetadataManager(currentPluginService, config);
-        metadataManager.initialize();
+        // Initialize managers with PluginService. They are stored only once the metadata has
+        // loaded: if it fails (for example the metadata tables do not exist yet), the next call
+        // starts over instead of finding a manager whose metadata never loaded.
+        final KeyManager newKeyManager = new KeyManager(kmsClient, currentPluginService, config);
+        final MetadataManager newMetadataManager = new MetadataManager(currentPluginService, config);
+        newMetadataManager.initialize();
+        this.keyManager = newKeyManager;
+        this.metadataManager = newMetadataManager;
 
         LOGGER.info(Messages.get("KmsEncryptionUtility.initWithPluginService"));
 
