@@ -64,6 +64,7 @@ import software.amazon.jdbc.util.FullServicesContainer;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.PropertyUtils;
 import software.amazon.jdbc.util.RdsUtils;
+import software.amazon.jdbc.util.ResourceLock;
 import software.amazon.jdbc.util.events.DataInvalidationEvent;
 
 public class BlueGreenStatusMonitor {
@@ -127,6 +128,9 @@ public class BlueGreenStatusMonitor {
   protected int port = -1;
 
   protected AtomicConnection connection;
+  // Serializes terminal cleanup with installation of a newly opened connection. AtomicConnection's
+  // cleanup action is not itself a synchronization boundary, so set() must not race clean().
+  protected final ResourceLock connectionLifecycleLock = new ResourceLock();
   protected final AtomicReference<@Nullable HostSpec> connectionHostSpec = new AtomicReference<>(null);
   protected final AtomicReference<@Nullable String> connectedIpAddress = new AtomicReference<>(null);
   protected final AtomicBoolean connectionHostSpecCorrect = new AtomicBoolean(false);
@@ -249,7 +253,7 @@ public class BlueGreenStatusMonitor {
       }
     } finally {
       this.monitoringThread = null;
-      this.connection.clean();
+      this.cleanConnection();
       final HostListProvider hostListProviderCopy = this.hostListProvider;
       if (hostListProviderCopy != null) {
         hostListProviderCopy.stopMonitor();
@@ -342,6 +346,12 @@ public class BlueGreenStatusMonitor {
     this.awaitTermination(this.openConnectionExecutorService, deadlineNano);
 
     if (this.executorService.isTerminated()) {
+      this.cleanConnection();
+    }
+  }
+
+  protected void cleanConnection() {
+    try (ResourceLock ignored = this.connectionLifecycleLock.obtain()) {
       this.connection.clean();
     }
   }
@@ -863,28 +873,30 @@ public class BlueGreenStatusMonitor {
   }
 
   protected boolean installConnection(final Connection newConnection) {
-    if (this.stop.get()) {
-      this.closeConnection(newConnection);
-      return false;
-    }
-
-    try {
-      this.connection.set(newConnection);
-    } catch (IllegalStateException ex) {
-      this.closeConnection(newConnection);
-      if (!this.stop.get()) {
-        LOGGER.log(Level.WARNING, ex,
-            () -> Messages.get("bgd.errorInstallingConnection", new Object[] {this.role}));
+    try (ResourceLock ignored = this.connectionLifecycleLock.obtain()) {
+      if (this.stop.get()) {
+        this.closeConnection(newConnection);
+        return false;
       }
-      return false;
-    }
 
-    if (this.stop.get()) {
-      this.closeConnection(newConnection);
-      return false;
-    }
+      try {
+        this.connection.set(newConnection);
+      } catch (IllegalStateException ex) {
+        this.closeConnection(newConnection);
+        if (!this.stop.get()) {
+          LOGGER.log(Level.WARNING, ex,
+              () -> Messages.get("bgd.errorInstallingConnection", new Object[] {this.role}));
+        }
+        return false;
+      }
 
-    return true;
+      if (this.stop.get()) {
+        this.connection.set(null);
+        return false;
+      }
+
+      return true;
+    }
   }
 
   private void closeConnection(final Connection connectionToClose) {

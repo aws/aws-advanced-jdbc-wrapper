@@ -18,6 +18,7 @@ package software.amazon.jdbc.plugin.bluegreen;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -37,8 +38,10 @@ import java.util.Optional;
 import java.util.Properties;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -46,6 +49,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import software.amazon.jdbc.AtomicConnection;
 import software.amazon.jdbc.HostSpec;
 import software.amazon.jdbc.HostSpecBuilder;
 import software.amazon.jdbc.PluginService;
@@ -94,6 +98,12 @@ class BlueGreenStatusMonitorTest {
 
   /** A monitor connected to the application's endpoint, which has not chosen its cluster yet. */
   private BlueGreenStatusMonitor newMonitor() {
+    return this.newMonitor(new CountDownLatch(0), new CountDownLatch(0));
+  }
+
+  private BlueGreenStatusMonitor newMonitor(
+      final CountDownLatch cleanupStarted,
+      final CountDownLatch cleanupCompleted) {
     final Map<BlueGreenIntervalRate, Long> intervals = new EnumMap<>(BlueGreenIntervalRate.class);
     final BlueGreenStatusMonitor monitor = new BlueGreenStatusMonitor(
         BlueGreenRole.TARGET, "bgd-1", productionHostSpec, mockServicesContainer, new Properties(), intervals, null) {
@@ -105,6 +115,13 @@ class BlueGreenStatusMonitorTest {
       @Override
       protected void initHostListProvider() {
         // Not needed here: the tests read whether the cluster was chosen.
+      }
+
+      @Override
+      protected void cleanConnection() {
+        cleanupStarted.countDown();
+        super.cleanConnection();
+        cleanupCompleted.countDown();
       }
     };
     monitor.connection.set(mockConnection);
@@ -212,6 +229,62 @@ class BlueGreenStatusMonitorTest {
     verify(lateConnection).close();
     assertTrue(monitor.executorService.isShutdown());
     assertTrue(monitor.openConnectionExecutorService.isShutdown());
+  }
+
+  @Test
+  void terminalCleanupSerializesWithConnectionInstallation() throws Exception {
+    final CountDownLatch cleanupStarted = new CountDownLatch(1);
+    final CountDownLatch cleanupCompleted = new CountDownLatch(1);
+    final CountDownLatch installStarted = new CountDownLatch(1);
+    final CountDownLatch allowInstall = new CountDownLatch(1);
+    final BlueGreenStatusMonitor monitor = newMonitor(cleanupStarted, cleanupCompleted);
+    final Connection lateConnection = mock(Connection.class);
+
+    monitor.connection.clean();
+    monitor.connection = new AtomicConnection(monitor) {
+      @Override
+      public void set(final @Nullable Connection connection) {
+        installStarted.countDown();
+        try {
+          if (!allowInstall.await(5, TimeUnit.SECONDS)) {
+            throw new AssertionError("Timed out waiting to finish the test connection installation.");
+          }
+        } catch (InterruptedException ex) {
+          Thread.currentThread().interrupt();
+          throw new AssertionError(ex);
+        }
+        super.set(connection);
+      }
+    };
+
+    final FutureTask<Boolean> installResult =
+        new FutureTask<>(() -> monitor.installConnection(lateConnection));
+    final Thread installThread = new Thread(installResult, "bg-monitor-install-test");
+    installThread.setDaemon(true);
+    installThread.start();
+
+    final FutureTask<Void> cleanupResult = new FutureTask<>(() -> {
+      monitor.awaitStop(System.nanoTime() + TimeUnit.SECONDS.toNanos(5));
+      return null;
+    });
+    final Thread cleanupThread = new Thread(cleanupResult, "bg-monitor-cleanup-test");
+    cleanupThread.setDaemon(true);
+
+    try {
+      assertTrue(installStarted.await(5, TimeUnit.SECONDS));
+      assertTrue(monitor.connectionLifecycleLock.isLocked());
+      monitor.requestStop();
+      cleanupThread.start();
+      assertTrue(cleanupStarted.await(5, TimeUnit.SECONDS));
+      assertEquals(1, cleanupCompleted.getCount());
+    } finally {
+      allowInstall.countDown();
+    }
+
+    assertFalse(installResult.get(5, TimeUnit.SECONDS));
+    cleanupResult.get(5, TimeUnit.SECONDS);
+    verify(lateConnection).close();
+    assertNull(monitor.connection.get());
   }
 
   @Test

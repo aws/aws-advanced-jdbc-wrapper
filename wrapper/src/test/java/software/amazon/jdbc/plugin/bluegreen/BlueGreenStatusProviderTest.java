@@ -1165,7 +1165,9 @@ class BlueGreenStatusProviderTest {
     final CountDownLatch allowStop = new CountDownLatch(1);
     doAnswer(invocation -> {
       stopStarted.countDown();
-      allowStop.await(5, TimeUnit.SECONDS);
+      if (!allowStop.await(5, TimeUnit.SECONDS)) {
+        throw new AssertionError("Timed out waiting to continue the provider stop test.");
+      }
       return oldContext;
     }).when(oldProvider).requestStop();
     putProvider("bgd-1", oldProvider);
