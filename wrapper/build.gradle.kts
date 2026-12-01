@@ -684,6 +684,25 @@ tasks.withType<Test> {
     }
 }
 
+val testJava17MultiRelease = tasks.register<Test>("testJava17MultiRelease") {
+    group = "verification"
+    description = "Runs Secrets Manager cache identity coverage against the Java 17 multi-release JAR."
+    javaLauncher.set(javaToolchains.launcherFor {
+        languageVersion.set(JavaLanguageVersion.of(17))
+    })
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = files(tasks.jar.flatMap { it.archiveFile }) +
+        (sourceSets.test.get().runtimeClasspath - sourceSets.main.get().output)
+    filter.includeTestsMatching(
+        "software.amazon.jdbc.plugin.AwsSecretsManagerConnectionPlugin2Test." +
+            "testDifferentSecretKeyNamesUseSeparateCacheAndPendingRefreshEntries"
+    )
+}
+
+tasks.test {
+    dependsOn(testJava17MultiRelease)
+}
+
 tasks.register("maskJunitHtmlReport") {
     doLast {
         if (project.file("${layout.buildDirectory.get()}/report/data.js").exists()) {

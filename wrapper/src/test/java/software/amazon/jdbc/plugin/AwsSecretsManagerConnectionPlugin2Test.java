@@ -431,6 +431,75 @@ public class AwsSecretsManagerConnectionPlugin2Test {
         "Expected exactly one Secrets Manager fetch, but got " + fetchCount.get());
   }
 
+  /** Different JSON field names use separate cache entries and in-flight refreshes. */
+  @Test
+  public void testDifferentSecretKeyNamesUseSeparateCacheAndPendingRefreshEntries() throws Exception {
+    final Properties appProps = copyProps();
+    AwsSecretsManagerConnectionPlugin.SECRETS_MANAGER_SECRET_USERNAME_PROPERTY.set(appProps, "app_user");
+    AwsSecretsManagerConnectionPlugin.SECRETS_MANAGER_SECRET_PASSWORD_PROPERTY.set(appProps, "app_password");
+
+    final String appCacheKey = AwsSecretsManagerConnectionPlugin.buildSecretCacheKey(
+        TEST_SECRET_ID, TEST_REGION, null,
+        IamAuthUtils.getCredentialsIdentity(TEST_CREDENTIALS_PROVIDER.resolveCredentials()),
+        "app_user", "app_password");
+    cache.put(SECRET_CACHE_KEY, new Secret("staleDefaultUser", "staleDefaultPassword",
+        Instant.now().minusSeconds(10)));
+    cache.put(appCacheKey, new Secret("staleAppUser", "staleAppPassword", Instant.now().minusSeconds(10)));
+
+    final AtomicInteger fetchCount = new AtomicInteger();
+    final CountDownLatch refreshesStarted = new CountDownLatch(2);
+    final CountDownLatch refreshesCanProceed = new CountDownLatch(1);
+    final GetSecretValueResponse response = GetSecretValueResponse.builder()
+        .secretString("{\"username\": \"defaultUser\", \"password\": \"defaultPassword\", "
+            + "\"app_user\": \"appUser\", \"app_password\": \"appPassword\"}")
+        .build();
+    final SecretsManagerClient slowClient = new SecretsManagerClient() {
+      @Override
+      public GetSecretValueResponse getSecretValue(final GetSecretValueRequest request) {
+        fetchCount.incrementAndGet();
+        refreshesStarted.countDown();
+        try {
+          refreshesCanProceed.await(10, TimeUnit.SECONDS);
+        } catch (final InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+        return response;
+      }
+
+      @Override
+      public String serviceName() {
+        return "secretsmanager";
+      }
+
+      @Override
+      public void close() {
+      }
+    };
+
+    final AwsSecretsManagerConnectionPlugin2 defaultPlugin = new AwsSecretsManagerConnectionPlugin2(
+        mockServicesContainer, testProps, (host, r) -> slowClient, (id) -> mockGetValueRequest);
+    final AwsSecretsManagerConnectionPlugin2 appPlugin = new AwsSecretsManagerConnectionPlugin2(
+        mockServicesContainer, appProps, (host, r) -> slowClient, (id) -> mockGetValueRequest);
+    when(connectFunc.call()).thenReturn(mockConnection);
+
+    try {
+      defaultPlugin.connect(TEST_PROTOCOL, TEST_HOSTSPEC, copyProps(), true, connectFunc);
+      appPlugin.connect(TEST_PROTOCOL, TEST_HOSTSPEC, appProps, true, connectFunc);
+
+      assertTrue(refreshesStarted.await(5, TimeUnit.SECONDS), "Both refreshes should have started");
+      assertEquals(2, AwsSecretsManagerConnectionPlugin2.pendingRefreshes.size());
+      assertTrue(AwsSecretsManagerConnectionPlugin2.pendingRefreshes.containsKey(SECRET_CACHE_KEY));
+      assertTrue(AwsSecretsManagerConnectionPlugin2.pendingRefreshes.containsKey(appCacheKey));
+    } finally {
+      refreshesCanProceed.countDown();
+      waitForPendingRefreshes();
+    }
+
+    assertEquals(2, fetchCount.get());
+    assertEquals("defaultUser", cache.get(SECRET_CACHE_KEY).getUsername());
+    assertEquals("appUser", cache.get(appCacheKey).getUsername());
+  }
+
   /** pendingRefreshes is cleaned up after the async refresh completes. */
   @Test
   public void testPendingRefreshesCleanedUpAfterCompletion() throws Exception {
