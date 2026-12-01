@@ -38,6 +38,7 @@ import software.amazon.jdbc.util.Pair;
 import software.amazon.jdbc.util.PropertyUtils;
 import software.amazon.jdbc.util.RdsUrlType;
 import software.amazon.jdbc.util.RdsUtils;
+import software.amazon.jdbc.util.StringUtils;
 import software.amazon.jdbc.util.storage.SlidingExpirationCache;
 
 public class C3P0PooledConnectionProvider implements PooledConnectionProvider, CanReleaseResources {
@@ -48,8 +49,10 @@ public class C3P0PooledConnectionProvider implements PooledConnectionProvider, C
 
   // A null shouldDisposeFunc is valid (SlidingExpirationCache stores it in a @Nullable field); only
   // the constructor parameter is typed @NonNull, so the argument is suppressed here.
+  // Pools are keyed on the host URL and the pool key (the database user and the database), so that
+  // connections never share a pool of physical connections opened for another user or database.
   @SuppressWarnings("argument")
-  protected static final SlidingExpirationCache<String, ComboPooledDataSource> databasePools =
+  protected static final SlidingExpirationCache<Pair<String, String>, ComboPooledDataSource> databasePools =
       new SlidingExpirationCache<>(null, ComboPooledDataSource::close);
 
   protected static final Map<String, HostSelector> acceptedStrategies =
@@ -110,7 +113,7 @@ public class C3P0PooledConnectionProvider implements PooledConnectionProvider, C
     dialect.prepareConnectProperties(copy, protocol, hostSpec, true);
 
     final ComboPooledDataSource ds = databasePools.computeIfAbsent(
-        hostSpec.getUrl(),
+        Pair.create(hostSpec.getUrl(), getPoolKey(copy)),
         (key) -> createDataSource(protocol, hostSpec, copy, targetDriverDialect),
         poolExpirationCheckNanos
     );
@@ -118,6 +121,18 @@ public class C3P0PooledConnectionProvider implements PooledConnectionProvider, C
     ds.setPassword(copy.getProperty(PropertyDefinition.PASSWORD.name));
 
     return new ConnectionInfo(ds.getConnection(), true);
+  }
+
+  // The user is always part of the key, so connections authenticated as one user are never handed to
+  // another. The database is added when one is set: HostSpec.getUrl() is "host:port/" without it, and
+  // the pool's JDBC URL fixes the database when the pool is created, so callers asking for different
+  // databases on the same instance would otherwise share one pool. The password is left out because it
+  // changes with every IAM or Secrets Manager rotation and is re-applied to the pool on each connect.
+  protected String getPoolKey(final Properties props) {
+    final String user = props.getProperty(PropertyDefinition.USER.name);
+    final String database = PropertyDefinition.DATABASE.getString(props);
+    final String userKey = user == null ? "" : user;
+    return StringUtils.isNullOrEmpty(database) ? userKey : userKey + "/" + database;
   }
 
   // Values come from stringPropertyNames(), so getProperty(p) is non-null; only the stub types
@@ -227,7 +242,7 @@ public class C3P0PooledConnectionProvider implements PooledConnectionProvider, C
       } catch (SQLException e) {
         // ignore
       }
-      pools.add(Pair.create(key, poolInfo));
+      pools.add(Pair.create(key.toString(), poolInfo));
     });
     state.add(Pair.create("pools", pools));
     return state;
