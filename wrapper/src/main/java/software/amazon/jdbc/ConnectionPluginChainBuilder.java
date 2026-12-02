@@ -33,6 +33,7 @@ import software.amazon.jdbc.plugin.AuroraInitialConnectionStrategyPluginFactory;
 import software.amazon.jdbc.plugin.AwsSecretsManagerConnectionPlugin2Factory;
 import software.amazon.jdbc.plugin.AwsSecretsManagerConnectionPluginFactory;
 import software.amazon.jdbc.plugin.ConnectTimeConnectionPluginFactory;
+import software.amazon.jdbc.plugin.ConnectionLifetimeConnectionPluginFactory;
 import software.amazon.jdbc.plugin.DefaultConnectionPlugin;
 import software.amazon.jdbc.plugin.DriverMetaDataConnectionPluginFactory;
 import software.amazon.jdbc.plugin.ExecutionTimeConnectionPluginFactory;
@@ -44,6 +45,7 @@ import software.amazon.jdbc.plugin.customendpoint.CustomEndpointPluginFactory;
 import software.amazon.jdbc.plugin.dev.DeveloperConnectionPluginFactory;
 import software.amazon.jdbc.plugin.efm.v1.HostMonitoringConnectionPluginV1Factory;
 import software.amazon.jdbc.plugin.efm.v2.HostMonitoringConnectionPluginV2Factory;
+import software.amazon.jdbc.plugin.efm.v3.HostMonitoringConnectionPluginV3Factory;
 import software.amazon.jdbc.plugin.encryption.KmsEncryptionConnectionPluginFactory;
 import software.amazon.jdbc.plugin.failover.FailoverConnectionPluginFactory;
 import software.amazon.jdbc.plugin.federatedauth.FederatedAuthPluginFactory;
@@ -79,12 +81,14 @@ public class ConnectionPluginChainBuilder {
       new HashMap<String, ConnectionPluginFactory>() {
         {
           put("executionTime", new ExecutionTimeConnectionPluginFactory());
+          put("connectionLifetime", new ConnectionLifetimeConnectionPluginFactory());
           put("logQuery", new LogQueryConnectionPluginFactory());
           put("dataCache", new DataLocalCacheConnectionPluginFactory());
           put("remoteQueryCache", new RemoteQueryCachePluginFactory());
           put("customEndpoint", new CustomEndpointPluginFactory());
           put("efm", new HostMonitoringConnectionPluginV1Factory());
           put("efm2", new HostMonitoringConnectionPluginV2Factory());
+          put("efm3", new HostMonitoringConnectionPluginV3Factory());
           put("failover", new FailoverConnectionPluginFactory());
           put("failover2", new software.amazon.jdbc.plugin.failover2.FailoverConnectionPluginFactory());
           put("gdbFailover", new GlobalDbFailoverConnectionPluginFactory());
@@ -120,12 +124,14 @@ public class ConnectionPluginChainBuilder {
       new HashMap<String, String>() {
         {
           put("software.amazon.jdbc.plugin.ExecutionTimeConnectionPlugin", "et");
+          put("software.amazon.jdbc.plugin.ConnectionLifetimeConnectionPlugin", "cl");
           put("software.amazon.jdbc.plugin.LogQueryConnectionPlugin", "lq");
           put("software.amazon.jdbc.plugin.cache.DataLocalCacheConnectionPlugin", "dlc");
           put("software.amazon.jdbc.plugin.cache.RemoteQueryCachePlugin", "rqc");
           put("software.amazon.jdbc.plugin.customendpoint.CustomEndpointPlugin", "ce");
           put("software.amazon.jdbc.plugin.efm.v1.HostMonitoringConnectionPluginV1", "e");
           put("software.amazon.jdbc.plugin.efm.v2.HostMonitoringConnectionPluginV2", "e2");
+          put("software.amazon.jdbc.plugin.efm.v3.HostMonitoringConnectionPluginV3", "e3");
           put("software.amazon.jdbc.plugin.failover.FailoverConnectionPlugin", "f");
           put("software.amazon.jdbc.plugin.failover2.FailoverConnectionPlugin", "f2");
           put("software.amazon.jdbc.plugin.gdbfailover.GlobalDbFailoverConnectionPlugin", "gf");
@@ -164,6 +170,7 @@ public class ConnectionPluginChainBuilder {
   protected static final Map<Class<? extends ConnectionPluginFactory>, Integer> pluginWeightByPluginFactory =
       new HashMap<Class<? extends ConnectionPluginFactory>, Integer>() {
         {
+          put(ConnectionLifetimeConnectionPluginFactory.class, 50);
           put(DriverMetaDataConnectionPluginFactory.class, 100);
           put(BlueGreenConnectionPluginFactory.class, 200);
           put(DataLocalCacheConnectionPluginFactory.class, 300);
@@ -186,6 +193,7 @@ public class ConnectionPluginChainBuilder {
           put(GdbAutoSimpleReadWriteSplittingPluginFactory.class, 1340);
           put(HostMonitoringConnectionPluginV1Factory.class, 1400);
           put(HostMonitoringConnectionPluginV2Factory.class, 1500);
+          put(HostMonitoringConnectionPluginV3Factory.class, 1550);
           put(FastestResponseStrategyPluginFactory.class, 1600);
           put(LimitlessConnectionPluginFactory.class, 1700);
           put(IamAuthConnectionPluginFactory.class, 1800);

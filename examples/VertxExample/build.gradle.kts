@@ -33,13 +33,13 @@ application {
 }
 
 dependencies {
-    implementation(platform("io.vertx:vertx-stack-depchain:4.5.35"))
+    implementation(platform("io.vertx:vertx-stack-depchain:4.5.36"))
     implementation("io.vertx:vertx-core")
     implementation("io.vertx:vertx-config")
     implementation("io.vertx:vertx-jdbc-client")
     implementation("io.vertx:vertx-web")
-    implementation("com.fasterxml.jackson.core:jackson-databind:2.22.4")
-    implementation("org.postgresql:postgresql:42.7.14")
+    implementation("com.fasterxml.jackson.core:jackson-databind:2.23.0")
+    implementation("org.postgresql:postgresql:42.7.15")
     implementation(project(":aws-advanced-jdbc-wrapper"))
 }
 

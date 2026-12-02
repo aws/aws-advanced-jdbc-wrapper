@@ -22,7 +22,7 @@ val nativeClassifier: String = osdetector.classifier
 
 dependencies {
     jmhImplementation(project(":aws-advanced-jdbc-wrapper"))
-    implementation("org.postgresql:postgresql:42.7.14")
+    implementation("org.postgresql:postgresql:42.7.15")
     implementation("com.mysql:mysql-connector-j:26.10.0")
     implementation("org.mariadb.jdbc:mariadb-java-client:3.5.11")
     implementation("com.zaxxer:HikariCP:4.0.3")
@@ -36,7 +36,7 @@ dependencies {
     implementation("com.github.jsqlparser:jsqlparser:4.9")
     jmhAnnotationProcessor("org.openjdk.jmh:jmh-generator-annprocess:1.37")
 
-    testImplementation("org.junit.jupiter:junit-jupiter-api:5.14.4")
+    testImplementation("org.junit.jupiter:junit-jupiter-api:5.14.5")
     testImplementation("org.mockito:mockito-inline:4.11.0") // 4.11.0 is the last version compatible with Java 8
     testRuntimeOnly("org.junit.jupiter:junit-jupiter-engine")
 }

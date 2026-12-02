@@ -93,6 +93,13 @@ public class MariadbTargetDriverDialectTests {
   }
 
   @Test
+  void tracksSessionAuthorizationChanges() {
+    assertEquals(
+        AuthorizationStateImpact.TRACKED,
+        dialect.getAuthorizationStateImpact("SET SESSION AUTHORIZATION 'tenant_b'@'%'"));
+  }
+
+  @Test
   void readsAuthorizationSessionState() throws SQLException {
     when(mockConnection.createStatement()).thenReturn(mockJdbcStatement);
     when(mockJdbcStatement.executeQuery(anyString())).thenReturn(mockResultSet);

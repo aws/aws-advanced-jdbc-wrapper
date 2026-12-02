@@ -363,7 +363,7 @@ public class PartialPluginService implements PluginService, CanReleaseResources,
   }
 
   @Override
-  public boolean isInTransaction() {
+  public @Nullable Boolean isInTransaction() {
     throw new UnsupportedOperationException(
         Messages.get("PartialPluginService.unexpectedMethodCall", new Object[] {"isInTransaction"}));
   }
@@ -698,6 +698,11 @@ public class PartialPluginService implements PluginService, CanReleaseResources,
     } catch (SQLException e) {
       return false;
     }
+  }
+
+  @Override
+  public boolean evictConnection(final Connection connection) {
+    return this.connectionProviderManager.evictConnection(connection);
   }
 
   @Override

@@ -507,6 +507,8 @@ public class TestEnvironment implements AutoCloseable {
       case RDS_MULTI_AZ_INSTANCE:
         if (request.getDatabaseEngine() == DatabaseEngine.PG) {
           createPgDbParameterGroup(env);
+        } else if (request.getDatabaseEngine() == DatabaseEngine.MYSQL) {
+          createMysqlDbParameterGroup(env);
         }
         break;
       default:
@@ -529,6 +531,14 @@ public class TestEnvironment implements AutoCloseable {
     String engineVersion = getDbEngineVersion(engine, env);
     env.auroraUtil.createMysqlClusterParameterGroup(groupName, engine, engineVersion);
     env.info.setClusterParameterGroupName(groupName);
+  }
+
+  private static void createMysqlDbParameterGroup(TestEnvironment env) {
+    String groupName = String.format("test-mysql-dpg-%s", env.info.getRandomBase());
+    String engine = getDbEngine(env.info.getRequest());
+    String engineVersion = getDbEngineVersion(engine, env);
+    env.info.setDbParameterGroupName(groupName);
+    env.auroraUtil.createMysqlDbParameterGroup(groupName, engine, engineVersion);
   }
 
   /**
@@ -1287,6 +1297,11 @@ public class TestEnvironment implements AutoCloseable {
       case "default":
         return env.auroraUtil.getDefaultVersion(engineName);
       case "latest":
+        final TestEnvironmentRequest request = env.info.getRequest();
+        if (request.getDatabaseEngineDeployment() == DatabaseEngineDeployment.RDS_MULTI_AZ_CLUSTER) {
+          return env.auroraUtil.getLatestMultiAzClusterVersion(
+              engineName, env.auroraUtil.getDbInstanceClass(request));
+        }
         return env.auroraUtil.getLatestVersion(engineName);
       default:
         return systemPropertyVersion;
@@ -1444,17 +1459,27 @@ public class TestEnvironment implements AutoCloseable {
     final ContainerHelper containerHelper = new ContainerHelper();
 
     if (env.info.getRequest().getFeatures().contains(TestEnvironmentFeatures.RUN_HIBERNATE_TESTS_ONLY)) {
+      final String hibernateImage = ContainerImages.hibernateJvmBase(env.info.getRequest().getTargetJvm());
+      final boolean isAl2023 = hibernateImage.contains("al2023");
       env.testContainer =
           containerHelper.createTestContainer(
                   "aws/rds-test-container",
-                  ContainerImages.jvmBase(env.info.getRequest().getTargetJvm()),
-                  builder -> builder
-                      .run("apk", "add", "--no-cache", "--upgrade", "bash")
-                      .run("apk", "add", "git")
-                      .run("git", "clone", "--depth", "1", "--branch", HIBERNATE_VERSION,
-                          "https://github.com/hibernate/hibernate-orm.git", "/app/hibernate-orm")
-                      .run("rm -f /app/libs/*-bundle-*.jar")
-                      .run("rm -f /app/hibernate-orm/drivers/*-bundle-*.jar"))
+                  hibernateImage,
+                  builder -> {
+                    if (isAl2023) {
+                      // bash is already there; gradlew needs xargs, collect_test_results.sh needs find, tar and gzip.
+                      builder.run("dnf", "install", "-y", "git-core", "findutils", "tar", "gzip");
+                    } else {
+                      builder
+                          .run("apk", "add", "--no-cache", "--upgrade", "bash")
+                          .run("apk", "add", "git");
+                    }
+                    return builder
+                        .run("git", "clone", "--depth", "1", "--branch", HIBERNATE_VERSION,
+                            "https://github.com/hibernate/hibernate-orm.git", "/app/hibernate-orm")
+                        .run("rm -f /app/libs/*-bundle-*.jar")
+                        .run("rm -f /app/hibernate-orm/drivers/*-bundle-*.jar");
+                  })
               .withCopyFileToContainer(MountableFile.forHostPath("./build/libs"),
                   "app/hibernate-orm/drivers")
               // Need to overwrite the gradle.properties to override the minimum JDK version from 25 to 17.

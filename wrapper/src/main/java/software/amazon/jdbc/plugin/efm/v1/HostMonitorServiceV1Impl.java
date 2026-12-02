@@ -39,6 +39,7 @@ import software.amazon.jdbc.plugin.efm.base.ConnectionContext;
 import software.amazon.jdbc.plugin.efm.base.ConnectionContextService;
 import software.amazon.jdbc.plugin.efm.base.HostMonitor;
 import software.amazon.jdbc.plugin.efm.base.HostMonitorService;
+import software.amazon.jdbc.plugin.efm.base.HostMonitoringConnectionBasePlugin;
 import software.amazon.jdbc.plugin.efm.v2.HostMonitorConnectionContextV2;
 import software.amazon.jdbc.util.CoreServicesContainer;
 import software.amazon.jdbc.util.ExecutorFactory;
@@ -56,10 +57,7 @@ public class HostMonitorServiceV1Impl implements HostMonitorService, StateSnapsh
   private static final Logger LOGGER = Logger.getLogger(HostMonitorServiceV1Impl.class.getName());
 
   public static final AwsWrapperProperty MONITOR_DISPOSAL_TIME_MS =
-      new AwsWrapperProperty(
-          "monitorDisposalTime",
-          "600000", // 10min
-          "Interval in milliseconds for a monitor to be considered inactive and to be disposed.");
+      HostMonitoringConnectionBasePlugin.MONITOR_DISPOSAL_TIME_MS;
   protected static final Executor ABORT_EXECUTOR =
       ExecutorFactory.newSingleThreadExecutor("abort");
 
@@ -117,7 +115,8 @@ public class HostMonitorServiceV1Impl implements HostMonitorService, StateSnapsh
         this.failureDetectionTimeMillis,
         this.failureDetectionIntervalMillis,
         this.failureDetectionCount,
-        this.abortedConnectionsCounter));
+        this.abortedConnectionsCounter,
+        this.pluginService));
     monitor.startMonitoring(context);
     return context;
   }
@@ -141,6 +140,8 @@ public class HostMonitorServiceV1Impl implements HostMonitorService, StateSnapsh
                   "HostMonitorConnectionContext.exceptionAbortingConnection",
                   new Object[] {sqlEx.getMessage()}));
         }
+        // Keep an aborted connection from an internal pool from being handed out again.
+        this.pluginService.evictConnection(connectionToAbort);
       }
     } else {
       this.connectionContextService.release(context);

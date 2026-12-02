@@ -30,8 +30,15 @@ env:
 
 jobs:
   hibernate-integration-tests:
-    name: 'Run Hibernate ORM integration tests'
+    name: 'Run Hibernate ORM integration tests [${{ matrix.engine }}]'
     runs-on: codebuild-jdbcWrapper-${{ github.run_id }}-${{ github.run_attempt }}
+    strategy:
+      fail-fast: false
+      # On CodeBuild the three MySQL environments took 257-273 min in total across five runs, and the
+      # three PG environments are expected to take about 145 min. One job running all six (~410 min)
+      # would exceed the 360-minute default timeout and be cancelled without uploading any reports.
+      matrix:
+        engine: [ mysql, pg ]
     steps:
       - name: 'Clone repository'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -50,35 +57,38 @@ jobs:
         if: ${{steps.changed-files-specific.outputs.doc_only_changed == 'false' && steps.changed-files-specific.outputs.doc_only_modified == 'false'}}
         run: echo "ONLY_DOCS=false" >> $GITHUB_OUTPUT
       - name: 'Set up JDK 24'
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad  # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
         with:
           distribution: 'corretto'
           java-version: 24
       - name: 'Run Hibernate ORM integration tests'
         if: ${{steps.changed-files.outputs.ONLY_DOCS && steps.changed-files.outputs.ONLY_DOCS == 'false'}}
         run: |
-          ./gradlew --no-parallel --no-daemon test-hibernate-only
+          ./gradlew --no-parallel --no-daemon test-hibernate-only \
+            -Dtest-no-mysql-engine=${{ matrix.engine != 'mysql' }} \
+            -Dtest-no-pg-engine=${{ matrix.engine != 'pg' }}
       - name: Mask data
+        if: ${{ !cancelled() }}
         run: |
           ./gradlew --no-parallel --no-daemon maskJunitHtmlReport
       - name: 'Archive junit results'
         if: ${{steps.changed-files.outputs.ONLY_DOCS && steps.changed-files.outputs.ONLY_DOCS == 'false' && !cancelled()}}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: junit-report
+          name: junit-report-${{ matrix.engine }}
           path: ./wrapper/build/test-results
           retention-days: 5
       - name: 'Archive html summary report'
         if: ${{steps.changed-files.outputs.ONLY_DOCS && steps.changed-files.outputs.ONLY_DOCS == 'false' && !cancelled()}}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: html-summary-report
+          name: html-summary-report-${{ matrix.engine }}
           path: ./wrapper/build/report
           retention-days: 5
       - name: 'Archive container reports'
         if: ${{steps.changed-files.outputs.ONLY_DOCS && steps.changed-files.outputs.ONLY_DOCS == 'false' && !cancelled()}}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: container-reports
+          name: container-reports-${{ matrix.engine }}
           path: ./wrapper/build/test-results/*.tar.gz
           retention-days: 5

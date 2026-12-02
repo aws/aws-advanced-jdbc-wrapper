@@ -15,9 +15,9 @@
  */
 
 dependencies {
-    implementation("org.postgresql:postgresql:42.7.14")
+    implementation("org.postgresql:postgresql:42.7.15")
     implementation("com.mysql:mysql-connector-j:26.10.0")
     implementation(project(":aws-advanced-jdbc-wrapper"))
     implementation("org.apache.commons:commons-dbcp2:2.14.0")
-    implementation("software.amazon.awssdk:rds:2.42.38")
+    implementation("software.amazon.awssdk:rds:2.59.11")
 }

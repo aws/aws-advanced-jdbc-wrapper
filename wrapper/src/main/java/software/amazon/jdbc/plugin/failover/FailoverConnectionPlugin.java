@@ -705,7 +705,7 @@ public class FailoverConnectionPlugin extends AbstractConnectionPlugin implement
   }
 
   protected void throwFailoverSuccessException() throws SQLException {
-    if (isInTransaction || this.pluginService.isInTransaction()) {
+    if (isInTransaction || Boolean.TRUE.equals(this.pluginService.isInTransaction())) {
       if (this.pluginManagerService != null) {
         this.pluginManagerService.setInTransaction(false);
       }
@@ -863,8 +863,8 @@ public class FailoverConnectionPlugin extends AbstractConnectionPlugin implement
       return;
     }
 
-    if (this.pluginService.isInTransaction()) {
-      isInTransaction = this.pluginService.isInTransaction();
+    if (Boolean.TRUE.equals(this.pluginService.isInTransaction())) {
+      isInTransaction = true;
       try {
         conn.rollback();
       } catch (final SQLException e) {
@@ -885,6 +885,13 @@ public class FailoverConnectionPlugin extends AbstractConnectionPlugin implement
     if (this.pluginService.getCurrentConnection().isClosed() && this.closedExplicitly.get()) {
       LOGGER.fine(() -> Messages.get("Failover.transactionResolutionUnknownError"));
       return;
+    }
+
+    if (this.skipFailoverOnInterruptedThread && Thread.currentThread().isInterrupted()) {
+      LOGGER.fine(() -> Messages.get("Failover.skipFailoverOnInterruptedThread"));
+      throw new SQLException(
+          Messages.get("Failover.skipFailoverOnInterruptedThread"),
+          SqlState.CONNECTION_NOT_OPEN.getState());
     }
 
     if (this.pluginService.getCurrentConnection() == null && !shouldAttemptReaderConnection()) {
@@ -934,9 +941,23 @@ public class FailoverConnectionPlugin extends AbstractConnectionPlugin implement
     }
 
     // For STRICT_WRITER failover mode when connection exception indicate that the connection's in read-only mode,
-    // initiate a failover by returning true.
+    // initiate a failover by returning true. Not when the application itself made the connection read-only: a new
+    // connection would inherit that state and fail the same way.
     return this.failoverMode == FailoverMode.STRICT_WRITER
-      && this.pluginService.isReadOnlyConnectionException(t, this.pluginService.getTargetDriverDialect());
+      && this.pluginService.isReadOnlyConnectionException(t, this.pluginService.getTargetDriverDialect())
+      && !this.isReadOnlyRequestedByApplication();
+  }
+
+  /**
+   * Whether the application set the connection read-only through {@code setReadOnly(true)}. A read-only error on
+   * such a connection is the application's own doing, not a sign that the connection landed on a reader.
+   */
+  protected boolean isReadOnlyRequestedByApplication() {
+    try {
+      return this.pluginService.getSessionStateService().getReadOnly().orElse(false);
+    } catch (SQLException ex) {
+      return false;
+    }
   }
 
   /**

@@ -300,6 +300,12 @@ public class PgTargetDriverDialect extends GenericTargetDriverDialect {
   }
 
   @Override
+  public @Nullable Boolean isInTransaction(final @NonNull Connection connection) {
+    final PgDriverHelper helper = new PgDriverHelper();
+    return helper.isInTransaction(connection);
+  }
+
+  @Override
   public boolean supportsAuthorizationSessionState() {
     return true;
   }
