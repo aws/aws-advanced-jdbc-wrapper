@@ -199,19 +199,19 @@ public class CustomEndpointPlugin extends AbstractConnectionPlugin implements St
         Messages.get(
             "CustomEndpointPlugin.connectionRequestToCustomEndpoint", new Object[] {hostSpec.getUrl()}));
 
-    final String endpointId = this.rdsUtils.getRdsClusterId(customEndpointHostSpec.getHost());
+    // Host names are case-insensitive, but RdsUtils keeps the case of the host. RDS stores endpoint identifiers in
+    // lower case and the SDK only knows lower-case region ids, so parse both from the lower-case host.
+    final String host = customEndpointHostSpec.getHost().toLowerCase(Locale.ROOT);
+    final String endpointId = this.rdsUtils.getRdsClusterId(host);
     if (StringUtils.isNullOrEmpty(endpointId)) {
       throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR,
           Messages.get(
               "CustomEndpointPlugin.errorParsingEndpointIdentifier",
               new Object[] {customEndpointHostSpec.getHost()}));
     }
-    // Host names are case-insensitive, but RdsUtils keeps the case of the host. RDS stores endpoint identifiers in
-    // lower case and the SDK only knows lower-case region ids, so lower-case both before they leave the driver.
-    this.customEndpointId = endpointId.toLowerCase(Locale.ROOT);
+    this.customEndpointId = endpointId;
 
-    final Region resolvedRegion = regionUtils.getRegion(
-        this.customEndpointHostSpec.getHost().toLowerCase(Locale.ROOT), props, REGION_PROPERTY.name);
+    final Region resolvedRegion = regionUtils.getRegion(host, props, REGION_PROPERTY.name);
     if (resolvedRegion == null) {
       throw SqlExceptionFactory.create(SqlState.INVALID_ATTRIBUTE_VALUE,
           Messages.get(
