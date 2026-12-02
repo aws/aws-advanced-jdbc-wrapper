@@ -17,13 +17,21 @@
 package software.amazon;
 
 import java.sql.Connection;
+import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.Properties;
 import java.util.logging.Logger;
 import javax.sql.DataSource;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.jdbc.plugin.encryption.factory.EncryptingDataSourceFactory;
+import software.amazon.jdbc.plugin.encryption.key.KeyManagementException;
+import software.amazon.jdbc.plugin.encryption.key.KeyManagementUtility;
+import software.amazon.jdbc.plugin.encryption.key.KeyManager;
+import software.amazon.jdbc.plugin.encryption.metadata.MetadataManager;
 import software.amazon.jdbc.plugin.encryption.model.EncryptionConfig;
 import software.amazon.jdbc.plugin.encryption.wrapper.EncryptingDataSource;
 
@@ -36,8 +44,20 @@ public class AwsWrapperEncryptionExample {
   private static final Logger LOGGER =
       Logger.getLogger(AwsWrapperEncryptionExample.class.getName());
 
+  // Replace these placeholders with your own values.
+  private static final String JDBC_URL = "jdbc:aws-wrapper:postgresql://localhost:5432/mydb";
+  private static final String USERNAME = "myuser";
+  private static final String PASSWORD = "mypassword";
+  private static final String KMS_REGION = "us-east-1";
+  private static final String MASTER_KEY_ARN =
+      "arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012";
+
   public static void main(String[] args) {
     try {
+      // Create the test table and register its encrypted columns. Without this the plugin has no
+      // encrypted columns to work with and the values are stored as plain text.
+      prepareEncryptedTable();
+
       // Example 1: Using builder pattern
       demonstrateBuilderPattern();
 
@@ -48,7 +68,73 @@ public class AwsWrapperEncryptionExample {
       demonstrateWrappingExistingDataSource();
 
     } catch (Exception e) {
-      LOGGER.severe(() -> String.format("Example execution failed", e));
+      LOGGER.severe(() -> String.format("Example execution failed: %s", e));
+    }
+  }
+
+
+  /**
+   * Creates test_users with encrypted ssn and email columns, adds the HMAC validation triggers,
+   * and registers the columns with a data key under the KMS master key. Safe to run again.
+   */
+  static void prepareEncryptedTable() throws SQLException {
+    LOGGER.info("=== Preparing encrypted table ===");
+
+    try (Connection connection =
+            DriverManager.getConnection(
+                JDBC_URL, USERNAME, PASSWORD);
+        Statement stmt = connection.createStatement()) {
+
+      stmt.execute(
+          "CREATE TABLE IF NOT EXISTS test_users ("
+              + "id SERIAL PRIMARY KEY, "
+              + "name VARCHAR(100) NOT NULL, "
+              + "email encrypted_data, "
+              + "ssn encrypted_data, "
+              + "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP"
+              + ")");
+      for (String column : new String[] {"email", "ssn"}) {
+        // CREATE OR REPLACE TRIGGER (PostgreSQL 14+) swaps the trigger atomically, so the HMAC
+        // check is never missing while the example runs on a database that is in use.
+        stmt.execute(
+            "CREATE OR REPLACE TRIGGER validate_" + column + "_hmac BEFORE INSERT OR UPDATE ON test_users "
+                + "FOR EACH ROW EXECUTE FUNCTION validate_encrypted_data_hmac('" + column + "')");
+      }
+
+      EncryptionConfig config =
+          EncryptionConfig.builder()
+              .kmsRegion(KMS_REGION)
+              .allowedMasterKeyArns(MASTER_KEY_ARN)
+              .build();
+      try (KmsClient kmsClient =
+          KmsClient.builder().region(Region.of(KMS_REGION)).build()) {
+        KeyManager keyManager = new KeyManager(kmsClient, connection, true, config);
+        MetadataManager metadataManager = new MetadataManager(connection, config);
+        KeyManagementUtility utility =
+            new KeyManagementUtility(keyManager, metadataManager, connection, kmsClient, config);
+
+        for (String column : new String[] {"email", "ssn"}) {
+          if (!isColumnRegistered(connection, "test_users", column)) {
+            utility.initializeEncryptionForColumn("test_users", column, MASTER_KEY_ARN);
+            LOGGER.info(() -> String.format("Registered encryption for test_users.%s", column));
+          }
+        }
+      }
+    } catch (KeyManagementException e) {
+      throw new SQLException("Could not register the encrypted columns", e);
+    }
+  }
+
+  private static boolean isColumnRegistered(Connection connection, String table, String column)
+      throws SQLException {
+    try (PreparedStatement stmt =
+        connection.prepareStatement(
+            "SELECT 1 FROM encrypt.encryption_metadata WHERE table_name = ? AND column_name = ?")) {
+      stmt.setString(1, table);
+      stmt.setString(2, column);
+      try (ResultSet rs = stmt.executeQuery()) {
+        return rs.next();
+      }
     }
   }
 
@@ -58,12 +144,11 @@ public class AwsWrapperEncryptionExample {
 
     EncryptingDataSource dataSource =
         new EncryptingDataSourceFactory.Builder()
-            .jdbcUrl("jdbc:postgresql://localhost:5432/mydb")
-            .username("<your username>")
-            .password("<mypassword>")
-            .allowedMasterKeyArns(
-                "arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012")
-            .region("us-east-1")
+            .jdbcUrl(JDBC_URL)
+            .username(USERNAME)
+            .password(PASSWORD)
+            .allowedMasterKeyArns(MASTER_KEY_ARN)
+            .region(KMS_REGION)
             .cacheEnabled(true)
             .cacheExpirationMinutes(30)
             .cacheMaxSize(1000)
@@ -83,10 +168,9 @@ public class AwsWrapperEncryptionExample {
     Properties encryptionProperties = new Properties();
 
     // KMS configuration
-    encryptionProperties.setProperty(EncryptionConfig.KMS_REGION.name, "us-east-1");
+    encryptionProperties.setProperty(EncryptionConfig.KMS_REGION.name, KMS_REGION);
     // The KMS master keys the plugin may use, as stored in key_storage.master_key_arn
-    encryptionProperties.setProperty(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name,
-        "arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012");
+    encryptionProperties.setProperty(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name, MASTER_KEY_ARN);
 
     // Cache configuration
     encryptionProperties.setProperty(EncryptionConfig.METADATA_CACHE_ENABLED.name, "true");
@@ -98,12 +182,13 @@ public class AwsWrapperEncryptionExample {
     encryptionProperties.setProperty(EncryptionConfig.KEY_MANAGEMENT_RETRY_BACKOFF_BASE_MS.name, "100");
 
     // AWS Wrapper configuration (optional)
+    // Note: wrapperPlugins defaults to sqlParser,kmsEncryption when it is not set here
     encryptionProperties.setProperty("wrapperLogUnclosedConnections", "true");
     encryptionProperties.setProperty("wrapperLoggerLevel", "INFO");
 
     EncryptingDataSource dataSource =
         EncryptingDataSourceFactory.createWithAwsWrapper(
-            "jdbc:postgresql://localhost:5432/mydb", "myuser", "mypassword", encryptionProperties);
+            JDBC_URL, USERNAME, PASSWORD, encryptionProperties);
 
     // Use the DataSource
     performDatabaseOperations(dataSource, "Factory with Properties");
@@ -122,9 +207,7 @@ public class AwsWrapperEncryptionExample {
     // Wrap it with encryption
     EncryptingDataSource encryptingDataSource =
         EncryptingDataSourceFactory.createWithDefaults(
-            existingDataSource,
-            "arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012",
-            "us-east-1");
+            existingDataSource, MASTER_KEY_ARN, KMS_REGION);
 
     // Use the encrypted DataSource
     performDatabaseOperations(encryptingDataSource, "Wrapped Existing DataSource");
@@ -139,9 +222,6 @@ public class AwsWrapperEncryptionExample {
 
     try (Connection connection = dataSource.getConnection()) {
 
-      // Create test table (if not exists)
-      createTestTable(connection);
-
       // Insert encrypted data
       insertTestData(connection);
 
@@ -152,24 +232,8 @@ public class AwsWrapperEncryptionExample {
           () -> String.format("Database operations completed successfully for: %s", exampleName));
 
     } catch (SQLException e) {
-      LOGGER.severe(() -> String.format("Database operations failed for: " + exampleName, e));
-    }
-  }
-
-  /** Creates a test table for demonstration. */
-  private static void createTestTable(Connection connection) throws SQLException {
-    String createTableSql =
-        "CREATE TABLE IF NOT EXISTS test_users ("
-            + "id SERIAL PRIMARY KEY, "
-            + "name VARCHAR(100) NOT NULL, "
-            + "email VARCHAR(100), "
-            + "ssn VARCHAR(20), "
-            + "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP"
-            + ")";
-
-    try (PreparedStatement stmt = connection.prepareStatement(createTableSql)) {
-      stmt.executeUpdate();
-      LOGGER.finest(() -> "Test table created or already exists");
+      LOGGER.severe(
+          () -> String.format("Database operations failed for %s: %s", exampleName, e));
     }
   }
 
@@ -209,10 +273,25 @@ public class AwsWrapperEncryptionExample {
         String email = rs.getString("email"); // Will be decrypted if configured
         String ssn = rs.getString("ssn"); // Will be decrypted if configured
 
+        // Log only the end of the decrypted values, not the values themselves
         LOGGER.info(
-            () -> String.format("User %s: Name=%s, Email=%s, SSN=%s", id, name, email, ssn));
+            () ->
+                String.format(
+                    "User %s: Name=%s, Email=%s, SSN=%s",
+                    id, name, maskValue(email), maskValue(ssn)));
       }
     }
+  }
+
+  /**
+   * Masks a decrypted value for logging, keeping only its last four characters. Do not log
+   * decrypted sensitive values in a real application.
+   */
+  static String maskValue(String value) {
+    if (value == null || value.length() <= 4) {
+      return "****";
+    }
+    return "****" + value.substring(value.length() - 4);
   }
 
   /**
@@ -224,14 +303,24 @@ public class AwsWrapperEncryptionExample {
     return new DataSource() {
       @Override
       public Connection getConnection() throws SQLException {
-        return java.sql.DriverManager.getConnection(
-            "jdbc:postgresql://localhost:5432/mydb", "myuser", "mypassword");
+        return connect(USERNAME, PASSWORD);
       }
 
       @Override
       public Connection getConnection(String username, String password) throws SQLException {
-        return java.sql.DriverManager.getConnection(
-            "jdbc:postgresql://localhost:5432/mydb", username, password);
+        return connect(username, password);
+      }
+
+      // The encryption happens in the wrapper's kmsEncryption plugin, so the existing DataSource
+      // must connect through the wrapper with the plugin and its configuration.
+      private Connection connect(String username, String password) throws SQLException {
+        Properties props = new Properties();
+        props.setProperty("user", username);
+        props.setProperty("password", password);
+        props.setProperty("wrapperPlugins", "sqlParser,kmsEncryption");
+        props.setProperty(EncryptionConfig.KMS_REGION.name, KMS_REGION);
+        props.setProperty(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name, MASTER_KEY_ARN);
+        return DriverManager.getConnection(JDBC_URL, props);
       }
 
       // Other DataSource methods with default implementations

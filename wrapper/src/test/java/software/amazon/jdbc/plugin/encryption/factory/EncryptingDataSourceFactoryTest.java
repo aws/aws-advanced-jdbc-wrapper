@@ -24,6 +24,7 @@ import static org.mockito.Mockito.mock;
 import java.sql.SQLException;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
+import software.amazon.jdbc.ds.AwsWrapperDataSource;
 import software.amazon.jdbc.plugin.encryption.model.EncryptionConfig;
 import software.amazon.jdbc.plugin.encryption.wrapper.EncryptingDataSource;
 
@@ -108,6 +109,54 @@ public class EncryptingDataSourceFactoryTest {
         .build());
 
     assertTrue(e.getMessage().contains(EncryptionConfig.KMS_REGION.name + " is required"), e.getMessage());
+  }
+
+  @Test
+  void build_withTheWrapper_defaultsWrapperPlugins_whenNoneAreSet() throws Exception {
+    final EncryptingDataSource dataSource = wrapperBuilder().build();
+    try {
+      assertEquals("sqlParser,kmsEncryption", wrapperProperties(dataSource).getProperty("wrapperPlugins"));
+    } finally {
+      dataSource.close();
+    }
+  }
+
+  @Test
+  void build_withTheWrapper_keepsWrapperPlugins_whenTheyAreSet() throws Exception {
+    final EncryptingDataSource dataSource =
+        wrapperBuilder().property("wrapperPlugins", "sqlParser,kmsEncryption,efm2").build();
+    try {
+      assertEquals("sqlParser,kmsEncryption,efm2", wrapperProperties(dataSource).getProperty("wrapperPlugins"));
+    } finally {
+      dataSource.close();
+    }
+  }
+
+  @Test
+  void build_withTheWrapper_passesTheEncryptionPropertiesAndCredentialsToTheWrapper() throws Exception {
+    final EncryptingDataSource dataSource = wrapperBuilder().build();
+    try {
+      final AwsWrapperDataSource wrapper = (AwsWrapperDataSource) dataSource.getDelegate();
+      assertEquals("jdbc:aws-wrapper:postgresql://localhost:5432/db", wrapper.getJdbcUrl());
+      assertEquals(ARN, wrapperProperties(dataSource).getProperty(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name));
+      assertEquals("user", wrapperProperties(dataSource).getProperty("user"));
+      assertEquals("secret", wrapperProperties(dataSource).getProperty("password"));
+    } finally {
+      dataSource.close();
+    }
+  }
+
+  private static java.util.Properties wrapperProperties(final EncryptingDataSource dataSource) {
+    return ((AwsWrapperDataSource) dataSource.getDelegate()).getTargetDataSourceProperties();
+  }
+
+  private static EncryptingDataSourceFactory.Builder wrapperBuilder() {
+    return new EncryptingDataSourceFactory.Builder()
+        .jdbcUrl("jdbc:aws-wrapper:postgresql://localhost:5432/db")
+        .username("user")
+        .password("secret")
+        .allowedMasterKeyArns(ARN)
+        .region("us-east-1");
   }
 
   private static EncryptingDataSourceFactory.Builder builder() {

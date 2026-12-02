@@ -17,10 +17,12 @@
 package software.amazon.jdbc.plugin.encryption.factory;
 
 import java.sql.SQLException;
+import java.util.Arrays;
 import java.util.Properties;
 import java.util.logging.Logger;
 import javax.sql.DataSource;
 import org.checkerframework.checker.nullness.qual.Nullable;
+import software.amazon.jdbc.PropertyDefinition;
 import software.amazon.jdbc.ds.AwsWrapperDataSource;
 import software.amazon.jdbc.plugin.encryption.logging.Sanitizer;
 import software.amazon.jdbc.plugin.encryption.model.EncryptionConfig;
@@ -35,6 +37,12 @@ import software.amazon.jdbc.util.Messages;
 public class EncryptingDataSourceFactory {
 
   private static final Logger logger = Logger.getLogger(EncryptingDataSourceFactory.class.getName());
+
+  /**
+   * The wrapper plugins used when the caller sets none. The encryption runs in the kmsEncryption
+   * plugin, which needs sqlParser; without them the returned DataSource does not encrypt.
+   */
+  static final String DEFAULT_WRAPPER_PLUGINS = "sqlParser,kmsEncryption";
 
   /**
    * Creates an EncryptingDataSource that wraps the provided DataSource with encryption
@@ -59,6 +67,11 @@ public class EncryptingDataSourceFactory {
    * Creates an EncryptingDataSource using AWS JDBC Wrapper with encryption. This method creates an
    * AWS Wrapper DataSource and then wraps it with encryption.
    *
+   * <p>The encryption runs in the wrapper's kmsEncryption plugin. If {@code encryptionProperties}
+   * has no {@code wrapperPlugins}, {@code sqlParser,kmsEncryption} is used. If it sets
+   * {@code wrapperPlugins} without both {@code sqlParser} and {@code kmsEncryption}, the returned
+   * DataSource does not encrypt and a warning is logged.
+   *
    * @param jdbcUrl The JDBC URL for the database
    * @param username Database username
    * @param password Database password
@@ -73,17 +86,27 @@ public class EncryptingDataSourceFactory {
         "EncryptingDataSourceFactory.creatingWithWrapper", new Object[]{Sanitizer.connectionUrl(jdbcUrl)}));
 
     try {
-      // Create properties for AWS JDBC Wrapper
+      // Create properties for AWS JDBC Wrapper. The encryption properties go to the wrapper too:
+      // the kmsEncryption plugin on the wrapper connection reads its configuration from them.
       Properties awsWrapperProperties = new Properties();
-      awsWrapperProperties.setProperty("jdbcUrl", jdbcUrl);
-      awsWrapperProperties.setProperty("username", username);
+      if (encryptionProperties != null) {
+        awsWrapperProperties.putAll(encryptionProperties);
+      }
+      awsWrapperProperties.setProperty("user", username);
       awsWrapperProperties.setProperty("password", password);
 
-      // Add any additional AWS wrapper properties from encryption properties
-      copyAwsWrapperProperties(encryptionProperties, awsWrapperProperties);
+      final String plugins = PropertyDefinition.PLUGINS.getString(awsWrapperProperties);
+      if (plugins == null || plugins.trim().isEmpty()) {
+        PropertyDefinition.PLUGINS.set(awsWrapperProperties, DEFAULT_WRAPPER_PLUGINS);
+      } else if (!Arrays.asList(plugins.trim().split("\\s*,\\s*")).containsAll(
+          Arrays.asList("sqlParser", "kmsEncryption"))) {
+        logger.warning(
+            Messages.get("EncryptingDataSourceFactory.kmsEncryptionPluginMissing", new Object[]{plugins}));
+      }
 
-      // Create AWS Wrapper DataSource using reflection to avoid compile-time dependency
+      // Create AWS Wrapper DataSource
       AwsWrapperDataSource awsDataSource = new AwsWrapperDataSource();
+      awsDataSource.setJdbcUrl(jdbcUrl);
       awsDataSource.setTargetDataSourceProperties(awsWrapperProperties);
 
       // Wrap with encryption
@@ -133,27 +156,6 @@ public class EncryptingDataSourceFactory {
 
     // The actual validation is done by EncryptionConfig.validate() in the plugin
     // We just do basic null checks here
-  }
-
-  /**
-   * Copies AWS Wrapper specific properties from encryption properties.
-   *
-   * @param encryptionProperties Source properties
-   * @param awsWrapperProperties Target properties
-   */
-  private static void copyAwsWrapperProperties(
-      Properties encryptionProperties, Properties awsWrapperProperties) {
-    // Copy AWS wrapper specific properties
-    String[] awsWrapperKeys = {
-      "wrapperPlugins", "wrapperLogUnclosedConnections", "wrapperLoggerLevel", "aws.region"
-    };
-
-    for (String key : awsWrapperKeys) {
-      String value = encryptionProperties.getProperty(key);
-      if (value != null) {
-        awsWrapperProperties.setProperty(key, value);
-      }
-    }
   }
 
   /**
