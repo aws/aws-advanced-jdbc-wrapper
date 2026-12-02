@@ -5,7 +5,7 @@ Spring Boot application demonstrating AWS KMS encryption for database columns us
 ## Prerequisites
 
 - Java 17+
-- PostgreSQL database
+- PostgreSQL 14 or later database
 - AWS account with KMS access
 - AWS credentials configured
 
@@ -74,6 +74,9 @@ The application will automatically:
 - Create `encrypted_data` type
 - Create HMAC validation functions
 - Create `users` table with encrypted `ssn` column
+- Register `users.ssn` for encryption and add its HMAC validation trigger
+
+The schema script is safe to run on every start; it does not drop the `encrypted_data` type or the data.
 
 ### 5. Grant KMS Permissions
 
@@ -124,7 +127,19 @@ curl http://localhost:8080/users
 
 # Get specific user
 curl http://localhost:8080/users/1
+
+# Update and delete a user
+curl -X PUT http://localhost:8080/users/1 \
+  -H "Content-Type: application/json" \
+  -d '{"name":"John Doe","ssn":"123-45-6789"}'
+curl -X DELETE http://localhost:8080/users/1
 ```
+
+On the first start against an empty database, the application registers `users.ssn` for encryption
+after the plugin has already loaded the (then empty) encryption metadata, so writes to `users.ssn`
+fail with `column "ssn" is of type encrypted_data but expression is of type character varying` until
+the plugin refreshes its metadata (`metadataCacheRefreshIntervalMs`, 5 minutes by default). Restart
+the application once after the first start to skip the wait. Later starts need no restart.
 
 ## Configuration Reference
 
