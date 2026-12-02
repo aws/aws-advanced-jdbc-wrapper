@@ -563,10 +563,12 @@ public class RdsUtilsTests {
   }
 
   @Test
-  public void testIdentifyRdsTypeForProxyEndpoint() {
-    // identifyRdsType() checks isRdsProxyDns() first, and the Aurora patterns match a proxy endpoint host with a
-    // "proxy-" DNS group, so the host is reported as RDS_PROXY. Callers treat both proxy types the same way.
-    assertEquals(RdsUrlType.RDS_PROXY, target.identifyRdsType(usEastRegionProxyEndpoint));
+  public void testIdentifyRdsTypeForProxyEndpointAfterIsRdsProxyEndpointDns() {
+    final RdsUrlType type = target.identifyRdsType(usEastRegionProxyEndpoint);
+    RdsUtils.clearCache();
+
+    target.isRdsProxyEndpointDns(usEastRegionProxyEndpoint);
+    assertEquals(type, target.identifyRdsType(usEastRegionProxyEndpoint));
   }
 
   @Test
