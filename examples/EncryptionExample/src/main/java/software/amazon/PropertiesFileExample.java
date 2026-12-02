@@ -137,7 +137,11 @@ public class PropertiesFileExample {
         LOGGER.info(
             () ->
                 String.format(
-                    "Retrieved user %s: Name=%s, Email=%s, SSN=%s", id, name, email, ssn));
+                    "Retrieved user %s: Name=%s, Email=%s, SSN=%s",
+                    id,
+                    name,
+                    AwsWrapperEncryptionExample.maskValue(email),
+                    AwsWrapperEncryptionExample.maskValue(ssn)));
       }
     }
   }

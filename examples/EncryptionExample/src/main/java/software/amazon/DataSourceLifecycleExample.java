@@ -31,6 +31,14 @@ public class DataSourceLifecycleExample {
 
   private static final Logger LOGGER = Logger.getLogger(DataSourceLifecycleExample.class.getName());
 
+  // Replace these placeholders with your own values.
+  private static final String JDBC_URL = "jdbc:aws-wrapper:postgresql://localhost:5432/mydb";
+  private static final String USERNAME = "myuser";
+  private static final String PASSWORD = "mypassword";
+  private static final String KMS_REGION = "us-east-1";
+  private static final String MASTER_KEY_ARN =
+      "arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012";
+
   public static void main(String[] args) {
     EncryptingDataSource dataSource = null;
 
@@ -64,13 +72,11 @@ public class DataSourceLifecycleExample {
 
     EncryptingDataSource dataSource =
         new EncryptingDataSourceFactory.Builder()
-            .jdbcUrl("jdbc:aws-wrapper:postgresql://localhost:5432/mydb")
-            .username("myuser")
-            .password("mypassword")
-            .allowedMasterKeyArns(
-                "arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012")
-            .region("us-east-1")
-            .property("wrapperPlugins", "sqlParser,kmsEncryption")
+            .jdbcUrl(JDBC_URL)
+            .username(USERNAME)
+            .password(PASSWORD)
+            .allowedMasterKeyArns(MASTER_KEY_ARN)
+            .region(KMS_REGION)
             .cacheEnabled(true)
             .build();
 
@@ -196,8 +202,8 @@ public class DataSourceLifecycleExample {
       dataSource =
           EncryptingDataSourceFactory.createWithDefaults(
               originalDataSource,
-              "arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012",
-              "us-east-1");
+              MASTER_KEY_ARN,
+              KMS_REGION);
 
       // Implement retry logic for connection failures
       Connection connection = getConnectionWithRetry(dataSource, 3, 1000);

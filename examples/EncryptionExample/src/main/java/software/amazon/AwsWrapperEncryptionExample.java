@@ -44,6 +44,14 @@ public class AwsWrapperEncryptionExample {
   private static final Logger LOGGER =
       Logger.getLogger(AwsWrapperEncryptionExample.class.getName());
 
+  // Replace these placeholders with your own values.
+  private static final String JDBC_URL = "jdbc:aws-wrapper:postgresql://localhost:5432/mydb";
+  private static final String USERNAME = "myuser";
+  private static final String PASSWORD = "mypassword";
+  private static final String KMS_REGION = "us-east-1";
+  private static final String MASTER_KEY_ARN =
+      "arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012";
+
   public static void main(String[] args) {
     try {
       // Create the test table and register its encrypted columns. Without this the plugin has no
@@ -74,7 +82,7 @@ public class AwsWrapperEncryptionExample {
 
     try (Connection connection =
             DriverManager.getConnection(
-                "jdbc:aws-wrapper:postgresql://localhost:5432/mydb", "myuser", "mypassword");
+                JDBC_URL, USERNAME, PASSWORD);
         Statement stmt = connection.createStatement()) {
 
       stmt.execute(
@@ -86,19 +94,20 @@ public class AwsWrapperEncryptionExample {
               + "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP"
               + ")");
       for (String column : new String[] {"email", "ssn"}) {
-        stmt.execute("DROP TRIGGER IF EXISTS validate_" + column + "_hmac ON test_users");
+        // CREATE OR REPLACE TRIGGER (PostgreSQL 14+) swaps the trigger atomically, so the HMAC
+        // check is never missing while the example runs on a database that is in use.
         stmt.execute(
-            "CREATE TRIGGER validate_" + column + "_hmac BEFORE INSERT OR UPDATE ON test_users "
+            "CREATE OR REPLACE TRIGGER validate_" + column + "_hmac BEFORE INSERT OR UPDATE ON test_users "
                 + "FOR EACH ROW EXECUTE FUNCTION validate_encrypted_data_hmac('" + column + "')");
       }
 
       EncryptionConfig config =
           EncryptionConfig.builder()
-              .kmsRegion("us-east-1")
-              .allowedMasterKeyArns("arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012")
+              .kmsRegion(KMS_REGION)
+              .allowedMasterKeyArns(MASTER_KEY_ARN)
               .build();
       try (KmsClient kmsClient =
-          KmsClient.builder().region(Region.US_EAST_1).build()) {
+          KmsClient.builder().region(Region.of(KMS_REGION)).build()) {
         KeyManager keyManager = new KeyManager(kmsClient, connection, true, config);
         MetadataManager metadataManager = new MetadataManager(connection, config);
         KeyManagementUtility utility =
@@ -106,7 +115,7 @@ public class AwsWrapperEncryptionExample {
 
         for (String column : new String[] {"email", "ssn"}) {
           if (!isColumnRegistered(connection, "test_users", column)) {
-            utility.initializeEncryptionForColumn("test_users", column, "arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012");
+            utility.initializeEncryptionForColumn("test_users", column, MASTER_KEY_ARN);
             LOGGER.info(() -> String.format("Registered encryption for test_users.%s", column));
           }
         }
@@ -135,13 +144,11 @@ public class AwsWrapperEncryptionExample {
 
     EncryptingDataSource dataSource =
         new EncryptingDataSourceFactory.Builder()
-            .jdbcUrl("jdbc:aws-wrapper:postgresql://localhost:5432/mydb")
-            .username("<your username>")
-            .password("<mypassword>")
-            .allowedMasterKeyArns(
-                "arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012")
-            .region("us-east-1")
-            .property("wrapperPlugins", "sqlParser,kmsEncryption")
+            .jdbcUrl(JDBC_URL)
+            .username(USERNAME)
+            .password(PASSWORD)
+            .allowedMasterKeyArns(MASTER_KEY_ARN)
+            .region(KMS_REGION)
             .cacheEnabled(true)
             .cacheExpirationMinutes(30)
             .cacheMaxSize(1000)
@@ -161,10 +168,9 @@ public class AwsWrapperEncryptionExample {
     Properties encryptionProperties = new Properties();
 
     // KMS configuration
-    encryptionProperties.setProperty(EncryptionConfig.KMS_REGION.name, "us-east-1");
+    encryptionProperties.setProperty(EncryptionConfig.KMS_REGION.name, KMS_REGION);
     // The KMS master keys the plugin may use, as stored in key_storage.master_key_arn
-    encryptionProperties.setProperty(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name,
-        "arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012");
+    encryptionProperties.setProperty(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name, MASTER_KEY_ARN);
 
     // Cache configuration
     encryptionProperties.setProperty(EncryptionConfig.METADATA_CACHE_ENABLED.name, "true");
@@ -176,16 +182,13 @@ public class AwsWrapperEncryptionExample {
     encryptionProperties.setProperty(EncryptionConfig.KEY_MANAGEMENT_RETRY_BACKOFF_BASE_MS.name, "100");
 
     // AWS Wrapper configuration (optional)
-    encryptionProperties.setProperty("wrapperPlugins", "sqlParser,kmsEncryption");
+    // Note: wrapperPlugins defaults to sqlParser,kmsEncryption when it is not set here
     encryptionProperties.setProperty("wrapperLogUnclosedConnections", "true");
     encryptionProperties.setProperty("wrapperLoggerLevel", "INFO");
 
     EncryptingDataSource dataSource =
         EncryptingDataSourceFactory.createWithAwsWrapper(
-            "jdbc:aws-wrapper:postgresql://localhost:5432/mydb",
-            "myuser",
-            "mypassword",
-            encryptionProperties);
+            JDBC_URL, USERNAME, PASSWORD, encryptionProperties);
 
     // Use the DataSource
     performDatabaseOperations(dataSource, "Factory with Properties");
@@ -204,9 +207,7 @@ public class AwsWrapperEncryptionExample {
     // Wrap it with encryption
     EncryptingDataSource encryptingDataSource =
         EncryptingDataSourceFactory.createWithDefaults(
-            existingDataSource,
-            "arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012",
-            "us-east-1");
+            existingDataSource, MASTER_KEY_ARN, KMS_REGION);
 
     // Use the encrypted DataSource
     performDatabaseOperations(encryptingDataSource, "Wrapped Existing DataSource");
@@ -272,10 +273,25 @@ public class AwsWrapperEncryptionExample {
         String email = rs.getString("email"); // Will be decrypted if configured
         String ssn = rs.getString("ssn"); // Will be decrypted if configured
 
+        // Log only the end of the decrypted values, not the values themselves
         LOGGER.info(
-            () -> String.format("User %s: Name=%s, Email=%s, SSN=%s", id, name, email, ssn));
+            () ->
+                String.format(
+                    "User %s: Name=%s, Email=%s, SSN=%s",
+                    id, name, maskValue(email), maskValue(ssn)));
       }
     }
+  }
+
+  /**
+   * Masks a decrypted value for logging, keeping only its last four characters. Do not log
+   * decrypted sensitive values in a real application.
+   */
+  static String maskValue(String value) {
+    if (value == null || value.length() <= 4) {
+      return "****";
+    }
+    return "****" + value.substring(value.length() - 4);
   }
 
   /**
@@ -287,7 +303,7 @@ public class AwsWrapperEncryptionExample {
     return new DataSource() {
       @Override
       public Connection getConnection() throws SQLException {
-        return connect("myuser", "mypassword");
+        return connect(USERNAME, PASSWORD);
       }
 
       @Override
@@ -302,9 +318,9 @@ public class AwsWrapperEncryptionExample {
         props.setProperty("user", username);
         props.setProperty("password", password);
         props.setProperty("wrapperPlugins", "sqlParser,kmsEncryption");
-        props.setProperty(EncryptionConfig.KMS_REGION.name, "us-east-1");
-        props.setProperty(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name, "arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012");
-        return DriverManager.getConnection("jdbc:aws-wrapper:postgresql://localhost:5432/mydb", props);
+        props.setProperty(EncryptionConfig.KMS_REGION.name, KMS_REGION);
+        props.setProperty(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name, MASTER_KEY_ARN);
+        return DriverManager.getConnection(JDBC_URL, props);
       }
 
       // Other DataSource methods with default implementations

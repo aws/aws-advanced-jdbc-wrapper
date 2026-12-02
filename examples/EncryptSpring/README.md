@@ -5,7 +5,7 @@ Spring Boot application demonstrating AWS KMS encryption for database columns us
 ## Prerequisites
 
 - Java 17+
-- PostgreSQL database
+- PostgreSQL 14 or later database
 - AWS account with KMS access
 - AWS credentials configured
 
