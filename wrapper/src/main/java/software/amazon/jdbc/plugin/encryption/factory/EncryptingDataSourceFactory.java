@@ -98,7 +98,7 @@ public class EncryptingDataSourceFactory {
       final String plugins = PropertyDefinition.PLUGINS.getString(awsWrapperProperties);
       if (plugins == null || plugins.trim().isEmpty()) {
         PropertyDefinition.PLUGINS.set(awsWrapperProperties, DEFAULT_WRAPPER_PLUGINS);
-      } else if (!Arrays.asList(plugins.split("\\s*,\\s*")).containsAll(
+      } else if (!Arrays.asList(plugins.trim().split("\\s*,\\s*")).containsAll(
           Arrays.asList("sqlParser", "kmsEncryption"))) {
         logger.warning(
             Messages.get("EncryptingDataSourceFactory.kmsEncryptionPluginMissing", new Object[]{plugins}));
