@@ -237,8 +237,7 @@ public class RdsUtils {
       RDS_PROXY_ENDPOINT_OLD_CHINA_DNS_PATTERN};
 
   // One cache per pattern list, so a result is only ever read by lookups that use the same patterns. Hosts that
-  // match nothing are cached as HostMatch.NO_MATCH, except that the proxy endpoint cache only sees hosts containing
-  // ENDPOINT_LABEL. The maps are unbounded.
+  // match nothing are cached as HostMatch.NO_MATCH. The maps are unbounded.
   private static final Map<String, HostMatch> rdsDnsMatches = new ConcurrentHashMap<>();
   private static final Map<String, HostMatch> rdsProxyEndpointMatches = new ConcurrentHashMap<>();
 
@@ -276,13 +275,12 @@ public class RdsUtils {
 
   public boolean isRdsProxyEndpointDns(final String host) {
     final String preparedHost = getPreparedHost(host);
-    // Every proxy endpoint pattern requires ".endpoint.", so other hosts skip the patterns and the cache.
     if (StringUtils.isNullOrEmpty(preparedHost) || !hasEndpointLabel(preparedHost)) {
       return false;
     }
 
-    final HostMatch match = getRdsProxyEndpointMatch(preparedHost);
-    return match.dns != null && match.instance != null;
+    // The instance group is required in every proxy endpoint pattern, so a DNS group means a full match.
+    return getRdsProxyEndpointMatch(preparedHost).dns != null;
   }
 
   public @Nullable String getRdsClusterId(final String host) {
