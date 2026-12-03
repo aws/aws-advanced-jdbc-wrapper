@@ -19,9 +19,7 @@ package software.amazon.jdbc.targetdriverdialect;
 import java.sql.Connection;
 import java.sql.Driver;
 import java.sql.PreparedStatement;
-import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Properties;
@@ -135,18 +133,6 @@ public class MysqlConnectorJTargetDriverDialect extends MysqlCompatibleTargetDri
   public void registerDriver() throws SQLException {
     final MysqlConnectorJDriverHelper helper = new MysqlConnectorJDriverHelper();
     helper.registerDriver();
-  }
-
-  @Override
-  public boolean ping(@NonNull Connection connection) {
-    try {
-      try (final Statement statement = connection.createStatement();
-          final ResultSet resultSet = statement.executeQuery("/* ping */ SELECT 1")) {
-        return true;
-      }
-    } catch (SQLException e) {
-      return false;
-    }
   }
 
   @Override

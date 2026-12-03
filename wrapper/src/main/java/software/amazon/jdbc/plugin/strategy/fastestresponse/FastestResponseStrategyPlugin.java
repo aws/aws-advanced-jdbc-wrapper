@@ -66,6 +66,15 @@ public class FastestResponseStrategyPlugin extends AbstractConnectionPlugin {
           "30000",
           "Interval in millis between measuring response time to a database node.");
 
+  public static final AwsWrapperProperty RESPONSE_MEASUREMENT_TIMEOUT_MILLIS =
+      new AwsWrapperProperty(
+          "responseMeasurementTimeoutMs",
+          "10000",
+          "Timeout in milliseconds for a database node response measurement. The value is converted "
+              + "to whole seconds for Connection.isValid; positive values below 1000 use 1 second. "
+              + "A value of 0 disables this timeout, but the monitoring socketTimeout may still apply.")
+          .nonNegative();
+
   protected static final RandomHostSelector randomHostSelector = new RandomHostSelector();
 
   protected final @NonNull PluginService pluginService;

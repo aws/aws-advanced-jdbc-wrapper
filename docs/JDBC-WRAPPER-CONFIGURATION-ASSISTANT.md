@@ -1183,6 +1183,7 @@ Caches per-host response time and selects the fastest reader. Used in conjunctio
 | Name | Default | Description |
 |---|---|---|
 | `responseMeasurementIntervalMs` | `30000` | Measurement interval (ms). |
+| `responseMeasurementTimeoutMs` | `10000` | Measurement timeout (ms), converted to whole seconds for `Connection.isValid`. Positive values below `1000` use one second. `0` disables this timeout, but the monitoring connection's `socketTimeout` may still apply. |
 
 ### 5.20 `kmsEncryption` — KMS column-level encryption (universal)
 
@@ -1468,7 +1469,7 @@ Used by `readerHostSelectorStrategy`, `failoverReaderHostSelectorStrategy`, `ini
 | `roundRobin` | Cycle through hosts. | Tunable via `roundRobinHostWeightPairs` (e.g., `instance-1:1,instance-2:4`) and `roundRobinDefaultWeight` (default `1`). |
 | `leastConnections` | Pick the host with the fewest currently-active connections. | **Only available with the wrapper internal connection pool.** Throws if used without it. v4 randomly breaks ties to spread load. |
 | `weightedRandom` | Weighted random selection. | Tunable via `weightedRandomHostWeightPairs`. v4 uses weighted reservoir sampling internally. |
-| `fastestResponse` | Pick the host with the fastest measured response. | **Requires the `fastestResponseStrategy` plugin.** Uses `responseMeasurementIntervalMs` (default 30000 ms). |
+| `fastestResponse` | Pick the host with the fastest measured response. | **Requires the `fastestResponseStrategy` plugin.** Uses `responseMeasurementIntervalMs` (default 30000 ms) and `responseMeasurementTimeoutMs` (default 10000 ms). |
 | `highestWeight` | Pick the host with the highest weight (deterministic). | Used in some routing scenarios. |
 
 These strategies apply to the following plugins: `initialConnection`, `readWriteSplitting`, `gdbReadWriteSplitting`, `gdbFailover`, `failover2`.

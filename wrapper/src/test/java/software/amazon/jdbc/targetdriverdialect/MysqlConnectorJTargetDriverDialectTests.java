@@ -17,12 +17,12 @@
 package software.amazon.jdbc.targetdriverdialect;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.sql.Connection;
@@ -244,5 +244,14 @@ public class MysqlConnectorJTargetDriverDialectTests {
     assertTimeoutPreemptively(
         Duration.ofSeconds(2),
         () -> assertEquals(AuthorizationStateImpact.NONE, dialect.getAuthorizationStateImpact(sql)));
+  }
+
+  @Test
+  void testPingUsesConfiguredValidationTimeout() throws SQLException {
+    when(mockConnection.isValid(7)).thenReturn(true);
+
+    assertTrue(dialect.ping(mockConnection, 7));
+
+    verify(mockConnection).isValid(7);
   }
 }

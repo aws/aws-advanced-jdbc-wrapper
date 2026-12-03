@@ -92,6 +92,19 @@ public interface TargetDriverDialect {
    */
   boolean ping(final @NonNull Connection connection);
 
+  /**
+   * Attempts to communicate with a database node within the requested timeout. Dialects that do
+   * not support a configurable ping timeout retain their existing {@link #ping(Connection)}
+   * behavior.
+   *
+   * @param connection the database connection to a node to ping.
+   * @param timeoutSec timeout in seconds; zero means no timeout.
+   * @return {@code true} if the operation succeeds; {@code false} otherwise.
+   */
+  default boolean ping(final @NonNull Connection connection, final int timeoutSec) {
+    return this.ping(connection);
+  }
+
   Set<String> getAllowedOnConnectionMethodNames();
 
   String getSQLState(final Throwable throwable);
