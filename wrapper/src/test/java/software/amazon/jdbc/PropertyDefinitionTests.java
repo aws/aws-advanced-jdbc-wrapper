@@ -114,4 +114,18 @@ public class PropertyDefinitionTests {
     assertEquals("***", maskedProperties.getProperty(propertyKey));
   }
 
+  @Test
+  public void testMaskedProperties_IamAccessTokenProperty() {
+    final String tokenPropertyKey = "customToken";
+    final String token = "some_random_token";
+    final Properties properties = new Properties();
+    properties.setProperty("iamAccessTokenPropertyName", tokenPropertyKey);
+    properties.setProperty(tokenPropertyKey, token);
+
+    final Properties maskedProperties = PropertyUtils.maskProperties(properties);
+
+    assertEquals("***", maskedProperties.getProperty(tokenPropertyKey));
+    assertEquals(token, properties.getProperty(tokenPropertyKey));
+  }
+
 }

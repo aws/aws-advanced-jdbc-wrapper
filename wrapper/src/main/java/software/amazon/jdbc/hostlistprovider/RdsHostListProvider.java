@@ -136,7 +136,8 @@ public class RdsHostListProvider implements DynamicHostListProvider, CanReleaseR
         connectionUrlParser.getHostsFromConnectionUrl(this.originalUrl, false,
             this.hostListProviderService::getHostSpecBuilder);
     if (this.initialHostList == null || this.initialHostList.isEmpty()) {
-      throw new SQLException(Messages.get("RdsHostListProvider.parsedListEmpty", new Object[] {this.originalUrl}));
+      throw new SQLException(Messages.get("RdsHostListProvider.parsedListEmpty",
+          new Object[] {ConnectionUrlParser.maskUrlPassword(this.originalUrl)}));
     }
     this.initialHostSpec = this.initialHostList.get(0);
     this.hostListProviderService.setInitialConnectionHostSpec(this.initialHostSpec);

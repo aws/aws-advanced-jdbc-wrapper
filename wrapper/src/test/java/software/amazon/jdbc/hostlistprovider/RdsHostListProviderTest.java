@@ -19,6 +19,7 @@ package software.amazon.jdbc.hostlistprovider;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -124,6 +125,18 @@ class RdsHostListProviderTest {
         new RdsHostListProvider(mockTopologyUtils, new Properties(), originalUrl, mockServicesContainer);
     provider.init();
     return provider;
+  }
+
+  @Test
+  void parsedListEmpty_masksPasswordInUrl() {
+    final String url = "jdbc:mysql:?user=test&password=secret";
+    final RdsHostListProvider provider =
+        new RdsHostListProvider(mockTopologyUtils, new Properties(), url, mockServicesContainer);
+
+    final SQLException exception = assertThrows(SQLException.class, provider::init);
+
+    assertFalse(exception.getMessage().contains("secret"));
+    assertTrue(exception.getMessage().contains("password=***"));
   }
 
   @Test

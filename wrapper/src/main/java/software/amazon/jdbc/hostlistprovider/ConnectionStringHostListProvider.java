@@ -77,7 +77,7 @@ public class ConnectionStringHostListProvider implements StaticHostListProvider 
             this.hostListProviderService::getHostSpecBuilder));
     if (this.hostList.isEmpty()) {
       throw new SQLException(Messages.get("ConnectionStringHostListProvider.parsedListEmpty",
-          new Object[] {this.initialUrl}));
+          new Object[] {ConnectionUrlParser.maskUrlPassword(this.initialUrl)}));
     }
 
     this.hostListProviderService.setInitialConnectionHostSpec(this.hostList.get(0));
