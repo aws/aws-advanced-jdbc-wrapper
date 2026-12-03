@@ -243,8 +243,13 @@ public class GenericTargetDriverDialect implements TargetDriverDialect {
 
   @Override
   public boolean ping(@NonNull Connection connection) {
+    return this.ping(connection, 10);
+  }
+
+  @Override
+  public boolean ping(@NonNull Connection connection, final int timeoutSec) {
     try {
-      return connection.isValid(10); // 10s
+      return connection.isValid(timeoutSec);
     } catch (SQLException e) {
       return false;
     }

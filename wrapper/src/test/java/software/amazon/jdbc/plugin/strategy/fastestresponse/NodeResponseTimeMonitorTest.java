@@ -17,8 +17,16 @@
 package software.amazon.jdbc.plugin.strategy.fastestresponse;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.util.Properties;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -30,7 +38,9 @@ import software.amazon.jdbc.HostSpecBuilder;
 import software.amazon.jdbc.PluginService;
 import software.amazon.jdbc.PropertyDefinition;
 import software.amazon.jdbc.hostavailability.SimpleHostAvailabilityStrategy;
+import software.amazon.jdbc.targetdriverdialect.TargetDriverDialect;
 import software.amazon.jdbc.util.FullServicesContainer;
+import software.amazon.jdbc.util.storage.StorageService;
 import software.amazon.jdbc.util.telemetry.TelemetryFactory;
 
 class NodeResponseTimeMonitorTest {
@@ -38,6 +48,9 @@ class NodeResponseTimeMonitorTest {
   @Mock private FullServicesContainer mockServicesContainer;
   @Mock private PluginService mockPluginService;
   @Mock private TelemetryFactory mockTelemetryFactory;
+  @Mock private TargetDriverDialect mockTargetDriverDialect;
+  @Mock private StorageService mockStorageService;
+  @Mock private Connection mockConnection;
 
   private AutoCloseable closeable;
   private final HostSpec hostSpec =
@@ -47,7 +60,9 @@ class NodeResponseTimeMonitorTest {
   void setUp() {
     closeable = MockitoAnnotations.openMocks(this);
     when(mockServicesContainer.getPluginService()).thenReturn(mockPluginService);
+    when(mockServicesContainer.getStorageService()).thenReturn(mockStorageService);
     when(mockPluginService.getTelemetryFactory()).thenReturn(mockTelemetryFactory);
+    when(mockPluginService.getTargetDriverDialect()).thenReturn(mockTargetDriverDialect);
   }
 
   @AfterEach
@@ -82,5 +97,24 @@ class NodeResponseTimeMonitorTest {
 
     assertEquals("1234", PropertyDefinition.SOCKET_TIMEOUT.getString(monitor.getMonitoringConnProperties()));
     assertEquals("4321", PropertyDefinition.CONNECT_TIMEOUT.getString(monitor.getMonitoringConnProperties()));
+  }
+
+  @Test
+  void failedPingInvalidatesPartialMeasurementAndConnection() throws SQLException {
+    final Properties props = new Properties();
+    FastestResponseStrategyPlugin.RESPONSE_MEASUREMENT_TIMEOUT_MILLIS.set(props, "750");
+    final NodeResponseTimeMonitor monitor =
+        new NodeResponseTimeMonitor(mockServicesContainer, hostSpec, props, 1000);
+    monitor.setMonitoringConnection(mockConnection);
+    when(mockTargetDriverDialect.ping(mockConnection, 1)).thenReturn(true, false);
+
+    monitor.measureResponseTime(mockConnection);
+
+    assertEquals(Integer.MAX_VALUE, monitor.getResponseTime());
+    assertNull(monitor.getMonitoringConnection());
+    verify(mockTargetDriverDialect, times(2)).ping(mockConnection, 1);
+    verify(mockStorageService, never()).set(eq(hostSpec.getUrl()), any(ResponseTimeHolder.class));
+    verify(mockStorageService).remove(ResponseTimeHolder.class, hostSpec.getUrl());
+    verify(mockConnection).close();
   }
 }
