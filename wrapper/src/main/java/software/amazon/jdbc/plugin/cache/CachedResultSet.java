@@ -254,8 +254,7 @@ public class CachedResultSet implements ResultSet {
   }
 
   protected ArrayList<CachedRow> rows;
-  // Equals rows.size(), except that a result with no columns keeps only this count.
-  private final int rowCount;
+  private final int zeroColumnRowCount;
   protected int currentRow;
   protected boolean wasNullFlag;
   private final CachedResultSetMetaData metadata;
@@ -291,9 +290,12 @@ public class CachedResultSet implements ResultSet {
     if (numColumns == 0) {
       int count = 0;
       while (resultSet.next()) {
+        if (count == Integer.MAX_VALUE) {
+          throw new SQLException(Messages.get("CachedResultSet.invalidDimensions"));
+        }
         count++;
       }
-      rowCount = count;
+      zeroColumnRowCount = count;
     } else {
       while (resultSet.next()) {
         final CachedRow row = new CachedRow(numColumns, config);
@@ -309,7 +311,7 @@ public class CachedResultSet implements ResultSet {
         }
         rows.add(row);
       }
-      rowCount = rows.size();
+      zeroColumnRowCount = 0;
     }
     currentRow = -1;
     closed = false;
@@ -317,7 +319,7 @@ public class CachedResultSet implements ResultSet {
   }
 
   private CachedResultSet(final CachedResultSetMetaData md, final ArrayList<CachedRow> resultRows,
-      final int numRows) throws SQLException {
+      final int zeroColumnRowCount) throws SQLException {
     int numColumns = md.getColumnCount();
     this.columnNames = new HashMap<>();
     for (int i = 1; i <= numColumns; i++) {
@@ -325,7 +327,7 @@ public class CachedResultSet implements ResultSet {
     }
     currentRow = -1;
     rows = resultRows;
-    rowCount = numRows;
+    this.zeroColumnRowCount = zeroColumnRowCount;
     metadata = md;
     closed = false;
     wasNullFlag = false;
@@ -336,7 +338,7 @@ public class CachedResultSet implements ResultSet {
   private CachedResultSet(final CachedResultSet source) {
     this.columnNames = source.columnNames;
     this.rows = source.rows;
-    this.rowCount = source.rowCount;
+    this.zeroColumnRowCount = source.zeroColumnRowCount;
     this.metadata = source.metadata;
     this.currentRow = -1;
     this.closed = false;
@@ -353,13 +355,17 @@ public class CachedResultSet implements ResultSet {
     return new CachedResultSet(this);
   }
 
+  private int rowCount() {
+    return zeroColumnRowCount == 0 ? rows.size() : zeroColumnRowCount;
+  }
+
   // Serialize the content of metadata and data rows for the current CachedResultSet into a byte array
   public byte[] serializeIntoByteArray() throws SQLException {
     // Serialize the metadata and then the rows
     try (ByteArrayOutputStream baos = new ByteArrayOutputStream();
          ObjectOutputStream output = new ObjectOutputStream(baos)) {
       output.writeObject(metadata);
-      output.writeInt(rowCount);
+      output.writeInt(rowCount());
       int numColumns = metadata.getColumnCount();
       for (CachedRow row : rows) {
         // serialize individual column fields in each row
@@ -440,7 +446,7 @@ public class CachedResultSet implements ResultSet {
         }
         resultRows.add(row);
       }
-      return new CachedResultSet(metadata, resultRows, numRows);
+      return new CachedResultSet(metadata, resultRows, 0);
     } catch (ClassNotFoundException | ClassCastException e) {
       throw new SQLException(Messages.get("CachedResultSet.classNotFoundDeserializeResultSet"), e);
     } catch (IOException e) {
@@ -450,6 +456,7 @@ public class CachedResultSet implements ResultSet {
 
   @Override
   public boolean next() throws SQLException {
+    final int rowCount = rowCount();
     if (rowCount == 0) {
       return false;
     }
@@ -463,7 +470,7 @@ public class CachedResultSet implements ResultSet {
 
   @Override
   public void close() throws SQLException {
-    currentRow = rowCount - 1;
+    currentRow = rowCount() - 1;
     closed = true;
   }
 
@@ -949,7 +956,7 @@ public class CachedResultSet implements ResultSet {
   }
 
   private void checkCurrentRow() throws SQLException {
-    if (this.currentRow < 0 || this.currentRow >= rowCount) {
+    if (this.currentRow < 0 || this.currentRow >= rowCount()) {
       throw new SQLException(Messages.get("CachedResultSet.rowIndexOutOfRange", new Object[]{this.currentRow}));
     }
   }
@@ -1040,16 +1047,17 @@ public class CachedResultSet implements ResultSet {
 
   @Override
   public boolean isAfterLast() throws SQLException {
-    return this.currentRow >= rowCount;
+    return this.currentRow >= rowCount();
   }
 
   @Override
   public boolean isFirst() throws SQLException {
-    return this.currentRow == 0 && rowCount > 0;
+    return this.currentRow == 0 && rowCount() > 0;
   }
 
   @Override
   public boolean isLast() throws SQLException {
+    final int rowCount = rowCount();
     return this.currentRow == (rowCount - 1) && rowCount > 0;
   }
 
@@ -1060,24 +1068,24 @@ public class CachedResultSet implements ResultSet {
 
   @Override
   public void afterLast() throws SQLException {
-    this.currentRow = rowCount;
+    this.currentRow = rowCount();
   }
 
   @Override
   public boolean first() throws SQLException {
     this.currentRow = 0;
-    return this.currentRow < rowCount;
+    return this.currentRow < rowCount();
   }
 
   @Override
   public boolean last() throws SQLException {
-    this.currentRow = rowCount - 1;
+    this.currentRow = rowCount() - 1;
     return this.currentRow >= 0;
   }
 
   @Override
   public int getRow() throws SQLException {
-    if (this.currentRow >= 0 && this.currentRow < rowCount) {
+    if (this.currentRow >= 0 && this.currentRow < rowCount()) {
       return this.currentRow + 1;
     }
     return 0;
@@ -1089,7 +1097,7 @@ public class CachedResultSet implements ResultSet {
       this.beforeFirst();
       return false;
     } else {
-      int rowsSize = rowCount;
+      int rowsSize = rowCount();
       if (row < 0) {
         if (row < -rowsSize) {
           this.beforeFirst();
@@ -1113,7 +1121,7 @@ public class CachedResultSet implements ResultSet {
     if (targetRow < 0) {
       this.beforeFirst();
       return false;
-    } else if (targetRow >= rowCount) {
+    } else if (targetRow >= rowCount()) {
       this.afterLast();
       return false;
     }

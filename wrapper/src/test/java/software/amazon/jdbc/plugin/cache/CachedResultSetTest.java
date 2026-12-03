@@ -345,6 +345,23 @@ public class CachedResultSetTest {
     assertTrue(cached.isAfterLast());
   }
 
+  @Test
+  void test_row_count_tracks_changes_to_rows() throws SQLException {
+    when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetadata);
+    when(mockResultSetMetadata.getColumnCount()).thenReturn(1);
+    when(mockResultSetMetadata.getColumnLabel(1)).thenReturn("id");
+    when(mockResultSet.next()).thenReturn(true, false);
+    when(mockResultSet.getObject(1)).thenReturn(1);
+    final CachedResultSet result = new CachedResultSet(mockResultSet);
+
+    result.rows.clear();
+
+    assertFalse(result.next());
+    try (ResultSet decoded = CachedResultSet.deserializeFromByteArray(result.serializeIntoByteArray())) {
+      assertFalse(decoded.next());
+    }
+  }
+
   @ParameterizedTest
   @ValueSource(ints = {0, 1, 4097})
   void test_zero_column_result_round_trip(int rowCount) throws SQLException {
