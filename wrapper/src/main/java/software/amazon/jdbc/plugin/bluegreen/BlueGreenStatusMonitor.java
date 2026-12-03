@@ -956,6 +956,8 @@ public class BlueGreenStatusMonitor {
     // AtomicConnection becomes unreachable — eliminating leak risk for late completions.
     final AtomicReference<@Nullable String> winnerIp = new AtomicReference<>(null);
     final AtomicReference<@Nullable AtomicConnection> winnerHolder = new AtomicReference<>(null);
+    // A sentinel prevents attempts that finish after the waiting thread exits from becoming winners.
+    final AtomicConnection claimedHolder = new AtomicConnection(this);
     // Latch signals when either a connection succeeds or all tasks complete.
     final CountDownLatch resultReady = new CountDownLatch(1);
     final AtomicInteger completedCount = new AtomicInteger(0);
@@ -1013,23 +1015,33 @@ public class BlueGreenStatusMonitor {
         throw new RuntimeException(e);
       }
 
-      AtomicConnection winnerConn = winnerHolder.get();
-      if (winnerConn != null) {
-        Connection winner = winnerConn.get();
-        if (winner != null && !winner.isClosed()) {
-          // Take ownership: clear the AtomicConnection so LazyCleaner won't close our winner.
-          winnerConn.set(null, false);
-          this.connectedIpAddress.set(winnerIp.get());
-          return winner;
+      final AtomicConnection winnerConn = winnerHolder.getAndSet(claimedHolder);
+      if (winnerConn != null && winnerConn != claimedHolder) {
+        try {
+          final Connection winner = winnerConn.get();
+          if (winner != null && !winner.isClosed()) {
+            // Take ownership: clear the AtomicConnection so LazyCleaner won't close our winner.
+            winnerConn.set(null, false);
+            this.connectedIpAddress.set(winnerIp.get());
+            return winner;
+          }
+        } finally {
+          winnerConn.clean();
         }
       }
 
     } catch (SQLException e) {
       // winner.isClosed() threw — no valid connection.
     } finally {
+      // Claim and close a winner on every exit path. Once the sentinel is installed, attempts that
+      // finish later lose their CAS and clean their own connection.
+      final AtomicConnection unclaimedWinner = winnerHolder.getAndSet(claimedHolder);
+      if (unclaimedWinner != null && unclaimedWinner != claimedHolder) {
+        unclaimedWinner.clean();
+      }
+      claimedHolder.clean();
       parallelConnExecutor.shutdownNow();
-      // All non-winner AtomicConnection instances will be cleaned up by LazyCleaner
-      // when they become unreachable, closing any connections they hold.
+      // All non-winner AtomicConnection instances will be cleaned up by their task or LazyCleaner.
     }
 
     return null;

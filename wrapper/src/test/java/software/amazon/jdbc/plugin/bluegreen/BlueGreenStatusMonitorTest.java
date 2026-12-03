@@ -26,6 +26,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.withSettings;
@@ -340,6 +341,41 @@ class BlueGreenStatusMonitorTest {
       if (winner != null) {
         winner.close();
       }
+      monitor.stop();
+    }
+  }
+
+  @Test
+  void parallelConnectionFinishingAfterTimeoutIsClosed() throws Exception {
+    final BlueGreenStatusMonitor monitor = newMonitor();
+    final Connection lateConnection = mock(Connection.class);
+    final CountDownLatch connectStarted = new CountDownLatch(1);
+    final CountDownLatch blockedConnect = new CountDownLatch(1);
+    monitor.connection.set(null);
+    monitor.startIpAddressesByHostMap.put(PRODUCTION_CLUSTER, Optional.of(PRODUCTION_IP));
+    PropertyDefinition.CONNECT_TIMEOUT.set(monitor.props, "10");
+    when(mockPluginService.forceConnect(any(), any())).thenAnswer(invocation -> {
+      connectStarted.countDown();
+      try {
+        blockedConnect.await(5, TimeUnit.SECONDS);
+      } catch (InterruptedException ex) {
+        // Emulate a JDBC driver that completes its connection attempt despite cancellation.
+      }
+      return lateConnection;
+    });
+
+    final FutureTask<@Nullable Connection> result =
+        new FutureTask<>(() -> monitor.tryConnectToAllInstances(productionHostSpec));
+    final Thread attemptThread = new Thread(result, "bg-parallel-connect-timeout-test");
+    attemptThread.setDaemon(true);
+    try {
+      attemptThread.start();
+      assertTrue(connectStarted.await(5, TimeUnit.SECONDS));
+
+      assertNull(result.get(5, TimeUnit.SECONDS));
+      verify(lateConnection, timeout(5000)).close();
+    } finally {
+      blockedConnect.countDown();
       monitor.stop();
     }
   }
