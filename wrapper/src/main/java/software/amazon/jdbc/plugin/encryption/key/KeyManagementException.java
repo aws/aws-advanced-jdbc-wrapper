@@ -20,6 +20,7 @@ import java.sql.SQLException;
 import java.util.HashMap;
 import java.util.Map;
 import org.checkerframework.checker.nullness.qual.Nullable;
+import software.amazon.jdbc.plugin.encryption.logging.Sanitizer;
 
 /**
  * Exception thrown when key management operations fail. Extends SQLException to integrate with JDBC
@@ -36,6 +37,7 @@ public class KeyManagementException extends SQLException {
   public static final String KEY_STORAGE_FAILED_STATE = "KEY04";
   public static final String KMS_CONNECTION_FAILED_STATE = "KEY05";
   public static final String INVALID_KEY_METADATA_STATE = "KEY06";
+  public static final String UNAUTHORIZED_MASTER_KEY_STATE = "KEY07";
 
   // Context values are nullable: the sanitizing helpers below map a null input to a null entry.
   private final Map<String, @Nullable Object> errorContext = new HashMap<>();
@@ -124,7 +126,7 @@ public class KeyManagementException extends SQLException {
    * @return this exception for method chaining
    */
   public KeyManagementException withKeyId(final @Nullable String keyId) {
-    return withContext("keyId", sanitizeKeyId(keyId));
+    return withContext("keyId", Sanitizer.keyId(keyId));
   }
 
   /**
@@ -134,7 +136,7 @@ public class KeyManagementException extends SQLException {
    * @return this exception for method chaining
    */
   public KeyManagementException withMasterKeyArn(final @Nullable String masterKeyArn) {
-    return withContext("masterKeyArn", sanitizeArn(masterKeyArn));
+    return withContext("masterKeyArn", Sanitizer.arn(masterKeyArn));
   }
 
   /**
@@ -224,6 +226,19 @@ public class KeyManagementException extends SQLException {
   }
 
   /**
+   * Creates a KeyManagementException for a master key that is not on the configured allow-list.
+   *
+   * @param message Error message
+   * @param masterKeyArn the refused master key, as recorded in key_storage
+   * @return KeyManagementException instance
+   */
+  public static KeyManagementException unauthorizedMasterKey(
+      String message, final @Nullable String masterKeyArn) {
+    return new KeyManagementException(message, UNAUTHORIZED_MASTER_KEY_STATE, (Throwable) null)
+        .withMasterKeyArn(masterKeyArn);
+  }
+
+  /**
    * Creates a KeyManagementException for key storage failures.
    *
    * @param message Error message
@@ -255,30 +270,5 @@ public class KeyManagementException extends SQLException {
    */
   public static KeyManagementException invalidKeyMetadata(String message) {
     return new KeyManagementException(message, INVALID_KEY_METADATA_STATE, null);
-  }
-
-  // Sanitization methods to prevent sensitive data exposure
-
-  private @Nullable String sanitizeKeyId(final @Nullable String keyId) {
-    if (keyId == null) {
-      return null;
-    }
-    // Show only first and last 4 characters of key ID
-    if (keyId.length() > 8) {
-      return keyId.substring(0, 4) + "***" + keyId.substring(keyId.length() - 4);
-    }
-    return "***";
-  }
-
-  private @Nullable String sanitizeArn(final @Nullable String arn) {
-    if (arn == null) {
-      return null;
-    }
-    // Keep only the key ID part of the ARN
-    int lastSlash = arn.lastIndexOf('/');
-    if (lastSlash != -1 && lastSlash < arn.length() - 1) {
-      return "arn:aws:kms:***:***:key/" + arn.substring(lastSlash + 1);
-    }
-    return "arn:aws:kms:***:***:key/***";
   }
 }

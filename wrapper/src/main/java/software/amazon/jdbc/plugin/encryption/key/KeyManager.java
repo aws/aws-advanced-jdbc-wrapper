@@ -31,6 +31,7 @@ import java.sql.Statement;
 import java.sql.Timestamp;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Base64;
 import java.util.Objects;
@@ -61,8 +62,10 @@ import software.amazon.awssdk.services.kms.model.KeyUsageType;
 import software.amazon.awssdk.services.kms.model.KmsException;
 import software.amazon.awssdk.services.kms.model.KmsException;
 import software.amazon.jdbc.PluginService;
+import software.amazon.jdbc.plugin.encryption.EncryptionSql;
 import software.amazon.jdbc.plugin.encryption.cache.DataKeyCache;
 import software.amazon.jdbc.plugin.encryption.cache.DataKeyCache;
+import software.amazon.jdbc.plugin.encryption.logging.Sanitizer;
 import software.amazon.jdbc.plugin.encryption.model.EncryptionConfig;
 import software.amazon.jdbc.plugin.encryption.model.KeyMetadata;
 import software.amazon.jdbc.plugin.encryption.model.KeyMetadata;
@@ -110,8 +113,13 @@ public class KeyManager {
       return connection;
     }
     if (pluginService != null) {
-      return pluginService.forceConnect(
+      final Connection conn = pluginService.forceConnect(
           pluginService.getCurrentHostSpec(), pluginService.getProperties());
+      // The connection is the plugin's own and is closed after use, so its search_path can be pinned.
+      if (isPostgreSQL) {
+        EncryptionSql.pinPgSearchPathOrClose(conn);
+      }
+      return conn;
     }
     throw new SQLException(Messages.get("KeyManager.noConnectionAvailable"));
   }
@@ -131,20 +139,25 @@ public class KeyManager {
     SchemaName schema = config.getEncryptionMetadataSchema();
     String sql = "INSERT INTO "
         + schema + ".key_storage"
-        + " (name, master_key_arn, encrypted_data_key, hmac_key, key_spec, created_at, last_used_at) "
-        + "VALUES (?, ?, ?, ?, ?, ?, ?)";
+        + " (name, master_key_arn, encrypted_data_key, hmac_key, key_spec, created_at, last_used_at,"
+        + " key_id) "
+        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
     return isPostgreSQL() ? sql + " RETURNING id" : sql;
   }
 
-  private String getSelectKeyMetadataSql() {
+  String getSelectKeyMetadataSql() {
     SchemaName schema = config.getEncryptionMetadataSchema();
     return "SELECT id, name, master_key_arn, encrypted_data_key, hmac_key, key_spec, created_at, last_used_at "
-        + "FROM " + schema + ".key_storage WHERE id = ?";
+        + "FROM " + schema + ".key_storage WHERE id " + eq() + " ?";
   }
 
-  private String getUpdateLastUsedSql() {
+  String getUpdateLastUsedSql() {
     SchemaName schema = config.getEncryptionMetadataSchema();
-    return "UPDATE " + schema + ".key_storage SET last_used_at = ? WHERE key_id = ?";
+    return "UPDATE " + schema + ".key_storage SET last_used_at = ? WHERE id " + eq() + " ?";
+  }
+
+  private String eq() {
+    return EncryptionSql.equalsOperator(isPostgreSQL);
   }
 
   /**
@@ -170,13 +183,13 @@ public class KeyManager {
       CreateKeyResponse response = executeWithRetry(() -> kmsClient.createKey(request));
       String keyArn = response.keyMetadata().arn();
 
-      LOGGER.info(() -> Messages.get("KeyManager.masterKeyCreated", new Object[]{keyArn}));
+      LOGGER.info(() -> Messages.get("KeyManager.masterKeyCreated", new Object[]{Sanitizer.arn(keyArn)}));
       return keyArn;
 
     } catch (Exception e) {
-      LOGGER.severe(() -> Messages.get("KeyManager.masterKeyFailed", new Object[]{e}));
+      LOGGER.severe(() -> Messages.get("KeyManager.masterKeyFailed", new Object[]{Sanitizer.errorSummary(e)}));
       throw new KeyManagementException(
-          Messages.get("KeyManager.createMasterKeyFailed", new Object[]{e.getMessage(), e}));
+          Messages.get("KeyManager.createMasterKeyFailed", new Object[]{Sanitizer.errorSummary(e)}));
     }
   }
 
@@ -185,12 +198,13 @@ public class KeyManager {
    *
    * @param masterKeyArn ARN of the master key to use for data key generation
    * @return DataKeyResult containing both plaintext and encrypted data keys
-   * @throws KeyManagementException if data key generation fails
+   * @throws KeyManagementException if the master key is not allowed, or data key generation fails
    */
   public DataKeyResult generateDataKey(String masterKeyArn) throws KeyManagementException {
+    authorizeMasterKey(masterKeyArn);
     Objects.requireNonNull(masterKeyArn, "Master key ARN cannot be null");
 
-    LOGGER.finest(() -> Messages.get("KeyManager.generatingDataKey", new Object[]{masterKeyArn}));
+    LOGGER.finest(() -> Messages.get("KeyManager.generatingDataKey", new Object[]{Sanitizer.arn(masterKeyArn)}));
 
     try {
       GenerateDataKeyRequest request =
@@ -201,26 +215,33 @@ public class KeyManager {
       String encryptedKey =
           Base64.getEncoder().encodeToString(response.ciphertextBlob().asByteArray());
 
-      LOGGER.finest(() -> Messages.get("KeyManager.dataKeyGenerated", new Object[]{masterKeyArn}));
+      LOGGER.finest(() -> Messages.get("KeyManager.dataKeyGenerated", new Object[]{Sanitizer.arn(masterKeyArn)}));
       return new DataKeyResult(encryptedKey);
 
     } catch (Exception e) {
-      LOGGER.severe(() -> Messages.get("KeyManager.dataKeyGenerationFailed", new Object[]{masterKeyArn, e}));
+      LOGGER.severe(() -> Messages.get(
+          "KeyManager.dataKeyGenerationFailed", new Object[]{Sanitizer.arn(masterKeyArn), Sanitizer.errorSummary(e)}));
       throw new KeyManagementException(
-          Messages.get("KeyManager.generateDataKeyFailed", new Object[]{e.getMessage(), e}));
+          Messages.get("KeyManager.generateDataKeyFailed", new Object[]{Sanitizer.errorSummary(e)}));
     }
   }
 
   /**
    * Decrypts an encrypted data key using KMS with caching support.
    *
+   * <p>The master key ARN comes from key_storage, so it is checked against the configured
+   * allow-list before anything else, including the cache lookup: a row repointed at another master
+   * key is refused rather than decrypted. KMS is then told which key to use, so a data key wrapped
+   * under a different key fails there too.
+   *
    * @param encryptedDataKey Base64-encoded encrypted data key
-   * @param masterKeyArn ARN of the master key used for encryption
+   * @param masterKeyArn ARN of the master key the data key was wrapped with
    * @return Decrypted data key as byte array
-   * @throws KeyManagementException if decryption fails
+   * @throws KeyManagementException if the master key is not allowed, or decryption fails
    */
   public byte[] decryptDataKey(String encryptedDataKey, String masterKeyArn)
       throws KeyManagementException {
+    authorizeMasterKey(masterKeyArn);
     Objects.requireNonNull(encryptedDataKey, "Encrypted data key cannot be null");
     Objects.requireNonNull(masterKeyArn, "Master key ARN cannot be null");
 
@@ -236,8 +257,9 @@ public class KeyManager {
       }
     }
 
-    LOGGER.finest(() -> Messages.get("KeyManager.decryptingDataKey", new Object[]{masterKeyArn}));
+    LOGGER.finest(() -> Messages.get("KeyManager.decryptingDataKey", new Object[]{Sanitizer.arn(masterKeyArn)}));
 
+    byte @Nullable [] plaintextKey = null;
     try {
       byte[] encryptedKeyBytes = Base64.getDecoder().decode(encryptedDataKey);
 
@@ -248,20 +270,25 @@ public class KeyManager {
               .build();
 
       DecryptResponse response = executeWithRetry(() -> kmsClient.decrypt(request));
-      byte[] plaintextKey = response.plaintext().asByteArray();
+      plaintextKey = response.plaintext().asByteArray();
 
       // Cache the decrypted key if caching is enabled
       if (config.isDataKeyCacheEnabled()) {
         dataKeyCache.put(cacheKey, plaintextKey);
       }
 
-      LOGGER.finest(() -> Messages.get("KeyManager.dataKeyDecrypted", new Object[]{masterKeyArn}));
+      LOGGER.finest(() -> Messages.get("KeyManager.dataKeyDecrypted", new Object[]{Sanitizer.arn(masterKeyArn)}));
       return plaintextKey;
 
     } catch (Exception e) {
-      LOGGER.severe(() -> Messages.get("KeyManager.dataKeyDecryptionFailed", new Object[]{masterKeyArn, e}));
+      // The key is not handed to the caller, so nothing else will zeroize it.
+      if (plaintextKey != null) {
+        Arrays.fill(plaintextKey, (byte) 0);
+      }
+      LOGGER.severe(() -> Messages.get(
+          "KeyManager.dataKeyDecryptionFailed", new Object[]{Sanitizer.arn(masterKeyArn), Sanitizer.errorSummary(e)}));
       throw new KeyManagementException(
-          Messages.get("KeyManager.decryptDataKeyFailed", new Object[]{e.getMessage(), e}));
+          Messages.get("KeyManager.decryptDataKeyFailed", new Object[]{Sanitizer.errorSummary(e)}));
     }
   }
 
@@ -299,6 +326,8 @@ public class KeyManager {
         stmt.setString(5, keyMetadata.getKeySpec());
         stmt.setTimestamp(6, Timestamp.from(keyMetadata.getCreatedAt()));
         stmt.setTimestamp(7, Timestamp.from(keyMetadata.getLastUsedAt()));
+        // key_storage.key_id is NOT NULL in the shared schema.
+        stmt.setString(8, UUID.randomUUID().toString());
 
         int generatedId;
         if (isPostgreSQL()) {
@@ -338,21 +367,34 @@ public class KeyManager {
   /**
    * Retrieves key metadata from the database for the specified key ID.
    *
-   * @param keyId Key ID to retrieve metadata for
+   * @param keyId Key ID to retrieve metadata for: the {@code key_storage.id} value, in decimal
+   * @return Optional containing key metadata if found
+   * @throws KeyManagementException if retrieval fails
+   * @throws IllegalArgumentException if the key ID is not an integer
+   * @deprecated Use {@link #getKeyMetadata(int)}.
+   */
+  @Deprecated
+  public Optional<KeyMetadata> getKeyMetadata(String keyId) throws KeyManagementException {
+    Objects.requireNonNull(keyId, "Key ID cannot be null");
+    return getKeyMetadata(parseKeyId(keyId));
+  }
+
+  /**
+   * Retrieves key metadata from the database for the specified key ID.
+   *
+   * @param keyId Key ID to retrieve metadata for: the {@code key_storage.id} value
    * @return Optional containing key metadata if found
    * @throws KeyManagementException if retrieval fails
    */
-  public Optional<KeyMetadata> getKeyMetadata(String keyId) throws KeyManagementException {
-    Objects.requireNonNull(keyId, "Key ID cannot be null");
-
-    LOGGER.finest(() -> Messages.get("KeyManager.retrievingKeyMetadata", new Object[]{keyId}));
+  public Optional<KeyMetadata> getKeyMetadata(int keyId) throws KeyManagementException {
+    LOGGER.finest(() -> Messages.get("KeyManager.retrievingKeyMetadata", new Object[]{String.valueOf(keyId)}));
 
     Connection conn = null;
     try {
       conn = getConnection();
       try (PreparedStatement stmt = conn.prepareStatement(getSelectKeyMetadataSql())) {
 
-        stmt.setString(1, keyId);
+        stmt.setInt(1, keyId);
 
         try (ResultSet rs = stmt.executeQuery()) {
           if (rs.next()) {
@@ -372,17 +414,18 @@ public class KeyManager {
                     .lastUsedAt(lastUsedAt != null ? lastUsedAt.toInstant() : null)
                     .build();
 
-            LOGGER.finest(() -> Messages.get("KeyManager.keyMetadataRetrieved", new Object[]{keyId}));
+            LOGGER.finest(() -> Messages.get("KeyManager.keyMetadataRetrieved", new Object[]{String.valueOf(keyId)}));
             return Optional.of(metadata);
           } else {
-            LOGGER.finest(() -> Messages.get("KeyManager.noKeyMetadata", new Object[]{keyId}));
+            LOGGER.finest(() -> Messages.get("KeyManager.noKeyMetadata", new Object[]{String.valueOf(keyId)}));
             return Optional.empty();
           }
         }
       }
 
     } catch (SQLException e) {
-      LOGGER.severe(() -> Messages.get("KeyManager.retrieveKeyMetadataDbError", new Object[]{keyId, e}));
+      LOGGER.severe(() -> Messages.get(
+          "KeyManager.retrieveKeyMetadataDbError", new Object[]{String.valueOf(keyId), e}));
       throw new KeyManagementException(
           Messages.get("KeyManager.retrieveKeyMetadataFailed", new Object[]{e.getMessage(), e}));
     } finally {
@@ -395,27 +438,55 @@ public class KeyManager {
   }
 
   /**
+   * Parses a {@code key_storage.id} value given as a string.
+   *
+   * @param keyId the key ID, in decimal
+   * @return the key ID
+   * @throws IllegalArgumentException if the key ID is not an integer
+   */
+  public static int parseKeyId(String keyId) {
+    try {
+      return Integer.parseInt(keyId.trim());
+    } catch (NumberFormatException e) {
+      throw new IllegalArgumentException(Messages.get("KeyManager.invalidKeyId", new Object[]{keyId}), e);
+    }
+  }
+
+  /**
    * Updates the last used timestamp for the specified key.
    *
-   * @param keyId Key ID to update
+   * @param keyId Key ID to update: the {@code key_storage.id} value, in decimal
    * @throws KeyManagementException if update fails
+   * @throws IllegalArgumentException if the key ID is not an integer
+   * @deprecated Use {@link #updateLastUsed(int)}.
    */
+  @Deprecated
   public void updateLastUsed(String keyId) throws KeyManagementException {
     Objects.requireNonNull(keyId, "Key ID cannot be null");
+    updateLastUsed(parseKeyId(keyId));
+  }
 
+  /**
+   * Updates the last used timestamp for the specified key.
+   *
+   * @param keyId Key ID to update: the {@code key_storage.id} value
+   * @throws KeyManagementException if update fails
+   */
+  public void updateLastUsed(int keyId) throws KeyManagementException {
     Connection conn = null;
     try {
       conn = getConnection();
       try (PreparedStatement stmt = conn.prepareStatement(getUpdateLastUsedSql())) {
 
         stmt.setTimestamp(1, Timestamp.from(Instant.now()));
-        stmt.setString(2, keyId);
+        stmt.setInt(2, keyId);
 
         stmt.executeUpdate();
       }
 
     } catch (SQLException e) {
-      LOGGER.severe(() -> Messages.get("KeyManager.updateLastUsedDbError", new Object[]{keyId, e.getMessage()}));
+      LOGGER.severe(() -> Messages.get(
+          "KeyManager.updateLastUsedDbError", new Object[]{String.valueOf(keyId), e.getMessage()}));
       throw new KeyManagementException(
           Messages.get("KeyManager.updateLastUsedFailed",
               new Object[]{e.getMessage()}), e);
@@ -444,6 +515,31 @@ public class KeyManager {
    */
   public DataKeyCache getDataKeyCache() {
     return dataKeyCache;
+  }
+
+  /** The configuration whose master key allow-list this key manager enforces. */
+  EncryptionConfig getConfig() {
+    return config;
+  }
+
+  /**
+   * Refuses a master key that is not on the configured allow-list. Called before every KMS data
+   * key call, and by {@link KeyManagementUtility} before it changes anything.
+   *
+   * @param masterKeyArn the master key, as recorded in key_storage
+   * @throws KeyManagementException with {@link KeyManagementException#UNAUTHORIZED_MASTER_KEY_STATE}
+   *     if the key is not allowed
+   */
+  void authorizeMasterKey(final @Nullable String masterKeyArn) throws KeyManagementException {
+    if (config.isMasterKeyAllowed(masterKeyArn)) {
+      return;
+    }
+    // The ARN comes from key_storage and may have been written by someone else, so it is masked.
+    final String message = Messages.get("KeyManager.masterKeyNotAllowed",
+        new Object[]{Sanitizer.arn(masterKeyArn),
+            EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name});
+    LOGGER.warning(message);
+    throw KeyManagementException.unauthorizedMasterKey(message, masterKeyArn);
   }
 
   /** Clears the data key cache. */
@@ -477,7 +573,8 @@ public class KeyManager {
           long backoffMs = calculateBackoff(attempt);
           int finalAttempt = attempt;
           LOGGER.warning(() -> Messages.get(
-              "KeyManager.retrying", new Object[]{finalAttempt + 1, maxRetries + 1, backoffMs, e.getMessage()}));
+              "KeyManager.retrying",
+              new Object[]{finalAttempt + 1, maxRetries + 1, backoffMs, Sanitizer.errorSummary(e)}));
 
           try {
             Thread.sleep(backoffMs);

@@ -17,10 +17,14 @@
 package software.amazon.jdbc.plugin.encryption.factory;
 
 import java.sql.SQLException;
+import java.util.Arrays;
 import java.util.Properties;
 import java.util.logging.Logger;
 import javax.sql.DataSource;
+import org.checkerframework.checker.nullness.qual.Nullable;
+import software.amazon.jdbc.PropertyDefinition;
 import software.amazon.jdbc.ds.AwsWrapperDataSource;
+import software.amazon.jdbc.plugin.encryption.logging.Sanitizer;
 import software.amazon.jdbc.plugin.encryption.model.EncryptionConfig;
 import software.amazon.jdbc.plugin.encryption.wrapper.EncryptingDataSource;
 import software.amazon.jdbc.util.Messages;
@@ -33,6 +37,12 @@ import software.amazon.jdbc.util.Messages;
 public class EncryptingDataSourceFactory {
 
   private static final Logger logger = Logger.getLogger(EncryptingDataSourceFactory.class.getName());
+
+  /**
+   * The wrapper plugins used when the caller sets none. The encryption runs in the kmsEncryption
+   * plugin, which needs sqlParser; without them the returned DataSource does not encrypt.
+   */
+  static final String DEFAULT_WRAPPER_PLUGINS = "sqlParser,kmsEncryption";
 
   /**
    * Creates an EncryptingDataSource that wraps the provided DataSource with encryption
@@ -57,6 +67,11 @@ public class EncryptingDataSourceFactory {
    * Creates an EncryptingDataSource using AWS JDBC Wrapper with encryption. This method creates an
    * AWS Wrapper DataSource and then wraps it with encryption.
    *
+   * <p>The encryption runs in the wrapper's kmsEncryption plugin. If {@code encryptionProperties}
+   * has no {@code wrapperPlugins}, {@code sqlParser,kmsEncryption} is used. If it sets
+   * {@code wrapperPlugins} without both {@code sqlParser} and {@code kmsEncryption}, the returned
+   * DataSource does not encrypt and a warning is logged.
+   *
    * @param jdbcUrl The JDBC URL for the database
    * @param username Database username
    * @param password Database password
@@ -67,20 +82,31 @@ public class EncryptingDataSourceFactory {
   public static EncryptingDataSource createWithAwsWrapper(
       String jdbcUrl, String username, String password, Properties encryptionProperties)
       throws SQLException {
-    logger.info(Messages.get("EncryptingDataSourceFactory.creatingWithWrapper", new Object[]{jdbcUrl}));
+    logger.info(Messages.get(
+        "EncryptingDataSourceFactory.creatingWithWrapper", new Object[]{Sanitizer.connectionUrl(jdbcUrl)}));
 
     try {
-      // Create properties for AWS JDBC Wrapper
+      // Create properties for AWS JDBC Wrapper. The encryption properties go to the wrapper too:
+      // the kmsEncryption plugin on the wrapper connection reads its configuration from them.
       Properties awsWrapperProperties = new Properties();
-      awsWrapperProperties.setProperty("jdbcUrl", jdbcUrl);
-      awsWrapperProperties.setProperty("username", username);
+      if (encryptionProperties != null) {
+        awsWrapperProperties.putAll(encryptionProperties);
+      }
+      awsWrapperProperties.setProperty("user", username);
       awsWrapperProperties.setProperty("password", password);
 
-      // Add any additional AWS wrapper properties from encryption properties
-      copyAwsWrapperProperties(encryptionProperties, awsWrapperProperties);
+      final String plugins = PropertyDefinition.PLUGINS.getString(awsWrapperProperties);
+      if (plugins == null || plugins.trim().isEmpty()) {
+        PropertyDefinition.PLUGINS.set(awsWrapperProperties, DEFAULT_WRAPPER_PLUGINS);
+      } else if (!Arrays.asList(plugins.trim().split("\\s*,\\s*")).containsAll(
+          Arrays.asList("sqlParser", "kmsEncryption"))) {
+        logger.warning(
+            Messages.get("EncryptingDataSourceFactory.kmsEncryptionPluginMissing", new Object[]{plugins}));
+      }
 
-      // Create AWS Wrapper DataSource using reflection to avoid compile-time dependency
+      // Create AWS Wrapper DataSource
       AwsWrapperDataSource awsDataSource = new AwsWrapperDataSource();
+      awsDataSource.setJdbcUrl(jdbcUrl);
       awsDataSource.setTargetDataSourceProperties(awsWrapperProperties);
 
       // Wrap with encryption
@@ -97,14 +123,20 @@ public class EncryptingDataSourceFactory {
    * Creates an EncryptingDataSource with default encryption properties.
    *
    * @param dataSource The underlying DataSource to wrap
-   * @param kmsKeyArn The KMS key ARN for encryption
-   * @param region The AWS region
+   * @param allowedMasterKeyArns Comma-separated list of the master keys the encryption may use
+   *     (see {@link EncryptionConfig#ALLOWED_MASTER_KEY_ARNS}), in the form stored in
+   *     key_storage.master_key_arn. Each column's master key is read from key_storage; this list
+   *     does not choose it. While a column is rotated onto a new master key, list both, for example
+   *     {@code "arn:aws:kms:us-east-1:123456789012:key/old,arn:aws:kms:us-east-1:123456789012:key/new"}.
+   * @param region The KMS region, or null to take it from the key ARNs in
+   *     {@code allowedMasterKeyArns}
    * @return An EncryptingDataSource instance
-   * @throws SQLException if encryption initialization fails
+   * @throws SQLException if encryption initialization fails, including when the region is null and
+   *     none can be taken from the key ARNs
    */
   public static EncryptingDataSource createWithDefaults(
-      DataSource dataSource, String kmsKeyArn, String region) throws SQLException {
-    Properties encryptionProperties = createDefaultEncryptionProperties(kmsKeyArn, region);
+      DataSource dataSource, String allowedMasterKeyArns, final @Nullable String region) throws SQLException {
+    Properties encryptionProperties = createDefaultEncryptionProperties(allowedMasterKeyArns, region);
     return create(dataSource, encryptionProperties);
   }
 
@@ -127,38 +159,23 @@ public class EncryptingDataSourceFactory {
   }
 
   /**
-   * Copies AWS Wrapper specific properties from encryption properties.
-   *
-   * @param encryptionProperties Source properties
-   * @param awsWrapperProperties Target properties
-   */
-  private static void copyAwsWrapperProperties(
-      Properties encryptionProperties, Properties awsWrapperProperties) {
-    // Copy AWS wrapper specific properties
-    String[] awsWrapperKeys = {
-      "wrapperPlugins", "wrapperLogUnclosedConnections", "wrapperLoggerLevel", "aws.region"
-    };
-
-    for (String key : awsWrapperKeys) {
-      String value = encryptionProperties.getProperty(key);
-      if (value != null) {
-        awsWrapperProperties.setProperty(key, value);
-      }
-    }
-  }
-
-  /**
    * Creates default encryption properties.
    *
-   * @param kmsKeyArn The KMS key ARN
-   * @param region The AWS region
+   * @param allowedMasterKeyArns Comma-separated master keys the encryption may use
+   * @param region The KMS region, or null to take it from the key ARNs
    * @return Properties with default encryption settings
    */
-  private static Properties createDefaultEncryptionProperties(String kmsKeyArn, String region) {
+  private static Properties createDefaultEncryptionProperties(
+      String allowedMasterKeyArns, final @Nullable String region) {
     Properties properties = new Properties();
 
     // KMS configuration
-    properties.setProperty(EncryptionConfig.KMS_REGION.name, region != null ? region : "us-east-1");
+    if (region != null) {
+      properties.setProperty(EncryptionConfig.KMS_REGION.name, region);
+    }
+    if (allowedMasterKeyArns != null) {
+      properties.setProperty(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name, allowedMasterKeyArns);
+    }
 
     // Cache configuration
     properties.setProperty(EncryptionConfig.METADATA_CACHE_ENABLED.name, "true");
@@ -172,8 +189,8 @@ public class EncryptingDataSourceFactory {
     // Metadata configuration
     properties.setProperty(EncryptionConfig.METADATA_CACHE_REFRESH_INTERVAL_MS.name, "300000");
 
-    logger.fine(
-        Messages.get("EncryptingDataSourceFactory.createdDefaults", new Object[]{kmsKeyArn, region}));
+    logger.fine(Messages.get(
+        "EncryptingDataSourceFactory.createdDefaults", new Object[]{Sanitizer.arnList(allowedMasterKeyArns), region}));
 
     return properties;
   }
@@ -206,8 +223,33 @@ public class EncryptingDataSourceFactory {
       return this;
     }
 
+    /**
+     * Sets the only master key the encryption may use. Same as {@link #allowedMasterKeyArns(String)}
+     * with a single key; whichever of the two is called last wins.
+     *
+     * @param kmsKeyArn the master key ARN, alias, or key id
+     * @return this builder
+     * @deprecated The master key of each column is read from key_storage, so this value never chose
+     *     the key used for encryption. Use {@link #allowedMasterKeyArns(String)} instead.
+     */
+    @Deprecated
     public Builder kmsKeyArn(String kmsKeyArn) {
-      encryptionProperties.setProperty("kms.keyArn", kmsKeyArn);
+      return allowedMasterKeyArns(kmsKeyArn);
+    }
+
+    /**
+     * Sets the master keys the encryption may use (see {@link EncryptionConfig#ALLOWED_MASTER_KEY_ARNS}).
+     *
+     * @param allowedMasterKeyArns comma-separated master key ARNs, aliases or key ids, or null to
+     *     clear them
+     * @return this builder
+     */
+    public Builder allowedMasterKeyArns(final @Nullable String allowedMasterKeyArns) {
+      if (allowedMasterKeyArns == null) {
+        encryptionProperties.remove(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name);
+      } else {
+        encryptionProperties.setProperty(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name, allowedMasterKeyArns);
+      }
       return this;
     }
 

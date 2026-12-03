@@ -17,8 +17,20 @@
 package software.amazon.jdbc.plugin.encryption.model;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Objects;
 import java.util.Properties;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.logging.Logger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import software.amazon.jdbc.AwsWrapperProperty;
 import software.amazon.jdbc.PropertyDefinition;
@@ -30,9 +42,30 @@ import software.amazon.jdbc.util.Messages;
  */
 public class EncryptionConfig {
 
+  private static final Logger LOGGER = Logger.getLogger(EncryptionConfig.class.getName());
+
+  // The region field of a KMS key or alias ARN, in any partition (aws, aws-cn, aws-us-gov, ...).
+  private static final Pattern KMS_ARN_REGION_PATTERN = Pattern.compile("^arn:[^:]+:kms:([^:]*):");
+
+  // The configuration is loaded for every connection, so each region mismatch is warned about once.
+  // Keyed by the configured region and the regions of the key ARNs, never by the ARNs themselves.
+  private static final Set<String> WARNED_REGION_MISMATCHES = ConcurrentHashMap.newKeySet();
+
   // Property definitions using AwsWrapperProperty
   public static final AwsWrapperProperty KMS_REGION =
-      new AwsWrapperProperty("kms.region", null, "AWS KMS region for encryption operations");
+      new AwsWrapperProperty(
+          "kms.region",
+          null,
+          "AWS KMS region for encryption operations. If unset, the region is taken from the key ARNs "
+              + "in encryptionAllowedMasterKeyArns.");
+
+  public static final AwsWrapperProperty ALLOWED_MASTER_KEY_ARNS =
+      new AwsWrapperProperty(
+          "encryptionAllowedMasterKeyArns",
+          null,
+          "Comma-separated list of the KMS master keys the KMS encryption plugin may use. Required by "
+              + "the plugin. Each entry must match a key_storage.master_key_arn value exactly; a stored "
+              + "data key that names any other master key (or none) is refused before KMS is called.");
 
   public static final AwsWrapperProperty METADATA_CACHE_ENABLED =
       new AwsWrapperProperty("metadataCacheEnabled", "true", "Enable/disable metadata caching");
@@ -99,6 +132,7 @@ public class EncryptionConfig {
   private final Duration metadataRefreshInterval;
   private final SchemaName encryptionMetadataSchema;
   private final boolean failOnUnmappedParameter;
+  private final Set<String> allowedMasterKeyArns;
 
   private EncryptionConfig(Builder builder) {
     this.kmsRegion = Objects.requireNonNull(builder.kmsRegion, "kmsRegion cannot be null");
@@ -115,6 +149,7 @@ public class EncryptionConfig {
         Objects.requireNonNull(
             builder.encryptionMetadataSchema, "encryptionMetadataSchema cannot be null");
     this.failOnUnmappedParameter = builder.failOnUnmappedParameter;
+    this.allowedMasterKeyArns = Collections.unmodifiableSet(new LinkedHashSet<>(builder.allowedMasterKeyArns));
   }
 
   public String getKmsRegion() {
@@ -172,6 +207,36 @@ public class EncryptionConfig {
   }
 
   /**
+   * The master keys data keys may be generated or decrypted under, in the form (ARN, alias, or key
+   * id) used when the columns were set up.
+   *
+   * @return an unmodifiable set, empty when no restriction is configured
+   */
+  public Set<String> getAllowedMasterKeyArns() {
+    return allowedMasterKeyArns;
+  }
+
+  /**
+   * Whether only the listed master keys may be used. An empty allow-list places no restriction,
+   * which is acceptable for the key management utility but refused by the plugin itself.
+   *
+   * @return true when an allow-list is configured
+   */
+  public boolean restrictsMasterKeys() {
+    return !allowedMasterKeyArns.isEmpty();
+  }
+
+  /**
+   * Whether a master key, as recorded in key_storage, may be used.
+   *
+   * @param masterKeyArn the master key ARN, alias, or key id
+   * @return true when no restriction is configured, or the key is on the allow-list
+   */
+  public boolean isMasterKeyAllowed(final @Nullable String masterKeyArn) {
+    return !restrictsMasterKeys() || (masterKeyArn != null && allowedMasterKeyArns.contains(masterKeyArn));
+  }
+
+  /**
    * Validates the configuration settings.
    *
    * @throws IllegalArgumentException if configuration is invalid
@@ -225,7 +290,8 @@ public class EncryptionConfig {
         && Objects.equals(kmsRegion, that.kmsRegion)
         && Objects.equals(retryBackoffBase, that.retryBackoffBase)
         && Objects.equals(dataKeyCacheExpiration, that.dataKeyCacheExpiration)
-        && Objects.equals(metadataRefreshInterval, that.metadataRefreshInterval);
+        && Objects.equals(metadataRefreshInterval, that.metadataRefreshInterval)
+        && Objects.equals(allowedMasterKeyArns, that.allowedMasterKeyArns);
   }
 
   @Override
@@ -241,7 +307,8 @@ public class EncryptionConfig {
         dataKeyCacheMaxSize,
         dataKeyCacheExpiration,
         metadataRefreshInterval,
-        failOnUnmappedParameter);
+        failOnUnmappedParameter,
+        allowedMasterKeyArns);
   }
 
   @Override
@@ -270,6 +337,10 @@ public class EncryptionConfig {
         + metadataRefreshInterval
         + ", failOnUnmappedParameter="
         + failOnUnmappedParameter
+        // Only the count: the keys are not printed, so a logged config does not reveal them.
+        + ", allowedMasterKeyArns=<"
+        + allowedMasterKeyArns.size()
+        + " keys>"
         + '}';
   }
 
@@ -281,11 +352,6 @@ public class EncryptionConfig {
    */
   public static EncryptionConfig fromProperties(Properties properties) {
     Builder builder = builder();
-
-    String region = KMS_REGION.getString(properties);
-    if (region != null) {
-      builder.kmsRegion(region);
-    }
 
     builder.cacheEnabled(METADATA_CACHE_ENABLED.getBoolean(properties));
     builder.cacheExpirationMinutes(METADATA_CACHE_EXPIRATION_MINUTES.getInteger(properties));
@@ -301,27 +367,97 @@ public class EncryptionConfig {
         Duration.ofMillis(METADATA_CACHE_REFRESH_INTERVAL_MS.getLong(properties)));
     builder.encryptionMetadataSchema(ENCRYPTION_METADATA_SCHEMA.getString(properties));
     builder.failOnUnmappedParameter(FAIL_ON_UNMAPPED_PARAMETER.getBoolean(properties));
+    builder.allowedMasterKeyArns(ALLOWED_MASTER_KEY_ARNS.getString(properties));
+    builder.kmsRegion(resolveKmsRegion(KMS_REGION.getString(properties), builder.allowedMasterKeyArns));
 
     return builder.build();
+  }
+
+  /**
+   * Returns the KMS region to use: {@code kms.region} when it is set, otherwise the region of the
+   * key ARNs in the allow-list. Alias names ({@code alias/...}) and bare
+   * key ids carry no region and are skipped.
+   *
+   * @throws IllegalArgumentException if {@code kms.region} is not set and the allow-list has no key
+   *     ARN, or has key ARNs in more than one region
+   */
+  private static String resolveKmsRegion(
+      final @Nullable String configuredRegion, final List<String> allowedMasterKeyArns) {
+    final Set<String> arnRegions = new TreeSet<>();
+    for (final String key : allowedMasterKeyArns) {
+      final @Nullable String region = regionFromArn(key);
+      if (region != null) {
+        arnRegions.add(region);
+      }
+    }
+
+    if (configuredRegion != null && !configuredRegion.trim().isEmpty()) {
+      final String region = configuredRegion.trim();
+      // A KMS client serves one region, so calls with a key from another region fail. The entry is
+      // only reported, not refused: an unused leftover, or the replica of a multi-region key listed
+      // for a deployment in another region, does not stop this one from working.
+      if ((arnRegions.size() > 1 || (arnRegions.size() == 1 && !arnRegions.contains(region)))
+          && WARNED_REGION_MISMATCHES.add(region + " " + arnRegions)) {
+        LOGGER.warning(() -> Messages.get("EncryptionConfig.kmsRegionMismatch",
+            new Object[]{KMS_REGION.name, region, ALLOWED_MASTER_KEY_ARNS.name}));
+      }
+      return region;
+    }
+
+    if (arnRegions.isEmpty()) {
+      throw new IllegalArgumentException(Messages.get("EncryptionConfig.kmsRegionRequired",
+          new Object[]{KMS_REGION.name, ALLOWED_MASTER_KEY_ARNS.name}));
+    }
+    if (arnRegions.size() > 1) {
+      throw new IllegalArgumentException(Messages.get("EncryptionConfig.kmsRegionAmbiguous",
+          new Object[]{KMS_REGION.name, ALLOWED_MASTER_KEY_ARNS.name}));
+    }
+    return arnRegions.iterator().next();
+  }
+
+  private static @Nullable String regionFromArn(final String key) {
+    final Matcher matcher = KMS_ARN_REGION_PATTERN.matcher(key);
+    if (!matcher.find()) {
+      return null;
+    }
+    // The group always participates in a match, so it is never null here.
+    final @Nullable String region = matcher.group(1);
+    return region == null || region.isEmpty() ? null : region;
+  }
+
+  private static String defaultOf(final AwsWrapperProperty property) {
+    final @Nullable String defaultValue = property.defaultValue;
+    if (defaultValue == null) {
+      throw new IllegalStateException(property.name + " has no default");
+    }
+    return defaultValue;
   }
 
   public static Builder builder() {
     return new Builder();
   }
 
+  /**
+   * Builder for {@link EncryptionConfig}. {@code kmsRegion} is required; every other setting defaults
+   * to the default of its connection property.
+   */
   public static class Builder {
     private String kmsRegion;
-    private boolean cacheEnabled = true;
-    private int cacheExpirationMinutes = 60; // Default 1 hour
-    private int maxRetries = 5;
-    private Duration retryBackoffBase = Duration.ofMillis(100);
-    private boolean auditLoggingEnabled = false;
-    private boolean dataKeyCacheEnabled = true;
-    private int dataKeyCacheMaxSize = 1000;
-    private Duration dataKeyCacheExpiration = Duration.ofMinutes(30);
-    private Duration metadataRefreshInterval = Duration.ofMinutes(5);
-    private SchemaName encryptionMetadataSchema = SchemaName.of("encrypt"); // Default schema name
-    private boolean failOnUnmappedParameter = true;
+    private boolean cacheEnabled = Boolean.parseBoolean(defaultOf(METADATA_CACHE_ENABLED));
+    private int cacheExpirationMinutes = Integer.parseInt(defaultOf(METADATA_CACHE_EXPIRATION_MINUTES));
+    private int maxRetries = Integer.parseInt(defaultOf(KEY_MANAGEMENT_MAX_RETRIES));
+    private Duration retryBackoffBase =
+        Duration.ofMillis(Long.parseLong(defaultOf(KEY_MANAGEMENT_RETRY_BACKOFF_BASE_MS)));
+    private boolean auditLoggingEnabled = Boolean.parseBoolean(defaultOf(AUDIT_LOGGING_ENABLED));
+    private boolean dataKeyCacheEnabled = Boolean.parseBoolean(defaultOf(DATA_KEY_CACHE_ENABLED));
+    private int dataKeyCacheMaxSize = Integer.parseInt(defaultOf(DATA_KEY_CACHE_MAX_SIZE));
+    private Duration dataKeyCacheExpiration =
+        Duration.ofMillis(Long.parseLong(defaultOf(DATA_KEY_CACHE_EXPIRATION_MS)));
+    private Duration metadataRefreshInterval =
+        Duration.ofMillis(Long.parseLong(defaultOf(METADATA_CACHE_REFRESH_INTERVAL_MS)));
+    private SchemaName encryptionMetadataSchema = SchemaName.of(defaultOf(ENCRYPTION_METADATA_SCHEMA));
+    private boolean failOnUnmappedParameter = Boolean.parseBoolean(defaultOf(FAIL_ON_UNMAPPED_PARAMETER));
+    private List<String> allowedMasterKeyArns = new ArrayList<>();
 
     public Builder kmsRegion(String kmsRegion) {
       this.kmsRegion = kmsRegion;
@@ -383,7 +519,38 @@ public class EncryptionConfig {
       return this;
     }
 
+    /**
+     * Sets the permitted master keys from a comma-separated list. Entries are trimmed, and blank
+     * entries are dropped.
+     *
+     * @param allowedMasterKeyArns the comma-separated master keys, or null for none
+     * @return this builder
+     */
+    public Builder allowedMasterKeyArns(final @Nullable String allowedMasterKeyArns) {
+      return allowedMasterKeyArns(
+          allowedMasterKeyArns == null
+              ? Collections.emptyList()
+              : Arrays.asList(allowedMasterKeyArns.split(",")));
+    }
 
+    /**
+     * Sets the permitted master keys. Entries are trimmed, and null or blank entries are dropped.
+     *
+     * @param allowedMasterKeyArns the master keys, or null for none
+     * @return this builder
+     */
+    public Builder allowedMasterKeyArns(final @Nullable Collection<@Nullable String> allowedMasterKeyArns) {
+      final List<String> normalized = new ArrayList<>();
+      if (allowedMasterKeyArns != null) {
+        for (final @Nullable String arn : allowedMasterKeyArns) {
+          if (arn != null && !arn.trim().isEmpty()) {
+            normalized.add(arn.trim());
+          }
+        }
+      }
+      this.allowedMasterKeyArns = normalized;
+      return this;
+    }
 
     public EncryptionConfig build() {
       return new EncryptionConfig(this);

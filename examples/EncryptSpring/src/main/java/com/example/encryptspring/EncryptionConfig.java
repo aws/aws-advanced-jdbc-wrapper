@@ -31,15 +31,15 @@ import java.util.Base64;
 public class EncryptionConfig implements CommandLineRunner {
     private final JdbcTemplate jdbc;
     private final KmsClient kms;
-    
+
     @Value("${spring.datasource.hikari.data-source-properties.kmsEncryptionKeyId}")
     private String kmsKeyId;
-    
+
     public EncryptionConfig(JdbcTemplate jdbc, KmsClient kms) {
         this.jdbc = jdbc;
         this.kms = kms;
     }
-    
+
     @Override
     public void run(String... args) {
         Integer keyId = jdbc.query(
@@ -47,7 +47,7 @@ public class EncryptionConfig implements CommandLineRunner {
             rs -> rs.next() ? rs.getInt("id") : null,
             kmsKeyId
         );
-        
+
         if (keyId == null) {
             GenerateDataKeyResponse response = kms.generateDataKey(
                 GenerateDataKeyRequest.builder()
@@ -55,27 +55,28 @@ public class EncryptionConfig implements CommandLineRunner {
                     .keySpec(DataKeySpec.AES_256)
                     .build()
             );
-            
+
             byte[] hmacKey = new byte[32];
             new SecureRandom().nextBytes(hmacKey);
-            
+
             keyId = jdbc.queryForObject(
-                "INSERT INTO encrypt.key_storage (name, master_key_arn, encrypted_data_key, hmac_key, key_spec) " +
-                "VALUES (?, ?, ?, ?, ?) RETURNING id",
+                "INSERT INTO encrypt.key_storage (name, master_key_arn, encrypted_data_key, hmac_key, key_spec, key_id) " +
+                "VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
                 Integer.class,
                 "default-key",
                 kmsKeyId,
                 Base64.getEncoder().encodeToString(response.ciphertextBlob().asByteArray()),
                 hmacKey,
-                "AES_256"
+                "AES_256",
+                java.util.UUID.randomUUID().toString()
             );
         }
-        
+
         Integer exists = jdbc.queryForObject(
             "SELECT COUNT(*) FROM encrypt.encryption_metadata WHERE table_name = ? AND column_name = ?",
             Integer.class, "users", "ssn"
         );
-        
+
         if (exists == 0) {
             jdbc.update(
                 "INSERT INTO encrypt.encryption_metadata (table_name, column_name, encryption_algorithm, key_id) " +
@@ -83,5 +84,10 @@ public class EncryptionConfig implements CommandLineRunner {
                 "users", "ssn", "AES-256-GCM", keyId
             );
         }
+
+        // The HMAC trigger rejects any value written to the column that was not encrypted by the
+        // plugin. Hibernate has created the users table by now, so the trigger can be added.
+        jdbc.execute("CREATE OR REPLACE TRIGGER validate_ssn_hmac BEFORE INSERT OR UPDATE ON users "
+            + "FOR EACH ROW EXECUTE FUNCTION validate_encrypted_data_hmac('ssn')");
     }
 }

@@ -19,6 +19,7 @@ plugins {
     id("com.google.osdetector") version "1.7.3"
 }
 val nativeClassifier: String = osdetector.classifier
+val awsSdkVersion = "2.46.10" // Keep aligned with wrapper/build.gradle.kts
 
 dependencies {
     jmhImplementation(project(":aws-advanced-jdbc-wrapper"))
@@ -34,6 +35,9 @@ dependencies {
     // plugins fail with NoClassDefFoundError instead of being measured. Keep the version aligned
     // with wrapper/build.gradle.kts.
     implementation("com.github.jsqlparser:jsqlparser:4.9")
+    implementation("software.amazon.awssdk:kms:$awsSdkVersion")
+    implementation("software.amazon.awssdk:auth:$awsSdkVersion")
+    implementation("software.amazon.awssdk:sts:$awsSdkVersion")
     jmhAnnotationProcessor("org.openjdk.jmh:jmh-generator-annprocess:1.37")
 
     testImplementation("org.junit.jupiter:junit-jupiter-api:5.14.5")

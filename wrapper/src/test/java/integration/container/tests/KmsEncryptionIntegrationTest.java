@@ -16,10 +16,12 @@
 
 package integration.container.tests;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -34,6 +36,7 @@ import integration.container.condition.DisableOnTestFeature;
 import integration.container.condition.EnableOnDatabaseEngine;
 import integration.container.condition.EnableOnTestFeature;
 import integration.container.condition.MakeSureFirstInstanceWriter;
+import integration.util.KmsTestUtility;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -42,8 +45,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Arrays;
-import java.util.Base64;
-import java.util.List;
+import java.util.Collections;
 import java.util.Properties;
 import java.util.logging.Logger;
 import org.junit.jupiter.api.AfterAll;
@@ -55,15 +57,17 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.TestTemplate;
 import org.junit.jupiter.api.extension.ExtendWith;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kms.KmsClient;
-import software.amazon.awssdk.services.kms.model.GenerateDataKeyRequest;
-import software.amazon.awssdk.services.kms.model.GenerateDataKeyResponse;
 import software.amazon.jdbc.PropertyDefinition;
 import software.amazon.jdbc.ds.AwsWrapperDataSource;
+import software.amazon.jdbc.plugin.encryption.key.KeyManagementUtility;
+import software.amazon.jdbc.plugin.encryption.key.KeyManager;
+import software.amazon.jdbc.plugin.encryption.metadata.MetadataManager;
+import software.amazon.jdbc.plugin.encryption.model.ColumnEncryptionConfig;
 import software.amazon.jdbc.plugin.encryption.model.EncryptionConfig;
 import software.amazon.jdbc.plugin.encryption.model.SchemaName;
 import software.amazon.jdbc.plugin.encryption.schema.EncryptedDataTypeInstaller;
+import software.amazon.jdbc.plugin.encryption.schema.SchemaValidator;
 
 /**
  * Integration test for KMS encryption functionality with JSqlParser.
@@ -91,17 +95,18 @@ import software.amazon.jdbc.plugin.encryption.schema.EncryptedDataTypeInstaller;
 public class KmsEncryptionIntegrationTest {
 
   private static final Logger LOGGER = Logger.getLogger(KmsEncryptionIntegrationTest.class.getName());
-  private static final String KMS_KEY_ID_ENV = "KMS_KEY_ID";
-  private static final String KMS_KEY_ARN_ENV = "AWS_KMS_KEY_ARN";
   private static final String METADATA_SCHEMA = EncryptionConfig.ENCRYPTION_METADATA_SCHEMA.defaultValue;
   // A test-specific table name, so that DROP TABLE never removes an unrelated table.
   private static final String TABLE = "kms_enc_users";
   private static final String KEY_NAME = "test-key-users-ssn";
-  // MySQL errors when the user may not create routines or triggers (binary logging without SUPER or
-  // log_bin_trust_function_creators, or a missing privilege).
-  private static final List<Integer> MYSQL_ROUTINE_PRIVILEGE_ERRORS = Arrays.asList(1419, 1227, 1142, 1370);
-  // Smallest possible ciphertext: HMAC (32) + type (1) + IV (12) bytes, before the GCM payload.
-  private static final int MIN_ENCRYPTED_LENGTH = 45;
+  // PostgreSQL only: a schema holding an always-true = operator, and a second configured column
+  // with its own key, so that a lookup matching every row would return more than the right one.
+  private static final String SHADOW_SCHEMA = "kms_enc_shadow";
+  private static final String DECOY_TABLE = "kms_enc_shadow_decoy";
+  private static final String DECOY_KEY_NAME = "test-key-shadow-decoy";
+  private static final String MISSING_TABLE = "kms_enc_no_such_table";
+  // Smallest possible ciphertext: HMAC (32) + type (1) + IV (12) + GCM tag (16) bytes.
+  private static final int MIN_ENCRYPTED_LENGTH = 61;
   private static final String TEST_SSN_1 = "111-11-1111";
   private static final String TEST_NAME_1 = "Alice Test";
   private static final String TEST_EMAIL_1 = "alice@test.com";
@@ -113,18 +118,21 @@ public class KmsEncryptionIntegrationTest {
   private static String kmsKeyId;
   private static String region;
   private static boolean isPg;
-  private static boolean mysqlTriggersInstalled;
+  private static boolean triggersInstalled;
   private static boolean schemaReady;
+  private static int ssnKeyId;
 
   @BeforeAll
   static void setUp() throws Exception {
-    kmsKeyId = firstNonEmpty(System.getenv(KMS_KEY_ID_ENV), System.getenv(KMS_KEY_ARN_ENV));
+    kmsKeyId = KmsTestUtility.resolveKmsKeyId();
     assumeTrue(kmsKeyId != null,
-        "A KMS key must be provided via " + KMS_KEY_ID_ENV + " or " + KMS_KEY_ARN_ENV);
+        "A KMS key must be provided via " + KmsTestUtility.KMS_KEY_ID_ENV
+            + " or " + KmsTestUtility.KMS_KEY_ARN_ENV);
 
-    region = firstNonEmpty(regionFromArn(kmsKeyId), TestEnvironment.getCurrent().getInfo().getRegion());
+    region = KmsTestUtility.resolveRegion(kmsKeyId, TestEnvironment.getCurrent().getInfo().getRegion());
     assumeTrue(region != null,
-        "The KMS region is unknown: pass " + KMS_KEY_ID_ENV + " as a key ARN or run on an AWS deployment");
+        "The KMS region is unknown: pass " + KmsTestUtility.KMS_KEY_ID_ENV
+            + " as a key ARN or run on an AWS deployment");
 
     isPg = TestEnvironment.getCurrent().getInfo().getRequest().getDatabaseEngine() == DatabaseEngine.PG;
   }
@@ -147,38 +155,39 @@ public class KmsEncryptionIntegrationTest {
     try (Connection directConnection = DriverManager.getConnection(
         ConnectionStringHelper.getUrl(), ConnectionStringHelper.getDefaultProperties())) {
 
-      // Setup encryption metadata schema
+      // Create the metadata schema and its key_storage/encryption_metadata tables.
+      KmsTestUtility.createMetadataTables(directConnection, metadataSchema, isPg);
+
+      // The test table lives in the default schema, which the metadata schema drop does not touch.
       try (Statement stmt = directConnection.createStatement()) {
-        // PostgreSQL supports CASCADE, MySQL doesn't
-        if (isPg) {
-          stmt.execute("DROP SCHEMA IF EXISTS " + metadataSchema + " CASCADE");
-        } else {
-          stmt.execute("DROP SCHEMA IF EXISTS " + metadataSchema);
-        }
-        stmt.execute("CREATE SCHEMA " + metadataSchema);
         stmt.execute("DROP TABLE IF EXISTS " + TABLE);
+      }
 
-        if (isPg) {
-          setupPostgreSQL(directConnection, stmt, metadataSchema);
-        } else {
-          setupMySQL(directConnection, stmt, metadataSchema);
-        }
+      // Insert the key_storage/encryption_metadata rows directly (not through KeyManagementUtility, so
+      // a bug in the utility cannot mask a bug in the read/write path), create the test table, and
+      // install the HMAC validation triggers.
+      ssnKeyId = KmsTestUtility.configureColumn(
+          directConnection, metadataSchema, isPg, region, kmsKeyId, KEY_NAME, TABLE, "ssn").keyId();
+      KmsTestUtility.createAppTable(
+          directConnection, isPg, TABLE,
+          Collections.singletonList("ssn"), Collections.singletonList("email"));
+      triggersInstalled =
+          KmsTestUtility.installTriggers(directConnection, metadataSchema, isPg, TABLE, "ssn");
 
-        LOGGER.finest("Test setup completed");
+      LOGGER.finest("Test setup completed");
 
-        // Final verification that metadata exists
-        try (PreparedStatement finalCheck =
-            directConnection.prepareStatement(
-                "SELECT COUNT(*) FROM " + metadataSchema + "."
-                    + "encryption_metadata WHERE table_name = ? AND column_name = 'ssn'")) {
-          finalCheck.setString(1, TABLE);
-          try (ResultSet rs = finalCheck.executeQuery()) {
-            rs.next();
-            int count = rs.getInt(1);
-            LOGGER.info("Final metadata verification: " + count + " rows found for " + TABLE + ".ssn");
-            if (count == 0) {
-              throw new RuntimeException("Encryption metadata was not properly created!");
-            }
+      // Final verification that metadata exists
+      try (PreparedStatement finalCheck =
+          directConnection.prepareStatement(
+              "SELECT COUNT(*) FROM " + metadataSchema + "."
+                  + "encryption_metadata WHERE table_name = ? AND column_name = 'ssn'")) {
+        finalCheck.setString(1, TABLE);
+        try (ResultSet rs = finalCheck.executeQuery()) {
+          rs.next();
+          int count = rs.getInt(1);
+          LOGGER.info("Final metadata verification: " + count + " rows found for " + TABLE + ".ssn");
+          if (count == 0) {
+            throw new RuntimeException("Encryption metadata was not properly created!");
           }
         }
       }
@@ -207,8 +216,17 @@ public class KmsEncryptionIntegrationTest {
       connection.close();
     }
     connection = null;
+
+    // Drop the test table and delete its metadata/key rows, leaving the metadata schema in place.
+    if (schemaReady) {
+      try (Connection directConnection = DriverManager.getConnection(
+          ConnectionStringHelper.getUrl(), ConnectionStringHelper.getDefaultProperties())) {
+        KmsTestUtility.teardown(directConnection, SchemaName.of(METADATA_SCHEMA), TABLE);
+      }
+    }
+
     schemaReady = false;
-    mysqlTriggersInstalled = false;
+    triggersInstalled = false;
   }
 
   /** Connection properties with the KMS encryption plugin. */
@@ -217,6 +235,7 @@ public class KmsEncryptionIntegrationTest {
     // kmsEncryption needs the SQL parse results that the sqlParser plugin puts in the call context.
     props.setProperty(PropertyDefinition.PLUGINS.name, "sqlParser,kmsEncryption");
     props.setProperty(EncryptionConfig.KMS_REGION.name, region);
+    props.setProperty(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name, kmsKeyId);
     return props;
   }
 
@@ -252,6 +271,61 @@ public class KmsEncryptionIntegrationTest {
         assertTrue(rs.next());
         assertEquals(TEST_NAME_1, rs.getString("name"));
         assertNotEquals(TEST_SSN_1, rs.getString("ssn")); // Should be encrypted
+      }
+    }
+  }
+
+  /** Each value gets a random IV, so an equality search on an encrypted column never matches. */
+  @TestTemplate
+  void testEqualitySearchOnEncryptedColumnReturnsNoRows() throws Exception {
+    String insertSql = "INSERT INTO " + TABLE + " (name, ssn, email) VALUES (?, ?, ?)";
+    try (PreparedStatement pstmt = connection.prepareStatement(insertSql)) {
+      pstmt.setString(1, TEST_NAME_1);
+      pstmt.setString(2, TEST_SSN_1);
+      pstmt.setString(3, TEST_EMAIL_1);
+      assertEquals(1, pstmt.executeUpdate());
+    }
+
+    try (PreparedStatement pstmt =
+        connection.prepareStatement("SELECT name FROM " + TABLE + " WHERE ssn = ?")) {
+      pstmt.setString(1, TEST_SSN_1);
+      try (ResultSet rs = pstmt.executeQuery()) {
+        assertFalse(rs.next(), "WHERE on an encrypted column must not match the stored value");
+      }
+    }
+
+    // Same plaintext again: the stored ciphertexts must differ (random IV), which is why the
+    // equality search above cannot match. Read raw values over a connection without the plugin.
+    try (PreparedStatement pstmt = connection.prepareStatement(insertSql)) {
+      pstmt.setString(1, TEST_NAME_2);
+      pstmt.setString(2, TEST_SSN_1);
+      pstmt.setString(3, TEST_EMAIL_2);
+      assertEquals(1, pstmt.executeUpdate());
+    }
+    try (Connection plainConn =
+            DriverManager.getConnection(
+                ConnectionStringHelper.getUrl(), ConnectionStringHelper.getDefaultProperties());
+        PreparedStatement pstmt =
+            plainConn.prepareStatement(
+                "SELECT ssn FROM " + TABLE + " WHERE name IN (?, ?) ORDER BY name")) {
+      pstmt.setString(1, TEST_NAME_1);
+      pstmt.setString(2, TEST_NAME_2);
+      try (ResultSet rs = pstmt.executeQuery()) {
+        assertTrue(rs.next());
+        byte[] first = rs.getBytes("ssn");
+        assertTrue(rs.next());
+        byte[] second = rs.getBytes("ssn");
+        assertFalse(Arrays.equals(first, second), "same plaintext must encrypt to different values");
+      }
+    }
+
+    // The row is there and decrypts: searching an unencrypted column finds it.
+    try (PreparedStatement pstmt =
+        connection.prepareStatement("SELECT ssn FROM " + TABLE + " WHERE name = ?")) {
+      pstmt.setString(1, TEST_NAME_1);
+      try (ResultSet rs = pstmt.executeQuery()) {
+        assertTrue(rs.next());
+        assertEquals(TEST_SSN_1, rs.getString("ssn"));
       }
     }
   }
@@ -302,6 +376,85 @@ public class KmsEncryptionIntegrationTest {
       try (ResultSet rs = pstmt.executeQuery()) {
         assertTrue(rs.next());
         assertEquals(TEST_SSN_2, rs.getString("ssn"));
+      }
+    }
+  }
+
+  /**
+   * With the metadata cache disabled, every encrypted-column read and write looks up its column
+   * configuration (including the key name) directly in the database instead of the cache.
+   */
+  @TestTemplate
+  void testMetadataCacheDisabledReadWrite() throws Exception {
+    final Properties props = pluginProps();
+    props.setProperty(EncryptionConfig.METADATA_CACHE_ENABLED.name, "false");
+
+    try (Connection uncached = DriverManager.getConnection(ConnectionStringHelper.getWrapperUrl(), props)) {
+      try (PreparedStatement pstmt = uncached.prepareStatement(
+          "INSERT INTO " + TABLE + " (name, ssn, email) VALUES (?, ?, ?)")) {
+        pstmt.setString(1, TEST_NAME_1);
+        pstmt.setString(2, TEST_SSN_1);
+        pstmt.setString(3, TEST_EMAIL_1);
+        assertEquals(1, pstmt.executeUpdate());
+      }
+      assertSsn(uncached, TEST_NAME_1, TEST_SSN_1);
+
+      try (PreparedStatement pstmt = uncached.prepareStatement(
+          "UPDATE " + TABLE + " SET ssn = ? WHERE name = ?")) {
+        pstmt.setString(1, TEST_SSN_2);
+        pstmt.setString(2, TEST_NAME_1);
+        assertEquals(1, pstmt.executeUpdate());
+      }
+      assertSsn(uncached, TEST_NAME_1, TEST_SSN_2);
+    }
+
+    // The value is stored encrypted, and a connection using the cache reads it the same way.
+    assertStoredEncrypted(TEST_NAME_1, TEST_SSN_2);
+    assertWrapperRoundTrip(TEST_NAME_1, TEST_SSN_2);
+  }
+
+  /**
+   * A byte[] written to an encrypted column is not modified by the write, and getBytes returns the
+   * original bytes, not a buffer that is cleared after decryption.
+   */
+  @TestTemplate
+  void testBytesRoundTripLeavesCallerArrayIntact() throws Exception {
+    final byte[] original = {0, 1, 2, 3, 0x7f, (byte) 0x80, (byte) 0xfe, (byte) 0xff, 42};
+    final byte[] value = original.clone();
+
+    try (PreparedStatement pstmt = connection.prepareStatement(
+        "INSERT INTO " + TABLE + " (name, ssn) VALUES (?, ?)")) {
+      pstmt.setString(1, TEST_NAME_1);
+      pstmt.setBytes(2, value);
+      assertEquals(1, pstmt.executeUpdate());
+    }
+    assertArrayEquals(original, value, "Encrypting must not modify the caller's array");
+
+    try (PreparedStatement pstmt = connection.prepareStatement(
+        "SELECT ssn FROM " + TABLE + " WHERE name = ?")) {
+      pstmt.setString(1, TEST_NAME_1);
+      try (ResultSet rs = pstmt.executeQuery()) {
+        assertTrue(rs.next());
+        final byte[] first = rs.getBytes("ssn");
+        assertArrayEquals(original, first, "getBytes should return the decrypted bytes");
+        // Each read decrypts again; an earlier result must not be cleared by a later read.
+        final byte[] second = rs.getBytes("ssn");
+        assertArrayEquals(original, second, "A second getBytes should return the same bytes");
+        assertArrayEquals(original, first, "An earlier getBytes result must stay intact");
+      }
+    }
+
+    assertStoredEncrypted(TEST_NAME_1, original);
+  }
+
+  private static void assertSsn(final Connection conn, final String name, final String ssn)
+      throws SQLException {
+    try (PreparedStatement pstmt = conn.prepareStatement(
+        "SELECT ssn FROM " + TABLE + " WHERE name = ?")) {
+      pstmt.setString(1, name);
+      try (ResultSet rs = pstmt.executeQuery()) {
+        assertTrue(rs.next(), "Should find user " + name);
+        assertEquals(ssn, rs.getString("ssn"));
       }
     }
   }
@@ -402,6 +555,151 @@ public class KmsEncryptionIntegrationTest {
         "Unexpected message: " + e.getMessage());
   }
 
+  /**
+   * The plugin's own metadata connections start with the application's connection properties, so
+   * a search_path set there reaches them too. They pin their search_path, so a session operator
+   * cannot change which columns the plugin encrypts.
+   */
+  @TestTemplate
+  @EnableOnDatabaseEngine(DatabaseEngine.PG)
+  void testPgSessionEqualsOperatorDoesNotChangePluginLookups() throws Exception {
+    final String name = "Shadow Plugin";
+    final String email = "shadow@test.com";
+    try (Connection plainConn = KmsTestUtility.openPlainConnection()) {
+      try {
+        KmsTestUtility.createShadowEqualsOperators(plainConn, SHADOW_SCHEMA);
+        configureDecoyColumn(plainConn);
+
+        final Properties props = pluginProps();
+        // Puts the shadow schema in the search_path of every connection opened with these properties.
+        props.setProperty("currentSchema", SHADOW_SCHEMA + ",public");
+        // Look the metadata up on every statement rather than once into the cache.
+        props.setProperty(EncryptionConfig.METADATA_CACHE_ENABLED.name, "false");
+        assertShadowEqualsActive(props);
+
+        try (Connection shadowed = DriverManager.getConnection(ConnectionStringHelper.getWrapperUrl(), props);
+            PreparedStatement pstmt = shadowed.prepareStatement(
+                "INSERT INTO " + TABLE + " (name, ssn, email) VALUES (?, ?, ?)")) {
+          pstmt.setString(1, name);
+          pstmt.setString(2, TEST_SSN_1);
+          pstmt.setString(3, email);
+          pstmt.executeUpdate();
+        }
+
+        // With every metadata row matching, name and email would be encrypted too.
+        try (PreparedStatement pstmt = plainConn.prepareStatement(
+            "SELECT email FROM " + TABLE + " WHERE name = ?")) {
+          pstmt.setString(1, name);
+          try (ResultSet rs = pstmt.executeQuery()) {
+            assertTrue(rs.next(), "The name column must be stored as plaintext");
+            assertEquals(email, rs.getString("email"), "The email column must be stored as plaintext");
+          }
+        }
+        assertStoredEncrypted(name, TEST_SSN_1);
+        assertWrapperRoundTrip(name, TEST_SSN_1);
+      } finally {
+        KmsTestUtility.dropShadowSchema(plainConn, SHADOW_SCHEMA);
+        KmsTestUtility.teardown(plainConn, SchemaName.of(METADATA_SCHEMA), DECOY_TABLE);
+      }
+    }
+  }
+
+  /**
+   * The metadata manager and key management utility can run on the application's own connection.
+   * They must neither use a session operator nor change the session's search_path.
+   */
+  @TestTemplate
+  @EnableOnDatabaseEngine(DatabaseEngine.PG)
+  void testPgSessionEqualsOperatorDoesNotChangeMetadataOrKeyLookups() throws Exception {
+    final EncryptionConfig config = EncryptionConfig.builder()
+        .kmsRegion(region)
+        .encryptionMetadataSchema(METADATA_SCHEMA)
+        .cacheEnabled(false)
+        .allowedMasterKeyArns(kmsKeyId)
+        .build();
+    try (Connection conn = KmsTestUtility.openPlainConnection();
+        KmsClient kmsClient = KmsTestUtility.kmsClient(region)) {
+      try {
+        KmsTestUtility.createShadowEqualsOperators(conn, SHADOW_SCHEMA);
+        configureDecoyColumn(conn);
+        final String searchPath = SHADOW_SCHEMA + ", pg_catalog";
+        try (Statement stmt = conn.createStatement()) {
+          stmt.execute("SET search_path = " + searchPath);
+          // Both shadow operators come before the built-in ones here.
+          try (ResultSet rs = stmt.executeQuery("SELECT 'a'::varchar = 'b'::varchar, 1 = 2")) {
+            assertTrue(rs.next());
+            assertTrue(rs.getBoolean(1) && rs.getBoolean(2), "The shadow = operators are not in use");
+          }
+        }
+
+        // Rolled back below, so a lookup that matched every row cannot delete the configuration.
+        conn.setAutoCommit(false);
+        final MetadataManager metadataManager = new MetadataManager(conn, config);
+        final KeyManager keyManager = new KeyManager(kmsClient, conn, true, config);
+        try {
+          assertFalse(metadataManager.isColumnEncrypted(MISSING_TABLE, "ssn"));
+          assertFalse(metadataManager.isColumnEncrypted(TABLE, "email"));
+          assertFalse(metadataManager.hasEncryptedColumns(MISSING_TABLE));
+          assertNull(metadataManager.getColumnConfig(MISSING_TABLE, "ssn"));
+
+          // The join to key_storage must return this column's own key, not the decoy's.
+          final ColumnEncryptionConfig ssnConfig = metadataManager.getColumnConfig(TABLE, "ssn");
+          assertNotNull(ssnConfig);
+          assertEquals(ssnKeyId, ssnConfig.getKeyId());
+          assertEquals(KEY_NAME, ssnConfig.getKeyMetadata().getKeyName());
+          final ColumnEncryptionConfig loaded = metadataManager.loadEncryptionMetadata().get(TABLE + ".ssn");
+          assertNotNull(loaded);
+          assertEquals(KEY_NAME, loaded.getKeyMetadata().getKeyName());
+
+          // Lookups by key_storage.id, compared as integers.
+          assertEquals(KEY_NAME, keyManager.getKeyMetadata(ssnKeyId)
+              .orElseThrow(() -> new AssertionError("No key_storage row for the test column")).getKeyName());
+          final KeyManagementUtility utility =
+              new KeyManagementUtility(keyManager, metadataManager, conn, kmsClient, config);
+          assertEquals(Collections.singletonList(TABLE + ".ssn"), utility.getColumnsUsingKey(ssnKeyId));
+
+          utility.removeEncryptionForColumn(MISSING_TABLE, "ssn");
+          assertTrue(metadataManager.isColumnEncrypted(TABLE, "ssn"),
+              "Removing another column's configuration must not remove this one");
+          assertTrue(metadataManager.isColumnEncrypted(DECOY_TABLE, "secret"),
+              "Removing another column's configuration must not remove this one");
+
+          try (Statement stmt = conn.createStatement();
+              ResultSet rs = stmt.executeQuery("SHOW search_path")) {
+            assertTrue(rs.next());
+            assertEquals(searchPath, rs.getString(1), "The session's search_path must be left as it was");
+          }
+        } finally {
+          conn.rollback();
+          conn.setAutoCommit(true);
+          keyManager.shutdown();
+          metadataManager.shutdown();
+        }
+      } finally {
+        KmsTestUtility.dropShadowSchema(conn, SHADOW_SCHEMA);
+        KmsTestUtility.teardown(conn, SchemaName.of(METADATA_SCHEMA), DECOY_TABLE);
+      }
+    }
+  }
+
+  /** Configures a second encrypted column, with its own key, in the metadata tables. */
+  private static void configureDecoyColumn(final Connection conn) throws Exception {
+    KmsTestUtility.configureColumn(conn, SchemaName.of(METADATA_SCHEMA), isPg, region, kmsKeyId,
+        DECOY_KEY_NAME, DECOY_TABLE, "secret");
+  }
+
+  /** Checks that connections opened with these properties resolve = on varchar to the shadow one. */
+  private static void assertShadowEqualsActive(final Properties props) throws SQLException {
+    final Properties plainProps = ConnectionStringHelper.getDefaultProperties();
+    plainProps.setProperty("currentSchema", props.getProperty("currentSchema"));
+    try (Connection conn = DriverManager.getConnection(ConnectionStringHelper.getUrl(), plainProps);
+        Statement stmt = conn.createStatement();
+        ResultSet rs = stmt.executeQuery("SELECT 'a'::varchar = 'b'::varchar")) {
+      assertTrue(rs.next());
+      assertTrue(rs.getBoolean(1), "The shadow = operator is not in use");
+    }
+  }
+
   private static void deleteUsersByName(final String name) throws SQLException {
     try (Connection plainConn = DriverManager.getConnection(
             ConnectionStringHelper.getUrl(), ConnectionStringHelper.getDefaultProperties());
@@ -425,6 +723,11 @@ public class KmsEncryptionIntegrationTest {
 
   private static void assertStoredEncrypted(final String name, final String ssn)
       throws SQLException {
+    assertStoredEncrypted(name, ssn.getBytes(StandardCharsets.UTF_8));
+  }
+
+  private static void assertStoredEncrypted(final String name, final byte[] plaintext)
+      throws SQLException {
     final String sql = isPg
         ? "SELECT ssn, has_valid_hmac_structure(ssn) AS valid_structure FROM " + TABLE + " WHERE name = ?"
         : "SELECT ssn FROM " + TABLE + " WHERE name = ?";
@@ -438,8 +741,7 @@ public class KmsEncryptionIntegrationTest {
         assertNotNull(stored, "Stored SSN must not be null");
         assertTrue(stored.length >= MIN_ENCRYPTED_LENGTH,
             "Stored SSN is too short to be ciphertext: " + stored.length);
-        assertFalse(Arrays.equals(ssn.getBytes(StandardCharsets.UTF_8), stored),
-            "Stored SSN must not be the plaintext");
+        assertFalse(Arrays.equals(plaintext, stored), "Stored SSN must not be the plaintext");
         if (isPg) {
           assertTrue(rs.getBoolean("valid_structure"),
               "Stored SSN should have a valid HMAC structure");
@@ -503,7 +805,7 @@ public class KmsEncryptionIntegrationTest {
   void testPlainTextFails() {
     // On PostgreSQL the encrypted_data domain rejects the value; on MySQL the HMAC trigger does.
     if (!isPg) {
-      assumeTrue(mysqlTriggersInstalled, "The MySQL HMAC validation triggers could not be installed");
+      assumeTrue(triggersInstalled, "The MySQL HMAC validation triggers could not be installed");
     }
     // make sure we cannot insert plain text into the ssn column
     assertThrows(SQLException.class, () -> {
@@ -511,6 +813,77 @@ public class KmsEncryptionIntegrationTest {
         stmt.execute("INSERT INTO " + TABLE + " (name, ssn, email) VALUES ('Dave', '111', 'XXXXXXXXXXXXX')");
       }
     });
+  }
+
+  @TestTemplate
+  @EnableOnDatabaseEngine(DatabaseEngine.PG)
+  void testReinstallingEncryptedDataTypeKeepsData() throws Exception {
+    final String schema = "kms_enc_reinstall";
+    final SchemaName metadataSchema = SchemaName.of(METADATA_SCHEMA);
+    try (Connection conn = DriverManager.getConnection(
+        ConnectionStringHelper.getUrl(), ConnectionStringHelper.getDefaultProperties());
+         Statement stmt = conn.createStatement()) {
+      stmt.execute("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
+      stmt.execute("CREATE SCHEMA " + schema);
+      try {
+        // A schema of its own, so the encrypted_data domain the other tests use is not touched. The
+        // connection is closed at the end of the test, so its search_path is not restored.
+        stmt.execute("SET search_path TO " + schema);
+        // The domain as earlier versions of the script created it, with a 45-byte check.
+        stmt.execute("CREATE DOMAIN encrypted_data AS bytea CHECK (length(VALUE) >= 45)");
+        stmt.execute("CREATE TABLE reinstall_users (id INT PRIMARY KEY, ssn encrypted_data)");
+        stmt.execute("INSERT INTO reinstall_users VALUES "
+            + "(1, decode(repeat('ab', 61), 'hex')), (2, decode(repeat('cd', 50), 'hex'))");
+
+        // Upgrades the check in place, then a second run changes nothing.
+        EncryptedDataTypeInstaller.installEncryptedDataType(conn, metadataSchema);
+        final long constraintOid = domainCheckOid(stmt);
+        EncryptedDataTypeInstaller.installEncryptedDataType(conn, metadataSchema);
+
+        // Dropping the domain with CASCADE would drop the ssn column but keep the rows, so check the
+        // values themselves. The 50-byte value also shows that the new check skipped existing rows.
+        try (ResultSet rs = stmt.executeQuery("SELECT id, ssn FROM reinstall_users ORDER BY id")) {
+          assertTrue(rs.next());
+          assertEquals(1, rs.getInt(1));
+          assertArrayEquals(filled((byte) 0xab, 61), rs.getBytes(2), "Re-installing must keep row 1");
+          assertTrue(rs.next());
+          assertEquals(2, rs.getInt(1));
+          assertArrayEquals(filled((byte) 0xcd, 50), rs.getBytes(2), "Re-installing must keep row 2");
+          assertFalse(rs.next());
+        }
+        assertEquals(constraintOid, domainCheckOid(stmt), "A second run must leave the check unchanged");
+        try (ResultSet rs = stmt.executeQuery(
+            "SELECT count(*) FROM pg_constraint WHERE contypid = 'encrypted_data'::regtype")) {
+          rs.next();
+          assertEquals(1, rs.getInt(1), "The 45-byte check must be replaced, not kept next to the new one");
+        }
+        try (ResultSet rs = stmt.executeQuery("SELECT pg_get_constraintdef(" + constraintOid + ")")) {
+          rs.next();
+          assertTrue(rs.getString(1).contains(">= 61"), rs.getString(1));
+        }
+        final SQLException tooShort = assertThrows(SQLException.class, () -> stmt.execute(
+            "INSERT INTO reinstall_users VALUES (3, decode(repeat('ef', 50), 'hex'))"));
+        // 23514 is check_violation, so the insert failed on the domain check and not for another reason.
+        assertEquals("23514", tooShort.getSQLState(), tooShort.getMessage());
+      } finally {
+        stmt.execute("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
+      }
+    }
+  }
+
+  private static byte[] filled(final byte value, final int length) {
+    final byte[] bytes = new byte[length];
+    Arrays.fill(bytes, value);
+    return bytes;
+  }
+
+  private static long domainCheckOid(Statement stmt) throws SQLException {
+    try (ResultSet rs = stmt.executeQuery(
+        "SELECT oid FROM pg_constraint "
+            + "WHERE contypid = 'encrypted_data'::regtype AND conname = 'encrypted_data_check'")) {
+      assertTrue(rs.next(), "The encrypted_data domain has no encrypted_data_check constraint");
+      return rs.getLong(1);
+    }
   }
 
   @TestTemplate
@@ -582,183 +955,6 @@ public class KmsEncryptionIntegrationTest {
         assertEquals("DS Verify Test", rs.getString("name"));
         assertNotEquals("555-55-5555", rs.getString("ssn"));
       }
-    }
-  }
-
-
-  private static void setupPostgreSQL(Connection conn, Statement stmt, SchemaName metadataSchema)
-      throws Exception {
-    // Install encrypted_data custom type
-    LOGGER.finest("Installing encrypted_data custom type for PostgreSQL");
-    stmt.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto");
-    EncryptedDataTypeInstaller.installEncryptedDataType(conn, metadataSchema);
-
-    // Create key_storage table
-    stmt.execute(
-        "CREATE TABLE "
-            + metadataSchema
-            + ".key_storage ("
-            + "id SERIAL PRIMARY KEY, "
-            + "name VARCHAR(255) NOT NULL, "
-            + "master_key_arn VARCHAR(512) NOT NULL, "
-            + "encrypted_data_key TEXT NOT NULL, "
-            + "hmac_key BYTEA NOT NULL, "
-            + "key_spec VARCHAR(50) DEFAULT 'AES_256', "
-            + "created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, "
-            + "last_used_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP)");
-
-    // Create encryption_metadata table
-    stmt.execute(
-        "CREATE TABLE "
-            + metadataSchema
-            + ".encryption_metadata ("
-            + "table_name VARCHAR(255) NOT NULL, "
-            + "column_name VARCHAR(255) NOT NULL, "
-            + "encryption_algorithm VARCHAR(50) NOT NULL, "
-            + "key_id INTEGER NOT NULL, "
-            + "created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, "
-            + "updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, "
-            + "PRIMARY KEY (table_name, column_name), "
-            + "FOREIGN KEY (key_id) REFERENCES "
-            + metadataSchema
-            + ".key_storage(id))");
-
-    insertKeyAndMetadata(conn, metadataSchema.getValue());
-
-    // Create the test table with encrypted_data type
-    stmt.execute(
-        "CREATE TABLE " + TABLE + " ("
-            + "id SERIAL PRIMARY KEY, "
-            + "name VARCHAR(100), "
-            + "ssn encrypted_data, "
-            + "email VARCHAR(100))");
-
-    // Add trigger to validate HMAC
-    stmt.execute(
-        "CREATE TRIGGER validate_" + TABLE + "_ssn_hmac "
-            + "BEFORE INSERT OR UPDATE ON " + TABLE + " "
-            + "FOR EACH ROW EXECUTE FUNCTION validate_encrypted_data_hmac('ssn')");
-  }
-
-  private static void setupMySQL(Connection conn, Statement stmt, SchemaName metadataSchema)
-      throws Exception {
-    LOGGER.finest("Setting up MySQL encryption schema");
-
-    // MySQL supports CREATE SCHEMA (alias for CREATE DATABASE)
-    stmt.execute(
-        "CREATE TABLE " + metadataSchema + ".key_storage ("
-            + "id INT AUTO_INCREMENT PRIMARY KEY, "
-            + "name VARCHAR(255) NOT NULL, "
-            + "master_key_arn VARCHAR(512) NOT NULL, "
-            + "encrypted_data_key TEXT NOT NULL, "
-            + "hmac_key VARBINARY(32) NOT NULL, "
-            + "key_spec VARCHAR(50) DEFAULT 'AES_256', "
-            + "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, "
-            + "last_used_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)");
-
-    stmt.execute(
-        "CREATE TABLE " + metadataSchema + ".encryption_metadata ("
-            + "table_name VARCHAR(255) NOT NULL, "
-            + "column_name VARCHAR(255) NOT NULL, "
-            + "encryption_algorithm VARCHAR(50) NOT NULL, "
-            + "key_id INT NOT NULL, "
-            + "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, "
-            + "updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, "
-            + "PRIMARY KEY (table_name, column_name), "
-            + "FOREIGN KEY (key_id) REFERENCES " + metadataSchema + ".key_storage(id))");
-
-    insertKeyAndMetadata(conn, metadataSchema.getValue());
-
-    stmt.execute(
-        "CREATE TABLE " + TABLE + " ("
-            + "id INT AUTO_INCREMENT PRIMARY KEY, "
-            + "name VARCHAR(100), "
-            + "ssn VARBINARY(256), "
-            + "email VARCHAR(100))");
-
-    // Optional HMAC validation triggers (the database user may lack the privilege to create them)
-    try {
-      EncryptedDataTypeInstaller.installMySqlHmacValidation(conn, metadataSchema);
-      EncryptedDataTypeInstaller.createMySqlHmacTriggers(conn, TABLE, "ssn");
-      mysqlTriggersInstalled = true;
-    } catch (SQLException e) {
-      if (!MYSQL_ROUTINE_PRIVILEGE_ERRORS.contains(e.getErrorCode())) {
-        throw e;
-      }
-      LOGGER.info("MySQL HMAC validation triggers not installed: " + e.getMessage());
-    }
-  }
-
-  private static void insertKeyAndMetadata(Connection conn, String metadataSchema)
-      throws Exception {
-    // Generate KMS data key. KMS accepts a key ID, key ARN or alias.
-    final String encryptedDataKeyBase64;
-    try (KmsClient kmsClient = KmsClient.builder().region(Region.of(region)).build()) {
-      GenerateDataKeyRequest dataKeyRequest =
-          GenerateDataKeyRequest.builder().keyId(kmsKeyId).keySpec("AES_256").build();
-      GenerateDataKeyResponse dataKeyResponse = kmsClient.generateDataKey(dataKeyRequest);
-      encryptedDataKeyBase64 =
-          Base64.getEncoder().encodeToString(dataKeyResponse.ciphertextBlob().asByteArray());
-    }
-
-    // Generate HMAC key
-    byte[] hmacKey = new byte[32];
-    new java.security.SecureRandom().nextBytes(hmacKey);
-
-    // Insert key
-    String tablePrefix = (metadataSchema != null) ? metadataSchema + "." : "";
-    String insertKeySql;
-
-    if (isPg) {
-      insertKeySql =
-          "INSERT INTO "
-              + tablePrefix
-              + "key_storage (name, master_key_arn, encrypted_data_key, hmac_key, key_spec) "
-              + "VALUES (?, ?, ?, ?, ?) RETURNING id";
-    } else {
-      insertKeySql =
-          "INSERT INTO "
-              + tablePrefix
-              + "key_storage (name, master_key_arn, encrypted_data_key, hmac_key, key_spec) "
-              + "VALUES (?, ?, ?, ?, ?)";
-    }
-
-    int generatedKeyId;
-    try (PreparedStatement keyStmt = conn.prepareStatement(insertKeySql,
-        isPg ? Statement.NO_GENERATED_KEYS : Statement.RETURN_GENERATED_KEYS)) {
-      keyStmt.setString(1, KEY_NAME);
-      keyStmt.setString(2, kmsKeyId);
-      keyStmt.setString(3, encryptedDataKeyBase64);
-      keyStmt.setBytes(4, hmacKey);
-      keyStmt.setString(5, "AES_256");
-
-      if (isPg) {
-        try (ResultSet keyRs = keyStmt.executeQuery()) {
-          keyRs.next();
-          generatedKeyId = keyRs.getInt(1);
-        }
-      } else {
-        keyStmt.executeUpdate();
-        try (ResultSet keyRs = keyStmt.getGeneratedKeys()) {
-          keyRs.next();
-          generatedKeyId = keyRs.getInt(1);
-        }
-      }
-    }
-
-    // Insert metadata
-    try (PreparedStatement metaStmt =
-        conn.prepareStatement(
-            "INSERT INTO "
-                + tablePrefix
-                + "encryption_metadata (table_name, column_name, encryption_algorithm, key_id) "
-                + "VALUES (?, ?, ?, ?)")) {
-      metaStmt.setString(1, TABLE);
-      metaStmt.setString(2, "ssn");
-      metaStmt.setString(3, "AES-256-GCM");
-      metaStmt.setInt(4, generatedKeyId);
-      metaStmt.executeUpdate();
-      LOGGER.finest("Encryption metadata configured for key: " + generatedKeyId);
     }
   }
 
@@ -969,21 +1165,94 @@ public class KmsEncryptionIntegrationTest {
     }
   }
 
-  private static String regionFromArn(String keyId) {
-    // arn:aws:kms:<region>:<account>:key/<id>
-    if (keyId == null || !keyId.startsWith("arn:")) {
-      return null;
+  /** The validator finds the metadata tables in the configured schema, not the session's default. */
+  @TestTemplate
+  void testSchemaValidatorAcceptsWellFormedMetadataSchema() throws Exception {
+    try (Connection directConnection = DriverManager.getConnection(
+        ConnectionStringHelper.getUrl(), ConnectionStringHelper.getDefaultProperties())) {
+      final SchemaValidator.ValidationResult result =
+          new SchemaValidator(SchemaName.of(METADATA_SCHEMA)).validateSchema(directConnection);
+      assertTrue(result.isValid(), () -> "schema validation failed: " + result.getIssues());
     }
-    final String[] parts = keyId.split(":");
-    return parts.length > 3 ? parts[3] : null;
   }
 
-  private static String firstNonEmpty(String... values) {
-    for (String value : values) {
-      if (value != null && !value.trim().isEmpty()) {
-        return value.trim();
+  /**
+   * The runtime role of the hardening guide holds only SELECT on the metadata tables. On PostgreSQL,
+   * information_schema hides the constraints of such tables, so the validator must read them from the
+   * catalog and still accept a well-formed schema.
+   */
+  @TestTemplate
+  @EnableOnDatabaseEngine(DatabaseEngine.PG)
+  void testSchemaValidatorAcceptsWellFormedSchemaAsSelectOnlyRole() throws Exception {
+    final String role = "kms_validator_select_only";
+    final String password = "Kms-" + java.util.UUID.randomUUID();
+    final SchemaName schema = SchemaName.of(METADATA_SCHEMA);
+    try (Connection admin = DriverManager.getConnection(
+        ConnectionStringHelper.getUrl(), ConnectionStringHelper.getDefaultProperties());
+         Statement stmt = admin.createStatement()) {
+      try {
+        stmt.execute("DROP ROLE IF EXISTS " + role);
+        stmt.execute("CREATE ROLE " + role + " LOGIN PASSWORD '" + password + "'");
+        stmt.execute("GRANT USAGE ON SCHEMA " + schema + " TO " + role);
+        stmt.execute("GRANT SELECT ON " + schema + ".key_storage, " + schema
+            + ".encryption_metadata TO " + role);
+
+        final Properties props = ConnectionStringHelper.getDefaultProperties();
+        props.setProperty("user", role);
+        props.setProperty("password", password);
+        try (Connection runtime = DriverManager.getConnection(ConnectionStringHelper.getUrl(), props)) {
+          final SchemaValidator.ValidationResult result =
+              new SchemaValidator(schema).validateSchema(runtime);
+          assertTrue(result.isValid(), () -> "schema validation failed: " + result.getIssues());
+        }
+      } finally {
+        stmt.execute("REVOKE ALL ON ALL TABLES IN SCHEMA " + schema + " FROM " + role);
+        stmt.execute("REVOKE ALL ON SCHEMA " + schema + " FROM " + role);
+        stmt.execute("DROP ROLE IF EXISTS " + role);
       }
     }
-    return null;
+  }
+
+  /** A schema that does not exist is reported as missing both tables rather than passing. */
+  @TestTemplate
+  void testSchemaValidatorReportsMissingTables() throws Exception {
+    try (Connection directConnection = DriverManager.getConnection(
+        ConnectionStringHelper.getUrl(), ConnectionStringHelper.getDefaultProperties())) {
+      final SchemaValidator.ValidationResult result =
+          new SchemaValidator(SchemaName.of("kms_no_such_schema")).validateSchema(directConnection);
+      assertFalse(result.isValid());
+      assertEquals(2, result.getIssues().size(), result::toString);
+    }
+  }
+
+  /** Dropping hmac_key from key_storage in a scratch schema is reported as that missing column. */
+  @TestTemplate
+  void testSchemaValidatorReportsMissingColumn() throws Exception {
+    final SchemaName scratchSchema = SchemaName.of("kms_validator_scratch");
+    try (Connection directConnection = DriverManager.getConnection(
+        ConnectionStringHelper.getUrl(), ConnectionStringHelper.getDefaultProperties())) {
+      try {
+        // A scratch schema, so the shared metadata schema the other tests use is left intact. The
+        // HMAC validation functions are skipped: they are shared, and installing them here would bind
+        // them to this schema, which is dropped below.
+        KmsTestUtility.createMetadataTables(directConnection, scratchSchema, isPg, false);
+        try (Statement stmt = directConnection.createStatement()) {
+          stmt.execute("ALTER TABLE " + scratchSchema + ".key_storage DROP COLUMN hmac_key");
+        }
+
+        final SchemaValidator.ValidationResult result =
+            new SchemaValidator(scratchSchema).validateSchema(directConnection);
+        assertFalse(result.isValid());
+        assertEquals(1, result.getIssues().size(), result::toString);
+        assertTrue(
+            result.getIssues().get(0).contains("key_storage")
+                && result.getIssues().get(0).contains("hmac_key"),
+            result::toString);
+      } finally {
+        try (Statement stmt = directConnection.createStatement()) {
+          stmt.execute("DROP SCHEMA IF EXISTS " + scratchSchema + (isPg ? " CASCADE" : ""));
+        }
+      }
+    }
   }
 }

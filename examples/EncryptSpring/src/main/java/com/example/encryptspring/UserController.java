@@ -16,6 +16,7 @@
 
 package com.example.encryptspring;
 
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import java.util.List;
 
@@ -33,6 +34,13 @@ public class UserController {
         return repository.findAll();
     }
     
+    @GetMapping("/{id}")
+    public ResponseEntity<User> getById(@PathVariable Long id) {
+        return repository.findById(id)
+            .map(ResponseEntity::ok)
+            .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
     @PostMapping
     public User create(@RequestBody User user) {
         return repository.save(user);

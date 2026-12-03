@@ -27,17 +27,17 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeMap;
 import java.util.function.Predicate;
+import software.amazon.jdbc.plugin.encryption.EncryptionSql;
 
 /**
  * In-memory fake of the JDBC calls made by {@link KeyManagementUtility} and {@link KeyManager}
  * during data key rotation. It answers by SQL shape: the key_storage and encryption_metadata
- * queries, the existence probe and keyset page of one data table, the conditional row update,
- * PostgreSQL set_config and MySQL user variables. Writes made with auto-commit off are staged and
- * applied on commit, discarded on rollback.
+ * queries, the existence probe and keyset page of one data table, and the conditional row update.
+ * Writes made with auto-commit off are staged and applied on commit, discarded on rollback.
  */
 final class FakeReencryptionDatabase {
 
@@ -64,12 +64,7 @@ final class FakeReencryptionDatabase {
   private final TreeMap<Long, byte[]> rows = new TreeMap<>();
   private final List<Runnable> staged = new ArrayList<>();
   private final List<String> executedSql = new ArrayList<>();
-  private final List<String[]> setConfigCalls = new ArrayList<>();
   private final List<String[]> metadataLookups = new ArrayList<>();
-  private final Map<String, String> sessionSettings = new HashMap<>();
-  private final Map<String, String> settingUndo = new HashMap<>();
-  private final Map<String, byte[]> userVariables = new HashMap<>();
-  private final List<String> userVariableCalls = new ArrayList<>();
   private final List<Long> rowUpdatePks = new ArrayList<>();
   private final Connection connection;
 
@@ -95,8 +90,10 @@ final class FakeReencryptionDatabase {
   private boolean forceSwitchConflict;
   private boolean failOnSwitchUpdate;
   private boolean failOnKeyDelete;
-  private boolean failOnSetConfig;
   private boolean pluginConnection;
+  private String primaryKeyType = "bigint";
+  private boolean primaryKeyTypeBuiltIn = true;
+  private int primaryKeyTypeQueries;
 
   /**
    * Creates the fake. A schema prefix in {@code tableName} ({@code app.users}) is the physical
@@ -130,6 +127,10 @@ final class FakeReencryptionDatabase {
 
   void setMetadataKeyId(int keyId) {
     this.metadataKeyId = keyId;
+  }
+
+  void setAlgorithm(String algorithm) {
+    this.algorithm = algorithm;
   }
 
   int getMetadataKeyId() {
@@ -197,25 +198,6 @@ final class FakeReencryptionDatabase {
     return executedSql.stream().filter(sqlMatcher).count();
   }
 
-  List<String[]> getSetConfigCalls() {
-    return Collections.unmodifiableList(setConfigCalls);
-  }
-
-  /** The PostgreSQL session setting as the session sees it now (committed or not). */
-  String getSessionSetting(String name) {
-    return sessionSettings.get(name);
-  }
-
-  /** The MySQL user variable, name with or without the leading {@code @}, case-insensitive. */
-  byte[] getUserVariable(String name) {
-    final byte[] value = userVariables.get(normalizeVariable(name));
-    return value == null ? null : value.clone();
-  }
-
-  List<String> getUserVariableCalls() {
-    return Collections.unmodifiableList(userVariableCalls);
-  }
-
   List<Long> getRowUpdatePks() {
     return Collections.unmodifiableList(rowUpdatePks);
   }
@@ -254,8 +236,14 @@ final class FakeReencryptionDatabase {
     this.failOnKeyDelete = true;
   }
 
-  void failOnSetConfig() {
-    this.failOnSetConfig = true;
+  /** Sets the type reported for the primary key column on PostgreSQL. */
+  void setPrimaryKeyType(String typeName, boolean builtIn) {
+    this.primaryKeyType = typeName;
+    this.primaryKeyTypeBuiltIn = builtIn;
+  }
+
+  int getPrimaryKeyTypeQueries() {
+    return primaryKeyTypeQueries;
   }
 
   void setPluginConnection(boolean pluginConnection) {
@@ -277,7 +265,7 @@ final class FakeReencryptionDatabase {
     switch (method.getName()) {
       case "prepareStatement":
         executedSql.add((String) args[0]);
-        return newStatement((String) args[0]);
+        return newStatement(normalize((String) args[0]));
       case "getAutoCommit":
         return autoCommit;
       case "setAutoCommit":
@@ -324,19 +312,34 @@ final class FakeReencryptionDatabase {
       change.run();
     }
     staged.clear();
-    settingUndo.clear();
   }
 
   private void discardStaged() {
     staged.clear();
-    for (Map.Entry<String, String> e : settingUndo.entrySet()) {
-      if (e.getValue() == null) {
-        sessionSettings.remove(e.getKey());
-      } else {
-        sessionSettings.put(e.getKey(), e.getValue());
-      }
+  }
+
+  /**
+   * Returns whether SQL reads or writes the metadata or key tables, rather than the application's
+   * table.
+   */
+  static boolean isMetadataSql(String sql) {
+    return sql.contains(".encryption_metadata") || sql.contains(".key_storage");
+  }
+
+  /**
+   * On PostgreSQL, fails on SQL that compares with a plain {@code =} or {@code >}, and maps the
+   * qualified operators back to the plain ones so the statement can be matched below. The
+   * assignments of a SET clause are not comparisons.
+   */
+  private String normalize(String sql) {
+    if (!postgres) {
+      return sql;
     }
-    settingUndo.clear();
+    final String comparisons = sql.replaceAll(" SET .*?( WHERE |$)", "$1");
+    if (comparisons.contains(" = ") || comparisons.contains(" > ")) {
+      throw new AssertionError("Unqualified comparison operator in PostgreSQL SQL: " + sql);
+    }
+    return sql.replace(EncryptionSql.PG_EQUALS, "=").replace(EncryptionSql.PG_GREATER_THAN, ">");
   }
 
   private PreparedStatement newStatement(String sql) {
@@ -401,22 +404,22 @@ final class FakeReencryptionDatabase {
   private String probeSql() {
     final String table = physicalSchema == null
         ? quote(physicalTable) : quote(physicalSchema) + "." + quote(physicalTable);
-    return "SELECT " + quote(physicalPrimaryKey) + ", " + quote(physicalColumn) + " FROM " + table + " WHERE 1=0";
+    return "SELECT " + quote(physicalPrimaryKey) + ", " + quote(physicalColumn) + " FROM " + table + " WHERE FALSE";
   }
 
   private ResultSet executeQuery(String sql, Map<Integer, Object> params) throws SQLException {
-    if (sql.contains("set_config")) {
-      final String name = (String) params.get(1);
-      final String value = (String) params.get(2);
-      setConfigCalls.add(new String[] {name, value});
-      if (failOnSetConfig) {
-        throw new SQLException("Injected failure on set_config");
+    if (sql.startsWith("SELECT pg_catalog.format_type(")) {
+      if (!postgres) {
+        throw new SQLException("pg_catalog does not exist: " + sql);
       }
-      if (!autoCommit && !settingUndo.containsKey(name)) {
-        settingUndo.put(name, sessionSettings.get(name));
+      primaryKeyTypeQueries++;
+      final String table = physicalSchema == null
+          ? quote(physicalTable) : quote(physicalSchema) + "." + quote(physicalTable);
+      if (!table.equals(params.get(1)) || !physicalPrimaryKey.equals(params.get(2))) {
+        return resultSet(new String[0], Collections.emptyList());
       }
-      sessionSettings.put(name, value);
-      return resultSet(new String[] {"set_config"}, Collections.singletonList(new Object[] {value}));
+      return resultSet(new String[] {"type_name", "built_in"},
+          Collections.singletonList(new Object[] {primaryKeyType, primaryKeyTypeBuiltIn}));
     }
     if (sql.startsWith("SELECT em.key_id")) {
       metadataLookups.add(new String[] {(String) params.get(1), (String) params.get(2)});
@@ -451,11 +454,16 @@ final class FakeReencryptionDatabase {
       final int id = insertKey(params);
       return resultSet(new String[] {"id"}, Collections.singletonList(new Object[] {id}));
     }
-    if (sql.endsWith(" WHERE 1=0")) {
+    if (sql.endsWith(" WHERE FALSE")) {
       if (!sql.equals(probeSql())) {
         throw new SQLException("relation or column does not exist: " + sql);
       }
       return resultSet(new String[] {"pk", "value"}, Collections.emptyList());
+    }
+    if (sql.startsWith("SELECT 1 FROM") && sql.endsWith(" IS NOT NULL LIMIT 1")) {
+      final boolean hasValue = rows.values().stream().anyMatch(Objects::nonNull);
+      return resultSet(new String[] {"1"},
+          hasValue ? Collections.singletonList(new Object[] {1}) : Collections.emptyList());
     }
     if (sql.startsWith("SELECT ") && sql.contains(" LIMIT ?")) {
       final boolean hasLastPk = sql.contains(" > ?");
@@ -498,6 +506,15 @@ final class FakeReencryptionDatabase {
       }
       return null;
     }
+    if (sql.startsWith("DELETE FROM") && sql.contains("encryption_metadata")
+        && sql.endsWith("WHERE table_name = ? AND column_name = ?")) {
+      final boolean matches = metadataMatches(params.get(1), params.get(2)) && metadataKeyId >= 0;
+      result[0] = matches ? 1 : 0;
+      if (matches) {
+        write(() -> metadataKeyId = -1);
+      }
+      return null;
+    }
     if (sql.startsWith("DELETE FROM") && sql.contains("key_storage") && sql.endsWith("WHERE id = ?")) {
       if (failOnKeyDelete) {
         throw new SQLException("Injected failure on the key delete");
@@ -507,19 +524,7 @@ final class FakeReencryptionDatabase {
       write(() -> keys.remove(id));
       return null;
     }
-    if (sql.startsWith("SET @") && sql.endsWith(" = ?")) {
-      final String name = sql.substring("SET ".length(), sql.length() - " = ?".length());
-      userVariableCalls.add(name);
-      userVariables.put(normalizeVariable(name), ((byte[]) params.get(1)).clone());
-      result[0] = 0;
-      return null;
-    }
     throw new SQLException("Unexpected update: " + sql);
-  }
-
-  private static String normalizeVariable(String name) {
-    final String bare = name.startsWith("@") ? name.substring(1) : name;
-    return bare.toLowerCase(Locale.ROOT);
   }
 
   private int insertKey(Map<Integer, Object> params) {
@@ -571,6 +576,8 @@ final class FakeReencryptionDatabase {
         case "getInt":
           final Object value = column(labels, data.get(cursor[0]), args[0]);
           return value == null ? 0 : ((Number) value).intValue();
+        case "getBoolean":
+          return Boolean.TRUE.equals(column(labels, data.get(cursor[0]), args[0]));
         case "close":
           return null;
         case "toString":

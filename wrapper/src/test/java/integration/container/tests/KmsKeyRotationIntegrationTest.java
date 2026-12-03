@@ -35,6 +35,7 @@ import integration.container.condition.DisableOnTestFeature;
 import integration.container.condition.EnableOnDatabaseEngine;
 import integration.container.condition.EnableOnTestFeature;
 import integration.container.condition.MakeSureFirstInstanceWriter;
+import integration.util.KmsTestUtility;
 import java.security.SecureRandom;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -61,7 +62,6 @@ import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.TestTemplate;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.function.Executable;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.jdbc.PropertyDefinition;
 import software.amazon.jdbc.plugin.encryption.KmsEncryptionConnectionPlugin;
@@ -72,7 +72,6 @@ import software.amazon.jdbc.plugin.encryption.key.KeyManager;
 import software.amazon.jdbc.plugin.encryption.metadata.MetadataManager;
 import software.amazon.jdbc.plugin.encryption.model.EncryptionConfig;
 import software.amazon.jdbc.plugin.encryption.model.SchemaName;
-import software.amazon.jdbc.plugin.encryption.schema.EncryptedDataTypeInstaller;
 import software.amazon.jdbc.util.Messages;
 
 /**
@@ -104,8 +103,6 @@ public class KmsKeyRotationIntegrationTest {
 
   private static final Logger LOGGER = Logger.getLogger(KmsKeyRotationIntegrationTest.class.getName());
 
-  private static final String KMS_KEY_ID_ENV = "KMS_KEY_ID";
-  private static final String KMS_KEY_ARN_ENV = "AWS_KMS_KEY_ARN";
   private static final String KMS_KEY_ID_2_ENV = "KMS_KEY_ID_2";
   private static final String METADATA_SCHEMA = "encrypt";
   private static final String HMAC_FAILURE = "HMAC verification failed";
@@ -113,12 +110,10 @@ public class KmsKeyRotationIntegrationTest {
   private static final String SCORE = "score";
   private static final String PK = "id";
   private static final SecureRandom RANDOM = new SecureRandom();
-  // MySQL errors when the user may not create routines or triggers (binary logging without SUPER or
-  // log_bin_trust_function_creators, or a missing privilege).
-  private static final List<Integer> MYSQL_ROUTINE_PRIVILEGE_ERRORS = Arrays.asList(1419, 1227, 1142, 1370);
 
   private static String kmsKeyId;
   private static String secondKmsKeyId;
+  private static String allowedMasterKeyArns;
   private static String region;
   private static boolean isPg;
   // Typed as Object on purpose: the KMS SDK is optional and absent from the classpath of non-encryption
@@ -134,20 +129,24 @@ public class KmsKeyRotationIntegrationTest {
 
   @BeforeAll
   static void setUp() throws Exception {
-    kmsKeyId = firstNonEmpty(System.getenv(KMS_KEY_ID_ENV), System.getenv(KMS_KEY_ARN_ENV));
+    kmsKeyId = KmsTestUtility.resolveKmsKeyId();
     assumeTrue(kmsKeyId != null,
-        "A KMS key must be provided via " + KMS_KEY_ID_ENV + " or " + KMS_KEY_ARN_ENV);
-    secondKmsKeyId = firstNonEmpty(System.getenv(KMS_KEY_ID_2_ENV));
+        "A KMS key must be provided via " + KmsTestUtility.KMS_KEY_ID_ENV
+            + " or " + KmsTestUtility.KMS_KEY_ARN_ENV);
+    secondKmsKeyId = KmsTestUtility.firstNonEmpty(System.getenv(KMS_KEY_ID_2_ENV));
+    allowedMasterKeyArns = secondKmsKeyId == null ? kmsKeyId : kmsKeyId + "," + secondKmsKeyId;
 
-    region = firstNonEmpty(regionFromArn(kmsKeyId), TestEnvironment.getCurrent().getInfo().getRegion());
+    region = KmsTestUtility.resolveRegion(kmsKeyId, TestEnvironment.getCurrent().getInfo().getRegion());
     assumeTrue(region != null,
-        "The KMS region is unknown: pass " + KMS_KEY_ID_ENV + " as a key ARN or run on an AWS deployment");
+        "The KMS region is unknown: pass " + KmsTestUtility.KMS_KEY_ID_ENV
+            + " as a key ARN or run on an AWS deployment");
 
     isPg = TestEnvironment.getCurrent().getInfo().getRequest().getDatabaseEngine() == DatabaseEngine.PG;
-    kmsClient = KmsClient.builder().region(Region.of(region)).build();
+    kmsClient = KmsTestUtility.kmsClient(region);
     encryptionConfig = EncryptionConfig.builder()
         .kmsRegion(region)
         .encryptionMetadataSchema(METADATA_SCHEMA)
+        .allowedMasterKeyArns(allowedMasterKeyArns)
         .build();
   }
 
@@ -162,61 +161,8 @@ public class KmsKeyRotationIntegrationTest {
       return;
     }
     final SchemaName metadataSchema = SchemaName.of(METADATA_SCHEMA);
-    try (Connection conn = DriverManager.getConnection(
-        ConnectionStringHelper.getUrl(), ConnectionStringHelper.getDefaultProperties());
-         Statement stmt = conn.createStatement()) {
-      if (isPg) {
-        stmt.execute("DROP SCHEMA IF EXISTS " + metadataSchema + " CASCADE");
-      } else {
-        stmt.execute("DROP SCHEMA IF EXISTS " + metadataSchema);
-      }
-      stmt.execute("CREATE SCHEMA " + metadataSchema);
-
-      if (isPg) {
-        stmt.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto");
-        EncryptedDataTypeInstaller.installEncryptedDataType(conn, metadataSchema);
-        stmt.execute(
-            "CREATE TABLE " + metadataSchema + ".key_storage ("
-                + "id SERIAL PRIMARY KEY, "
-                + "name VARCHAR(255) NOT NULL, "
-                + "master_key_arn VARCHAR(512) NOT NULL, "
-                + "encrypted_data_key TEXT NOT NULL, "
-                + "hmac_key BYTEA NOT NULL, "
-                + "key_spec VARCHAR(50) DEFAULT 'AES_256', "
-                + "created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, "
-                + "last_used_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP)");
-        stmt.execute(
-            "CREATE TABLE " + metadataSchema + ".encryption_metadata ("
-                + "table_name VARCHAR(255) NOT NULL, "
-                + "column_name VARCHAR(255) NOT NULL, "
-                + "encryption_algorithm VARCHAR(50) NOT NULL, "
-                + "key_id INTEGER NOT NULL, "
-                + "created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, "
-                + "updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, "
-                + "PRIMARY KEY (table_name, column_name), "
-                + "FOREIGN KEY (key_id) REFERENCES " + metadataSchema + ".key_storage(id))");
-      } else {
-        stmt.execute(
-            "CREATE TABLE " + metadataSchema + ".key_storage ("
-                + "id INT AUTO_INCREMENT PRIMARY KEY, "
-                + "name VARCHAR(255) NOT NULL, "
-                + "master_key_arn VARCHAR(512) NOT NULL, "
-                + "encrypted_data_key TEXT NOT NULL, "
-                + "hmac_key VARBINARY(32) NOT NULL, "
-                + "key_spec VARCHAR(50) DEFAULT 'AES_256', "
-                + "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, "
-                + "last_used_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)");
-        stmt.execute(
-            "CREATE TABLE " + metadataSchema + ".encryption_metadata ("
-                + "table_name VARCHAR(255) NOT NULL, "
-                + "column_name VARCHAR(255) NOT NULL, "
-                + "encryption_algorithm VARCHAR(50) NOT NULL, "
-                + "key_id INT NOT NULL, "
-                + "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, "
-                + "updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, "
-                + "PRIMARY KEY (table_name, column_name), "
-                + "FOREIGN KEY (key_id) REFERENCES " + metadataSchema + ".key_storage(id))");
-      }
+    try (Connection conn = KmsTestUtility.openPlainConnection()) {
+      KmsTestUtility.createMetadataTables(conn, metadataSchema, isPg);
     }
     metadataSchemaReady = true;
     LOGGER.finest("Key rotation test setup completed");
@@ -248,7 +194,7 @@ public class KmsKeyRotationIntegrationTest {
     if (tables.isEmpty()) {
       return;
     }
-    try (Connection conn = openPlainConnection()) {
+    try (Connection conn = KmsTestUtility.openPlainConnection()) {
       for (String table : tables) {
         try (Statement stmt = conn.createStatement()) {
           stmt.execute("DROP TABLE IF EXISTS " + table);
@@ -269,10 +215,14 @@ public class KmsKeyRotationIntegrationTest {
     tables.clear();
   }
 
-  /** Documents the reported behavior: the legacy method switches the key without re-encrypting. */
+  /**
+   * Documents what a key switch without re-encryption does to existing rows. The state is built
+   * directly, because {@code rotateDataKey} no longer runs on a column with data.
+   */
   @TestTemplate
   void test01LegacyRotateDataKeyLeavesOldRowsUndecryptable() throws Exception {
     final String table = createEncryptedTable("legacy", SSN);
+    installHmacTriggers(table, SSN);
     try (Connection writer = openPluginConnection()) {
       insertRows(writer, table, 1, 5, false);
     }
@@ -280,8 +230,8 @@ public class KmsKeyRotationIntegrationTest {
     final Map<Integer, byte[]> rawBefore = readRawValues(table, SSN);
     assertEquals(5, rawBefore.size());
 
-    try (Connection plain = openPlainConnection()) {
-      newUtility(plain).rotateDataKey(table, SSN, null);
+    try (Connection plain = KmsTestUtility.openPlainConnection()) {
+      switchKeyWithoutReencrypting(plain, table, SSN);
     }
 
     final int newKeyId = currentKeyId(table, SSN);
@@ -307,6 +257,7 @@ public class KmsKeyRotationIntegrationTest {
   @TestTemplate
   void test02RotateAndReencryptOverSeveralBatches() throws Exception {
     final String table = createEncryptedTable("batches", SSN, SCORE);
+    installHmacTriggers(table, SSN, SCORE);
     try (Connection writer = openPluginConnection()) {
       insertRows(writer, table, 1, 25, true);
       try (PreparedStatement stmt = writer.prepareStatement(
@@ -324,7 +275,7 @@ public class KmsKeyRotationIntegrationTest {
       assertEquals(26, rawBefore.size());
 
       final DataKeyReencryptionResult result;
-      try (Connection plain = openPlainConnection()) {
+      try (Connection plain = KmsTestUtility.openPlainConnection()) {
         result = newUtility(plain).rotateDataKeyAndReencrypt(table, column, PK, null, 10);
       }
 
@@ -365,16 +316,17 @@ public class KmsKeyRotationIntegrationTest {
     }
   }
 
-  /** Recovery of a column after the legacy method was used on it. */
+  /** Recovery of a column whose key was switched without re-encrypting its rows. */
   @TestTemplate
   void test03ReencryptRemainingRowsRecoversAfterLegacyRotation() throws Exception {
     final String table = createEncryptedTable("recover", SSN);
+    installHmacTriggers(table, SSN);
     try (Connection writer = openPluginConnection()) {
       insertRows(writer, table, 1, 12, false);
     }
     final int oldKeyId = currentKeyId(table, SSN);
-    try (Connection plain = openPlainConnection()) {
-      newUtility(plain).rotateDataKey(table, SSN, null);
+    try (Connection plain = KmsTestUtility.openPlainConnection()) {
+      switchKeyWithoutReencrypting(plain, table, SSN);
     }
     final int newKeyId = currentKeyId(table, SSN);
     assertNotEquals(oldKeyId, newKeyId);
@@ -383,7 +335,7 @@ public class KmsKeyRotationIntegrationTest {
     }
 
     final DataKeyReencryptionResult result;
-    try (Connection plain = openPlainConnection()) {
+    try (Connection plain = KmsTestUtility.openPlainConnection()) {
       result = newUtility(plain).reencryptRemainingRows(
           table, SSN, PK, Collections.singletonList(oldKeyId), 5);
     }
@@ -401,18 +353,22 @@ public class KmsKeyRotationIntegrationTest {
   @TestTemplate
   void test04StaleWriterRowsAreRepaired() throws Exception {
     final String table = createEncryptedTable("stale", SSN);
+    // The HMAC triggers are deliberately not installed here. They check every written value against
+    // the column's current key, so they would reject the stale writer's insert below. This test
+    // needs those rows to land under the old key, to prove that reencryptRemainingRows repairs them.
+    // With triggers installed, such a write is refused instead (see test12).
     final Connection staleWriter = openPluginConnection();
     insertRows(staleWriter, table, 1, 10, false);
     final int oldKeyId = currentKeyId(table, SSN);
 
     final DataKeyReencryptionResult rotation;
-    try (Connection plain = openPlainConnection()) {
+    try (Connection plain = KmsTestUtility.openPlainConnection()) {
       rotation = newUtility(plain).rotateDataKeyAndReencrypt(table, SSN, PK, null, 4);
     }
     assertResult(rotation, 10, 0, 0, 3);
 
-    // The stale connection's metadata cache (and, on PostgreSQL, its trigger session cache) still
-    // holds the old key, so these rows are encrypted under the old key.
+    // The stale connection's plugin metadata cache still holds the old key, so these rows are
+    // encrypted under the old key.
     insertRows(staleWriter, table, 11, 2, false);
 
     try (Connection reader = openPluginConnection()) {
@@ -426,7 +382,7 @@ public class KmsKeyRotationIntegrationTest {
     }
 
     final DataKeyReencryptionResult repair;
-    try (Connection plain = openPlainConnection()) {
+    try (Connection plain = KmsTestUtility.openPlainConnection()) {
       repair = newUtility(plain).reencryptRemainingRows(
           table, SSN, PK, Collections.singletonList(oldKeyId), 4);
     }
@@ -443,18 +399,19 @@ public class KmsKeyRotationIntegrationTest {
   @TestTemplate
   void test05ReencryptRemainingRowsIsIdempotent() throws Exception {
     final String table = createEncryptedTable("idem", SSN);
+    installHmacTriggers(table, SSN);
     try (Connection writer = openPluginConnection()) {
       insertRows(writer, table, 1, 12, false);
     }
     final int oldKeyId = currentKeyId(table, SSN);
-    try (Connection plain = openPlainConnection()) {
+    try (Connection plain = KmsTestUtility.openPlainConnection()) {
       assertResult(newUtility(plain).rotateDataKeyAndReencrypt(table, SSN, PK, null, 5), 12, 0, 0, 3);
     }
     final Map<Integer, byte[]> rawAfterRotation = readRawValues(table, SSN);
 
     for (int run = 1; run <= 2; run++) {
       final DataKeyReencryptionResult result;
-      try (Connection plain = openPlainConnection()) {
+      try (Connection plain = KmsTestUtility.openPlainConnection()) {
         result = newUtility(plain).reencryptRemainingRows(
             table, SSN, PK, Collections.singletonList(oldKeyId), 5);
       }
@@ -472,6 +429,7 @@ public class KmsKeyRotationIntegrationTest {
   @TestTemplate
   void test06UtilityRunsOnWrapperWithoutKmsPluginAndRejectsPluginConnection() throws Exception {
     final String table = createEncryptedTable("conn", SSN);
+    installHmacTriggers(table, SSN);
     try (Connection writer = openPluginConnection()) {
       insertRows(writer, table, 1, 6, false);
     }
@@ -509,43 +467,43 @@ public class KmsKeyRotationIntegrationTest {
   }
 
   /**
-   * The PostgreSQL HMAC trigger caches the HMAC key per session. The rotation must succeed on a
-   * session that cached the old key (the utility refreshes the cache with set_config), and a value
-   * bound as bytea must compare against the encrypted_data domain. Another session that cached the
-   * old key reloads the key from the metadata on the first mismatch, so its writes succeed.
+   * The PostgreSQL HMAC trigger caches nothing: it looks the column's key up from the metadata for
+   * every row. A session that primed no cache therefore writes successfully under a rotated key, an
+   * UPDATE that leaves the value unchanged is not re-checked, and a value bound as bytea still
+   * compares against the encrypted_data domain.
    */
   @TestTemplate
   @EnableOnDatabaseEngine(DatabaseEngine.PG)
-  void test07PostgresTriggerSessionWithCachedOldHmacKey() throws Exception {
+  void test07PostgresTriggerLooksUpKeyPerRow() throws Exception {
     final String table = createEncryptedTable("trigger", SSN);
+    installHmacTriggers(table, SSN);
     try (Connection writer = openPluginConnection()) {
       insertRows(writer, table, 1, 15, false);
     }
     final int oldKeyId = currentKeyId(table, SSN);
-    final String settingName = "hmac_key." + table + "." + SSN;
 
-    final Connection sessionP = openPlainConnection();
-    connections.add(sessionP);
-    final Connection sessionQ = openPlainConnection();
-    connections.add(sessionQ);
-    final int minId = minId(sessionP, table);
-    touchRow(sessionP, table, minId);
-    assertEquals(hmacKeyHex(oldKeyId), currentSetting(sessionP, settingName));
-    touchRow(sessionQ, table, minId);
-    assertEquals(hmacKeyHex(oldKeyId), currentSetting(sessionQ, settingName));
+    // A plain session that primes no cache and holds no HMAC key of its own.
+    final Connection session = KmsTestUtility.openPlainConnection();
+    connections.add(session);
+    final int minId = minId(session, table);
 
+    // Rotate and re-encrypt on a separate session; every row is now stored under the new key.
+    final Connection rotator = KmsTestUtility.openPlainConnection();
+    connections.add(rotator);
     final DataKeyReencryptionResult result =
-        newUtility(sessionP).rotateDataKeyAndReencrypt(table, SSN, PK, null, 4);
+        newUtility(rotator).rotateDataKeyAndReencrypt(table, SSN, PK, null, 4);
     assertResult(result, 15, 0, 0, 4);
     final int newKeyId = currentKeyId(table, SSN);
     assertNotEquals(oldKeyId, newKeyId);
 
-    assertEquals(hmacKeyHex(newKeyId), currentSetting(sessionP, settingName));
-    touchRow(sessionP, table, minId);
+    // An UPDATE that leaves the value unchanged is not re-checked, so it passes regardless of key.
+    touchRow(session, table, minId);
 
+    // A value bound as bytea compares against the encrypted_data domain: the row's current
+    // (new-key) value matches exactly one row.
     final byte[] rawValue = readRawValues(table, SSN).get(minId);
     assertNotNull(rawValue);
-    try (PreparedStatement stmt = sessionP.prepareStatement(
+    try (PreparedStatement stmt = session.prepareStatement(
         "SELECT count(*) FROM " + table + " WHERE ssn = ?")) {
       stmt.setBytes(1, rawValue);
       try (ResultSet rs = stmt.executeQuery()) {
@@ -554,11 +512,26 @@ public class KmsKeyRotationIntegrationTest {
       }
     }
 
-    // Session Q still caches the old HMAC key. The value under the new key fails the check against
-    // it, so the trigger reloads the current key, updates the cache and accepts the write.
-    assertEquals(hmacKeyHex(oldKeyId), currentSetting(sessionQ, settingName));
-    touchRow(sessionQ, table, minId);
-    assertEquals(hmacKeyHex(newKeyId), currentSetting(sessionQ, settingName));
+    // A real change to a valid payload under the new key passes on a session that primed nothing:
+    // the trigger looks the new key up per row. The row is changed to another row's current value
+    // and then restored, so both writes exercise the trigger and the row keeps its own plaintext.
+    final Map<Integer, byte[]> raw = readRawValues(table, SSN);
+    final byte[] original = raw.get(minId);
+    final byte[] otherValue = raw.entrySet().stream()
+        .filter(e -> e.getKey() != minId)
+        .findFirst()
+        .orElseThrow(() -> new AssertionError("expected more than one row"))
+        .getValue();
+    setSsn(session, table, minId, otherValue);
+    setSsn(session, table, minId, original);
+
+    // The per-row lookup does not hide a real mismatch: a zeroed HMAC is rejected.
+    try (PreparedStatement stmt = session.prepareStatement(
+        "UPDATE " + table + " SET ssn = decode(repeat('00', 32), 'hex') || substring(ssn::bytea from 33) "
+            + "WHERE id = ?")) {
+      stmt.setInt(1, minId);
+      assertHmacFailure(stmt::executeUpdate);
+    }
 
     assertAllRowsDecrypt(table, 15, false);
   }
@@ -568,13 +541,14 @@ public class KmsKeyRotationIntegrationTest {
   void test08RotateAndReencryptUnderNewMasterKey() throws Exception {
     assumeTrue(secondKmsKeyId != null, KMS_KEY_ID_2_ENV + " is not set; skipping the new master key rotation");
     final String table = createEncryptedTable("newcmk", SSN);
+    installHmacTriggers(table, SSN);
     try (Connection writer = openPluginConnection()) {
       insertRows(writer, table, 1, 8, false);
     }
     final int oldKeyId = currentKeyId(table, SSN);
 
     final DataKeyReencryptionResult result;
-    try (Connection plain = openPlainConnection()) {
+    try (Connection plain = KmsTestUtility.openPlainConnection()) {
       result = newUtility(plain).rotateDataKeyAndReencrypt(table, SSN, PK, secondKmsKeyId, 3);
     }
     assertResult(result, 8, 0, 0, 3);
@@ -593,13 +567,14 @@ public class KmsKeyRotationIntegrationTest {
   @TestTemplate
   void test09RotateWithSchemaQualifiedTableName() throws Exception {
     final String table = createEncryptedTable("schema", SSN);
+    installHmacTriggers(table, SSN);
     try (Connection writer = openPluginConnection()) {
       insertRows(writer, table, 1, 6, false);
     }
     final int oldKeyId = currentKeyId(table, SSN);
 
     final DataKeyReencryptionResult result;
-    try (Connection plain = openPlainConnection()) {
+    try (Connection plain = KmsTestUtility.openPlainConnection()) {
       final String schema = isPg ? "public" : plain.getCatalog();
       result = newUtility(plain).rotateDataKeyAndReencrypt(schema + "." + table, SSN, PK, null, 4);
     }
@@ -614,6 +589,7 @@ public class KmsKeyRotationIntegrationTest {
   @TestTemplate
   void test10MissingPrimaryKeyColumnFailsBeforeKeyCreation() throws Exception {
     final String table = createEncryptedTable("nopk", SSN);
+    installHmacTriggers(table, SSN);
     try (Connection writer = openPluginConnection()) {
       insertRows(writer, table, 1, 3, false);
     }
@@ -621,7 +597,7 @@ public class KmsKeyRotationIntegrationTest {
     final int keyRowsBefore = keyRowCount(table);
     final Map<Integer, byte[]> rawBefore = readRawValues(table, SSN);
 
-    try (Connection plain = openPlainConnection()) {
+    try (Connection plain = KmsTestUtility.openPlainConnection()) {
       final KeyManagementUtility utility = newUtility(plain);
       assertThrows(KeyManagementException.class,
           () -> utility.rotateDataKeyAndReencrypt(table, SSN, "no_such_pk", null, 4));
@@ -634,56 +610,53 @@ public class KmsKeyRotationIntegrationTest {
   }
 
   /**
-   * The MySQL counterpart of test07. The HMAC trigger caches the key per session in the user
-   * variable {@code @hmac_key_<table>_<column>}. The rotation primes it on its own session; another
-   * session that cached the old key reloads the key from the metadata on the first mismatch, and a
-   * value with a wrong HMAC is still rejected.
+   * The MySQL counterpart of test07. The HMAC trigger caches nothing: it looks the column's key up
+   * from the metadata for every row. A session that primed no cache therefore writes successfully
+   * under a rotated key, an UPDATE that leaves the value unchanged is not re-checked, and a value
+   * with a wrong HMAC is still rejected.
    */
   @TestTemplate
   @EnableOnDatabaseEngine(DatabaseEngine.MYSQL)
-  void test11MysqlTriggerSessionWithCachedOldHmacKey() throws Exception {
+  void test11MysqlTriggerLooksUpKeyPerRow() throws Exception {
     final String table = createEncryptedTable("mytrig", SSN);
-    try (Connection conn = openPlainConnection()) {
-      EncryptedDataTypeInstaller.installMySqlHmacValidation(conn, SchemaName.of(METADATA_SCHEMA));
-      EncryptedDataTypeInstaller.createMySqlHmacTriggers(conn, table, SSN);
-    } catch (SQLException e) {
-      assumeTrue(!MYSQL_ROUTINE_PRIVILEGE_ERRORS.contains(e.getErrorCode()),
-          "The MySQL HMAC validation triggers could not be installed: " + e.getMessage());
-      throw e;
-    }
+    installHmacTriggers(table, SSN);
     try (Connection writer = openPluginConnection()) {
       insertRows(writer, table, 1, 15, false);
     }
     final int oldKeyId = currentKeyId(table, SSN);
-    final String variableName = "hmac_key_" + table + "_" + SSN;
 
-    final Connection sessionP = openPlainConnection();
-    connections.add(sessionP);
-    final Connection sessionQ = openPlainConnection();
-    connections.add(sessionQ);
-    final int minId = minId(sessionP, table);
-    touchRow(sessionP, table, minId);
-    assertEquals(hmacKeyHex(oldKeyId), userVariableHex(sessionP, variableName));
-    touchRow(sessionQ, table, minId);
-    assertEquals(hmacKeyHex(oldKeyId), userVariableHex(sessionQ, variableName));
+    // A plain session that primes no cache and holds no HMAC key of its own.
+    final Connection session = KmsTestUtility.openPlainConnection();
+    connections.add(session);
+    final int minId = minId(session, table);
 
+    // Rotate and re-encrypt on a separate session; every row is now stored under the new key.
+    final Connection rotator = KmsTestUtility.openPlainConnection();
+    connections.add(rotator);
     final DataKeyReencryptionResult result =
-        newUtility(sessionP).rotateDataKeyAndReencrypt(table, SSN, PK, null, 4);
+        newUtility(rotator).rotateDataKeyAndReencrypt(table, SSN, PK, null, 4);
     assertResult(result, 15, 0, 0, 4);
     final int newKeyId = currentKeyId(table, SSN);
     assertNotEquals(oldKeyId, newKeyId);
 
-    assertEquals(hmacKeyHex(newKeyId), userVariableHex(sessionP, variableName));
-    touchRow(sessionP, table, minId);
+    // An UPDATE that leaves the value unchanged is not re-checked, so it passes regardless of key.
+    touchRow(session, table, minId);
 
-    // Session Q still caches the old HMAC key. The value under the new key fails the check against
-    // it, so the trigger reloads the current key, updates the cache and accepts the write.
-    assertEquals(hmacKeyHex(oldKeyId), userVariableHex(sessionQ, variableName));
-    touchRow(sessionQ, table, minId);
-    assertEquals(hmacKeyHex(newKeyId), userVariableHex(sessionQ, variableName));
+    // A real change to a valid payload under the new key passes on a session that primed nothing:
+    // the trigger looks the new key up per row. The row is changed to another row's current value
+    // and then restored, so both writes exercise the trigger and the row keeps its own plaintext.
+    final Map<Integer, byte[]> raw = readRawValues(table, SSN);
+    final byte[] original = raw.get(minId);
+    final byte[] otherValue = raw.entrySet().stream()
+        .filter(e -> e.getKey() != minId)
+        .findFirst()
+        .orElseThrow(() -> new AssertionError("expected more than one row"))
+        .getValue();
+    setSsn(session, table, minId, otherValue);
+    setSsn(session, table, minId, original);
 
-    // The reload does not hide a real mismatch: a zeroed HMAC is rejected.
-    try (PreparedStatement stmt = sessionQ.prepareStatement(
+    // The per-row lookup does not hide a real mismatch: a zeroed HMAC is rejected.
+    try (PreparedStatement stmt = session.prepareStatement(
         "UPDATE " + table + " SET ssn = UNHEX(CONCAT(REPEAT('00', 32), SUBSTRING(HEX(ssn), 65))) WHERE id = ?")) {
       stmt.setInt(1, minId);
       assertHmacFailure(stmt::executeUpdate);
@@ -692,12 +665,225 @@ public class KmsKeyRotationIntegrationTest {
     assertAllRowsDecrypt(table, 15, false);
   }
 
+  /**
+   * UPDATEs to rows a rotation has not converted yet. A data key rotation re-encrypts rows in
+   * batches; while it runs, rows it has not reached still carry the previous key's HMAC tag. A
+   * single-threaded test cannot interrupt {@link KeyManagementUtility#rotateDataKeyAndReencrypt}
+   * mid-batch, so the not-yet-converted state is produced with its first phase, the key switch
+   * (the key is switched; re-encryption has not run), and
+   * {@link KeyManagementUtility#reencryptRemainingRows} finishes the rotation at the end. With the
+   * HMAC trigger installed, an UPDATE that leaves a not-yet-converted row's encrypted value unchanged
+   * is accepted, a change to a value under the current key is accepted, and a change to a value under
+   * the previous key is rejected.
+   */
+  @TestTemplate
+  void test12UpdatesToRowsNotYetConvertedDuringRotation() throws Exception {
+    final String table = createEncryptedTable("rotunconv", SSN);
+    installHmacTriggers(table, SSN);
+
+    try (Connection writer = openPluginConnection()) {
+      insertRows(writer, table, 1, 3, false);
+    }
+    final int oldKeyId = currentKeyId(table, SSN);
+    final Map<Integer, byte[]> rawUnderOldKey = readRawValues(table, SSN);
+
+    // Switch the data key without re-encrypting: rows 1..3 keep the previous key's HMAC tag.
+    try (Connection plain = KmsTestUtility.openPlainConnection()) {
+      switchKeyWithoutReencrypting(plain, table, SSN);
+    }
+    assertNotEquals(oldKeyId, currentKeyId(table, SSN));
+
+    // A value under the current key, written by a plugin connection with fresh metadata.
+    try (Connection writer = openPluginConnection()) {
+      insertRows(writer, table, 4, 1, false);
+    }
+    final byte[] valueUnderCurrentKey = readRawValues(table, SSN).get(4);
+    assertNotNull(valueUnderCurrentKey);
+
+    final Connection session = KmsTestUtility.openPlainConnection();
+    connections.add(session);
+
+    // An UPDATE that leaves a not-yet-converted row's encrypted value unchanged is accepted.
+    touchRow(session, table, 1);
+
+    // Changing a not-yet-converted row to a value under the current key is accepted.
+    setSsn(session, table, 2, valueUnderCurrentKey);
+
+    // Changing a not-yet-converted row to a value under the previous key is rejected.
+    assertHmacFailure(() -> setSsn(session, table, 3, rawUnderOldKey.get(1)));
+
+    // Finish the rotation: the rows still under the previous key are converted, through the trigger.
+    final DataKeyReencryptionResult result;
+    try (Connection plain = KmsTestUtility.openPlainConnection()) {
+      result = newUtility(plain).reencryptRemainingRows(
+          table, SSN, PK, Collections.singletonList(oldKeyId), 4);
+    }
+    assertEquals(2, result.getReencryptedCount());
+    assertTrue(result.isComplete());
+  }
+
+  /** {@code rotateDataKey} refuses a column with data, before it changes anything. */
+  @TestTemplate
+  void test13RotateDataKeyRefusesColumnWithData() throws Exception {
+    final String table = createEncryptedTable("refuse", SSN);
+    installHmacTriggers(table, SSN);
+    try (Connection writer = openPluginConnection()) {
+      insertRows(writer, table, 1, 3, false);
+    }
+    final int keyId = currentKeyId(table, SSN);
+    final Map<Integer, byte[]> rawBefore = readRawValues(table, SSN);
+    final int keyRows = keyRowCount(table);
+
+    try (Connection plain = KmsTestUtility.openPlainConnection()) {
+      final KeyManagementException error = assertThrows(KeyManagementException.class,
+          () -> newUtility(plain).rotateDataKey(table, SSN, null));
+      assertTrue(error.getMessage().contains("rotateDataKeyAndReencrypt"), error.getMessage());
+    }
+
+    assertEquals(keyId, currentKeyId(table, SSN));
+    assertEquals(keyRows, keyRowCount(table));
+    assertRawValuesUnchanged(rawBefore, readRawValues(table, SSN));
+    assertAllRowsDecrypt(table, 3, false);
+  }
+
+  /** {@code rotateDataKey} still works on an empty column, including one holding only NULLs. */
+  @TestTemplate
+  void test14RotateDataKeyWorksOnEmptyColumn() throws Exception {
+    final String table = createEncryptedTable("emptycol", SSN);
+    installHmacTriggers(table, SSN);
+    final int oldKeyId = currentKeyId(table, SSN);
+
+    try (Connection plain = KmsTestUtility.openPlainConnection()) {
+      newUtility(plain).rotateDataKey(table, SSN, null);
+    }
+    final int newKeyId = currentKeyId(table, SSN);
+    assertNotEquals(oldKeyId, newKeyId);
+
+    try (Connection writer = openPluginConnection()) {
+      try (PreparedStatement stmt = writer.prepareStatement(
+          "INSERT INTO " + table + " (name, ssn) VALUES (?, ?)")) {
+        stmt.setString(1, "row-null");
+        stmt.setNull(2, Types.BINARY);
+        assertEquals(1, stmt.executeUpdate());
+      }
+    }
+    try (Connection plain = KmsTestUtility.openPlainConnection()) {
+      newUtility(plain).rotateDataKey(table, SSN, null);
+    }
+    assertNotEquals(newKeyId, currentKeyId(table, SSN));
+
+    try (Connection writer = openPluginConnection()) {
+      insertRows(writer, table, 1, 2, false);
+    }
+    assertAllRowsDecrypt(table, 2, false);
+  }
+
   // ---------------------------------------------------------------------------------------------
   // Helpers
   // ---------------------------------------------------------------------------------------------
 
-  private static Connection openPlainConnection() throws SQLException {
-    return DriverManager.getConnection(ConnectionStringHelper.getUrl(), ConnectionStringHelper.getDefaultProperties());
+  /**
+   * Installs the HMAC validation triggers on the given encrypted columns of a table, on either
+   * engine, so each test runs as a deployment does. On MySQL the validation routines need the
+   * create-routine privilege; a run without it fails, because skipping would report green for tests
+   * that did not run against the triggers.
+   */
+  private void installHmacTriggers(final String table, final String... encryptedColumns) throws Exception {
+    final boolean installed;
+    try (Connection conn = KmsTestUtility.openPlainConnection()) {
+      installed = KmsTestUtility.installTriggers(
+          conn, SchemaName.of(METADATA_SCHEMA), isPg, table, encryptedColumns);
+    }
+    assertTrue(installed, "The HMAC validation triggers could not be installed. On MySQL the test"
+        + " user needs the create-routine privilege.");
+  }
+
+  /**
+   * The state the old {@code rotateDataKey} left on a column with data: a new key row, the metadata
+   * pointing at it and the rows untouched. {@code rotateDataKey} now refuses such a column, so the
+   * state is built directly.
+   */
+  private void switchKeyWithoutReencrypting(Connection conn, String table, String column) throws SQLException {
+    KmsTestUtility.switchColumnKeyWithoutReencrypting(conn, SchemaName.of(METADATA_SCHEMA), isPg, table, column);
+  }
+
+  /**
+   * PostgreSQL compares the primary key with the built-in operators while re-encrypting, so a
+   * primary key whose type is not built in is refused before anything changes.
+   */
+  @TestTemplate
+  @EnableOnDatabaseEngine(DatabaseEngine.PG)
+  void test13PostgresPrimaryKeyOfNonBuiltInTypeIsRefused() throws Exception {
+    final String table = createEncryptedTable("enumpk", SSN);
+    final String type = table + "_code";
+    try (Connection plain = KmsTestUtility.openPlainConnection()) {
+      try {
+        try (Statement stmt = plain.createStatement()) {
+          stmt.execute("CREATE TYPE " + type + " AS ENUM ('a', 'b')");
+          stmt.execute("ALTER TABLE " + table + " ALTER COLUMN id DROP DEFAULT, "
+              + "ALTER COLUMN id TYPE " + type + " USING 'a'::" + type);
+        }
+        final int firstKeyId = currentKeyId(table, SSN);
+        final KeyManagementUtility utility = newUtility(plain);
+
+        final KeyManagementException rotateError = assertThrows(KeyManagementException.class,
+            () -> utility.rotateDataKeyAndReencrypt(table, SSN, PK, null, 4));
+        assertTrue(rotateError.getMessage().contains("must have a built-in type")
+            && rotateError.getMessage().contains(type), rotateError.getMessage());
+        assertEquals(firstKeyId, currentKeyId(table, SSN));
+
+        // The repair needs a previous key: the legacy rotation switches keys without touching rows,
+        // and the table has none.
+        utility.rotateDataKey(table, SSN, null);
+        final int switchedKeyId = currentKeyId(table, SSN);
+        final int keyRowsBefore = keyRowCount(table);
+        final KeyManagementException repairError = assertThrows(KeyManagementException.class,
+            () -> utility.reencryptRemainingRows(table, SSN, PK, Collections.singletonList(firstKeyId), 4));
+        assertTrue(repairError.getMessage().contains("must have a built-in type")
+            && repairError.getMessage().contains(type), repairError.getMessage());
+
+        assertEquals(switchedKeyId, currentKeyId(table, SSN));
+        assertEquals(keyRowsBefore, keyRowCount(table));
+      } finally {
+        try (Statement stmt = plain.createStatement()) {
+          stmt.execute("DROP TABLE IF EXISTS " + table);
+          stmt.execute("DROP TYPE IF EXISTS " + type);
+        }
+      }
+    }
+  }
+
+  /** A domain over a built-in type counts as that type, so it can still be re-encrypted. */
+  @TestTemplate
+  @EnableOnDatabaseEngine(DatabaseEngine.PG)
+  void test14PostgresPrimaryKeyOfDomainOverBuiltInTypeIsReencrypted() throws Exception {
+    final String table = createEncryptedTable("domainpk", SSN);
+    final String domain = table + "_id";
+    try (Connection plain = KmsTestUtility.openPlainConnection()) {
+      try {
+        try (Statement stmt = plain.createStatement()) {
+          stmt.execute("CREATE DOMAIN " + domain + " AS integer CHECK (VALUE > 0)");
+          stmt.execute("ALTER TABLE " + table + " ALTER COLUMN id TYPE " + domain);
+        }
+        installHmacTriggers(table, SSN);
+        try (Connection writer = openPluginConnection()) {
+          insertRows(writer, table, 1, 6, false);
+        }
+        final int oldKeyId = currentKeyId(table, SSN);
+
+        final DataKeyReencryptionResult result =
+            newUtility(plain).rotateDataKeyAndReencrypt(table, SSN, PK, null, 4);
+
+        assertResult(result, 6, 0, 0, 2);
+        assertEquals(Collections.singletonList(oldKeyId), result.getSourceKeyIds());
+        assertAllRowsDecrypt(table, 6, false);
+      } finally {
+        try (Statement stmt = plain.createStatement()) {
+          stmt.execute("DROP TABLE IF EXISTS " + table);
+          stmt.execute("DROP DOMAIN IF EXISTS " + domain);
+        }
+      }
+    }
   }
 
   private Connection openWrapperConnection(String plugins) throws SQLException {
@@ -718,6 +904,7 @@ public class KmsKeyRotationIntegrationTest {
     props.setProperty(PropertyDefinition.PLUGINS.name, "sqlParser,kmsEncryption");
     props.setProperty(EncryptionConfig.KMS_REGION.name, region);
     props.setProperty(EncryptionConfig.METADATA_CACHE_REFRESH_INTERVAL_MS.name, "3600000");
+    props.setProperty(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name, allowedMasterKeyArns);
     final Connection conn = DriverManager.getConnection(ConnectionStringHelper.getWrapperUrl(), props);
     connections.add(conn);
     return conn;
@@ -744,16 +931,9 @@ public class KmsKeyRotationIntegrationTest {
     }
     ddl.append(")");
 
-    try (Connection conn = openPlainConnection()) {
+    try (Connection conn = KmsTestUtility.openPlainConnection()) {
       try (Statement stmt = conn.createStatement()) {
         stmt.execute(ddl.toString());
-        if (isPg) {
-          for (String column : encryptedColumns) {
-            stmt.execute("CREATE TRIGGER " + table + "_" + column + "_hmac "
-                + "BEFORE INSERT OR UPDATE ON " + table + " "
-                + "FOR EACH ROW EXECUTE FUNCTION validate_encrypted_data_hmac('" + column + "')");
-          }
-        }
       }
       final KeyManagementUtility utility = newUtility(conn);
       for (String column : encryptedColumns) {
@@ -859,7 +1039,7 @@ public class KmsKeyRotationIntegrationTest {
   /** Stored bytes of a column by primary key, read on a plain connection. */
   private static Map<Integer, byte[]> readRawValues(String table, String column) throws SQLException {
     final Map<Integer, byte[]> values = new LinkedHashMap<>();
-    try (Connection conn = openPlainConnection();
+    try (Connection conn = KmsTestUtility.openPlainConnection();
          Statement stmt = conn.createStatement();
          ResultSet rs = stmt.executeQuery("SELECT id, " + column + " FROM " + table + " ORDER BY id")) {
       while (rs.next()) {
@@ -870,7 +1050,7 @@ public class KmsKeyRotationIntegrationTest {
   }
 
   private static int currentKeyId(String table, String column) throws SQLException {
-    try (Connection conn = openPlainConnection();
+    try (Connection conn = KmsTestUtility.openPlainConnection();
          PreparedStatement stmt = conn.prepareStatement(
              "SELECT key_id FROM " + METADATA_SCHEMA + ".encryption_metadata "
                  + "WHERE table_name = ? AND column_name = ?")) {
@@ -883,24 +1063,8 @@ public class KmsKeyRotationIntegrationTest {
     }
   }
 
-  private static String hmacKeyHex(int keyId) throws SQLException {
-    try (Connection conn = openPlainConnection();
-         PreparedStatement stmt = conn.prepareStatement(
-             "SELECT hmac_key FROM " + METADATA_SCHEMA + ".key_storage WHERE id = ?")) {
-      stmt.setInt(1, keyId);
-      try (ResultSet rs = stmt.executeQuery()) {
-        assertTrue(rs.next(), "Key " + keyId + " not found");
-        final StringBuilder hex = new StringBuilder();
-        for (byte b : rs.getBytes(1)) {
-          hex.append(String.format("%02x", b));
-        }
-        return hex.toString();
-      }
-    }
-  }
-
   private static String masterKeyArn(int keyId) throws SQLException {
-    try (Connection conn = openPlainConnection();
+    try (Connection conn = KmsTestUtility.openPlainConnection();
          PreparedStatement stmt = conn.prepareStatement(
              "SELECT master_key_arn FROM " + METADATA_SCHEMA + ".key_storage WHERE id = ?")) {
       stmt.setInt(1, keyId);
@@ -912,7 +1076,7 @@ public class KmsKeyRotationIntegrationTest {
   }
 
   private static int keyRowCount(String table) throws SQLException {
-    try (Connection conn = openPlainConnection();
+    try (Connection conn = KmsTestUtility.openPlainConnection();
          PreparedStatement stmt = conn.prepareStatement(
              "SELECT count(*) FROM " + METADATA_SCHEMA + ".key_storage WHERE name LIKE ?")) {
       stmt.setString(1, "key-" + table + "-%");
@@ -939,22 +1103,12 @@ public class KmsKeyRotationIntegrationTest {
     }
   }
 
-  private static String currentSetting(Connection conn, String name) throws SQLException {
-    try (PreparedStatement stmt = conn.prepareStatement("SELECT current_setting(?, true)")) {
-      stmt.setString(1, name);
-      try (ResultSet rs = stmt.executeQuery()) {
-        assertTrue(rs.next());
-        return rs.getString(1);
-      }
-    }
-  }
-
-  /** Lower-case hex of a MySQL user variable; the name is built from validated identifiers. */
-  private static String userVariableHex(Connection conn, String name) throws SQLException {
-    try (Statement stmt = conn.createStatement();
-         ResultSet rs = stmt.executeQuery("SELECT LOWER(HEX(@" + name + "))")) {
-      assertTrue(rs.next());
-      return rs.getString(1);
+  /** Writes a raw value into the row's ssn column, which fires the HMAC trigger in this session. */
+  private static void setSsn(Connection conn, String table, int id, byte[] value) throws SQLException {
+    try (PreparedStatement stmt = conn.prepareStatement("UPDATE " + table + " SET ssn = ? WHERE id = ?")) {
+      stmt.setBytes(1, value);
+      stmt.setInt(2, id);
+      assertEquals(1, stmt.executeUpdate());
     }
   }
 
@@ -966,21 +1120,4 @@ public class KmsKeyRotationIntegrationTest {
     return sb.toString();
   }
 
-  private static String regionFromArn(String keyId) {
-    // arn:aws:kms:<region>:<account>:key/<id>
-    if (keyId == null || !keyId.startsWith("arn:")) {
-      return null;
-    }
-    final String[] parts = keyId.split(":");
-    return parts.length > 3 ? parts[3] : null;
-  }
-
-  private static String firstNonEmpty(String... values) {
-    for (String value : values) {
-      if (value != null && !value.trim().isEmpty()) {
-        return value.trim();
-      }
-    }
-    return null;
-  }
 }
