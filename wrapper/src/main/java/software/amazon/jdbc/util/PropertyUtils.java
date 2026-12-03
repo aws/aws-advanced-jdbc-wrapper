@@ -43,6 +43,7 @@ public class PropertyUtils {
   // Node-selection property names already reported by removeHostSelectionProperties, so the warning is
   // emitted once per property per JVM rather than once per monitor created.
   private static final Set<String> reportedHostSelectionProperties = ConcurrentHashMap.newKeySet();
+  private static final String IAM_ACCESS_TOKEN_PROPERTY_NAME = "iamAccessTokenPropertyName";
   private static final Set<Object> SECRET_PROPERTIES = Collections.unmodifiableSet(
       new HashSet<>(Collections.singletonList(PropertyDefinition.PASSWORD.name))
   );
@@ -223,8 +224,11 @@ public class PropertyUtils {
 
   public static @NonNull Properties maskProperties(final Properties props) {
     final Properties maskedProperties = copyProperties(props);
+    final String iamAccessTokenPropertyName = props.getProperty(IAM_ACCESS_TOKEN_PROPERTY_NAME);
     for (Object key : maskedProperties.keySet()) {
-      if (isSecretProperty(key) || key.toString().toLowerCase().contains("password")) {
+      if (isSecretProperty(key)
+          || key.toString().toLowerCase().contains("password")
+          || key.toString().equals(iamAccessTokenPropertyName)) {
         maskedProperties.setProperty(key.toString(), "***");
       }
     }

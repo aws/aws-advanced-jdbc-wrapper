@@ -18,6 +18,7 @@ package software.amazon.jdbc.hostlistprovider;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.when;
 
@@ -73,6 +74,18 @@ public class ConnectionStringHostListProviderTest {
         .filter(host -> hostAndPort.equals(host.getHostAndPort()))
         .findFirst()
         .orElseThrow(() -> new AssertionError("host not in list: " + hostAndPort));
+  }
+
+  @Test
+  void parsedListEmpty_masksPasswordInUrl() {
+    final String url = "jdbc:mysql:?user=test&password=secret";
+    final ConnectionStringHostListProvider provider =
+        new ConnectionStringHostListProvider(new Properties(), url, hostListProviderService);
+
+    final SQLException exception = assertThrows(SQLException.class, provider::refresh);
+
+    assertFalse(exception.getMessage().contains("secret"));
+    assertTrue(exception.getMessage().contains("password=***"));
   }
 
   @Test
