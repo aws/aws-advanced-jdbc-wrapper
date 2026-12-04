@@ -318,6 +318,20 @@ public class AuroraInitialConnectionStrategyPlugin extends AbstractConnectionPlu
           }
 
           if (this.pluginService.isNetworkException(ex, this.pluginService.getTargetDriverDialect())) {
+            if (roleToVerify == HostRole.WRITER
+                || substitutionStrategy == InstanceSubstitutionStrategy.SUBSTITUTE_WITH_WRITER) {
+              // The writer is picked from the topology regardless of its availability flag, so after a
+              // failover this loop would keep dialing the demoted writer until it comes back as a reader.
+              // Pick up the topology the monitor already has; if it still names the host that just failed,
+              // give the cluster a moment before retrying instead of hammering it.
+              // candidateHost is null when the connect itself threw, so compare the topology's writer
+              // before and after the refresh rather than against the candidate.
+              final HostSpec writerBeforeRefresh = Utils.getWriter(this.pluginService.getAllHosts());
+              this.refreshHostListAfterNetworkError();
+              if (this.isSameWriter(writerBeforeRefresh, Utils.getWriter(this.pluginService.getAllHosts()))) {
+                this.delayAfterNetworkError();
+              }
+            }
             // Retry connection.
             continue;
           }
@@ -640,6 +654,36 @@ public class AuroraInitialConnectionStrategyPlugin extends AbstractConnectionPlu
           "AuroraInitialConnectionStrategyPlugin.invalidSettingForEndpoint",
           new Object[]{VERIFY_OPENED_CONNECTION_ROLE.name, "writer", "reader cluster or custom cluster"}));
     }
+  }
+
+  /**
+   * Best-effort topology refresh after a candidate writer refused the connection with a network error.
+   * A failed refresh is logged and otherwise ignored: the retry loop goes on with the topology it has.
+   */
+  protected void refreshHostListAfterNetworkError() {
+    try {
+      this.pluginService.forceRefreshHostList();
+    } catch (SQLException refreshEx) {
+      LOGGER.finest(() -> Messages.get(
+          "AuroraInitialConnectionStrategyPlugin.topologyRefreshFailedAfterNetworkError",
+          new Object[] {refreshEx.getMessage()}));
+    }
+  }
+
+  /**
+   * True unless the refresh produced a writer the loop has not tried yet: a different host, or a writer
+   * where there was none. A topology that still has no writer counts as unchanged.
+   */
+  protected boolean isSameWriter(final @Nullable HostSpec before, final @Nullable HostSpec after) {
+    if (after == null) {
+      return true;
+    }
+    return before != null && before.getHost().equalsIgnoreCase(after.getHost());
+  }
+
+  // Separate from delay() so tests can tell this wait apart from the wrong-role one.
+  protected void delayAfterNetworkError() {
+    this.delay(this.retryDelayMs);
   }
 
   private void delay(final long delayMs) {
