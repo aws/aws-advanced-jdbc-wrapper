@@ -51,23 +51,38 @@ public class KmsEncryptionUtilityTest {
   }
 
   @Test
-  void initialize_refusesToStart_withoutAnAllowList() {
-    final SQLException e = assertThrows(SQLException.class, () -> utility.initialize(props()));
+  void initialize_succeedsWithoutAnAllowList_butFirstConnectionFails() throws Exception {
+    // initialize() no longer fails immediately when the allow-list is absent; the error is deferred
+    // to the first connection attempt, where the plugin queries key_storage and fails when the table
+    // is empty (the mock returns an empty set by default).
+    assertDoesNotThrow(() -> utility.initialize(props()));
 
-    assertTrue(e.getMessage().contains(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name + " is required"),
-        e.getMessage());
+    try (MockedConstruction<MetadataManager> metadataManagers = mockConstruction(MetadataManager.class);
+        MockedConstruction<KeyManager> keyManagers = mockConstruction(KeyManager.class)) {
+      final Connection connection = mock(Connection.class);
+      final SQLException e = assertThrows(SQLException.class,
+          () -> utility.ensureInitializedWithConnection(connection));
+      assertTrue(e.getMessage().contains(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name),
+          e.getMessage());
+    }
   }
 
   @ParameterizedTest
   @ValueSource(strings = {"", " ", " , "})
-  void initialize_refusesToStart_withABlankAllowList(String allowList) {
+  void initialize_succeedsWithABlankAllowList_butFirstConnectionFails(String allowList) throws Exception {
+    // A blank allow-list is treated as "not set" and triggers the same deferred derivation path.
     final Properties props = props();
     props.setProperty(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name, allowList);
+    assertDoesNotThrow(() -> utility.initialize(props));
 
-    final SQLException e = assertThrows(SQLException.class, () -> utility.initialize(props));
-
-    assertTrue(e.getMessage().contains(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name + " is required"),
-        e.getMessage());
+    try (MockedConstruction<MetadataManager> metadataManagers = mockConstruction(MetadataManager.class);
+        MockedConstruction<KeyManager> keyManagers = mockConstruction(KeyManager.class)) {
+      final Connection connection = mock(Connection.class);
+      final SQLException e = assertThrows(SQLException.class,
+          () -> utility.ensureInitializedWithConnection(connection));
+      assertTrue(e.getMessage().contains(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name),
+          e.getMessage());
+    }
   }
 
   @Test
@@ -105,15 +120,17 @@ public class KmsEncryptionUtilityTest {
   }
 
   @Test
-  void initialize_refusesToStart_withoutARegionOrAKeyArn() {
+  void initialize_defaultsRegionToUsEast1_whenRegionCannotBeDerivedFromAliasArn() throws Exception {
+    // When kms.region is unset and the allow-list contains only aliases (no region in the ARN),
+    // the plugin defaults to us-east-1 and logs a warning.
     final Properties props = new Properties();
     props.setProperty(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name, "alias/payments");
     final Properties before = new Properties();
     before.putAll(props);
 
-    final SQLException e = assertThrows(SQLException.class, () -> utility.initialize(props));
+    assertDoesNotThrow(() -> utility.initialize(props));
 
-    assertTrue(e.getMessage().contains(EncryptionConfig.KMS_REGION.name + " is required"), e.getMessage());
+    assertEquals("us-east-1", utility.getConfig().getKmsRegion());
     assertEquals(before, props);
   }
 

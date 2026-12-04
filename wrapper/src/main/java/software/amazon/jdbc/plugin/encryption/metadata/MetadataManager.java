@@ -230,6 +230,44 @@ public class MetadataManager {
   }
 
   /**
+   * Queries key_storage for every distinct master key ARN recorded there. Used as a fallback
+   * when {@code encryptionAllowedMasterKeyArns} is not configured: the existing keys become
+   * the allow-list.
+   *
+   * @return the set of distinct non-null master key ARN strings, never null, possibly empty
+   * @throws MetadataException if the query fails
+   */
+  public Set<String> fetchAllMasterKeyArns() throws MetadataException {
+    SchemaName schema = config.getEncryptionMetadataSchema();
+    Set<String> arns = new HashSet<>();
+    Connection conn = null;
+    try {
+      conn = getConnection();
+      final String sql = "SELECT DISTINCT master_key_arn FROM " + schema + ".key_storage"
+          + " WHERE master_key_arn IS NOT NULL";
+      try (PreparedStatement stmt = conn.prepareStatement(sql);
+          ResultSet rs = stmt.executeQuery()) {
+        while (rs.next()) {
+          final String arn = rs.getString(1);
+          if (arn != null && !arn.trim().isEmpty()) {
+            arns.add(arn.trim());
+          }
+        }
+      }
+    } catch (SQLException e) {
+      throw new MetadataException(Messages.get("MetadataManager.fetchMasterKeyArnsFailed"), e);
+    } finally {
+      try {
+        closeConnection(conn);
+      } catch (SQLException e) {
+        LOGGER.warning(() -> Messages.get("MetadataManager.closeConnectionFailed",
+            new Object[]{e.getMessage()}));
+      }
+    }
+    return arns;
+  }
+
+  /**
    * Refreshes the metadata cache by reloading from the database. This method is thread-safe and can
    * be called without application restart.
    *
