@@ -43,7 +43,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Properties;
 import java.util.Set;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -76,7 +75,6 @@ class HostMonitorV1ImplTest {
   @Mock EventPublisher eventPublisher;
 
   private static final long SHORT_INTERVAL_MILLIS = 30;
-  private static final long SHORT_INTERVAL_SECONDS = TimeUnit.MILLISECONDS.toSeconds(SHORT_INTERVAL_MILLIS);
   private static final long LONG_INTERVAL_MILLIS = 300;
 
   private AutoCloseable closeable;
@@ -125,7 +123,7 @@ class HostMonitorV1ImplTest {
 
   @Test
   void test_6_isConnectionHealthyWithExistingConnection() throws SQLException {
-    when(connection.isValid(eq((int) SHORT_INTERVAL_SECONDS))).thenReturn(Boolean.TRUE, Boolean.FALSE);
+    when(connection.isValid(1)).thenReturn(Boolean.TRUE, Boolean.FALSE);
     when(connection.isClosed()).thenReturn(Boolean.FALSE);
 
     // Start up a monitoring connection.
@@ -139,7 +137,30 @@ class HostMonitorV1ImplTest {
         monitor.checkConnectionStatus(SHORT_INTERVAL_MILLIS);
     assertFalse(isValid2);
 
-    verify(connection, times(2)).isValid(anyInt());
+    verify(connection, times(2)).isValid(1);
+  }
+
+  @Test
+  void test_isValidTimeoutHasOneSecondMinimum() throws SQLException {
+    when(connection.isClosed()).thenReturn(Boolean.FALSE);
+    when(connection.isValid(1)).thenReturn(Boolean.TRUE);
+    monitor.monitoringConn.set(connection);
+
+    assertTrue(monitor.checkConnectionStatus(100));
+    assertTrue(monitor.checkConnectionStatus(1999));
+
+    verify(connection, times(2)).isValid(1);
+  }
+
+  @Test
+  void test_isValidTimeoutRetainsLongIntervalConversion() throws SQLException {
+    when(connection.isClosed()).thenReturn(Boolean.FALSE);
+    when(connection.isValid(5)).thenReturn(Boolean.TRUE);
+    monitor.monitoringConn.set(connection);
+
+    assertTrue(monitor.checkConnectionStatus(10_000));
+
+    verify(connection).isValid(5);
   }
 
   @Test
