@@ -371,9 +371,11 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
     if (this.connectionHandler != null) {
       this.connectionHandler.close();
     }
-    this.closeNodeMonitors();
+    // Close JDBC connections before waiting for node-monitor threads. Interrupting a driver thread
+    // blocked in a socket read is not reliable; closing the socket is what makes it return.
     this.nodeThreadConnectionCleanUp();
     this.monitoringConnection.clean();
+    this.closeNodeMonitors();
     this.servicesContainer.getEventPublisher().unsubscribe(
         this, Collections.singleton(MonitorResetEvent.class));
   }
