@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayOutputStream;
@@ -49,15 +50,20 @@ import java.time.OffsetDateTime;
 import java.time.OffsetTime;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
+import java.util.Arrays;
 import java.util.Calendar;
 import java.util.HashSet;
 import java.util.TimeZone;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.WrapperUtils;
 
 @SuppressWarnings("unchecked")
@@ -289,6 +295,154 @@ public class CachedResultSetTest {
     } catch (SQLException e) {
       // Expected an exception if the column doesn't exist
     }
+  }
+
+  @Test
+  void test_duplicate_column_labels_round_trip() throws SQLException {
+    when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetadata);
+    when(mockResultSetMetadata.getColumnCount()).thenReturn(2);
+    when(mockResultSetMetadata.getColumnLabel(1)).thenReturn("id");
+    when(mockResultSetMetadata.getColumnLabel(2)).thenReturn("id");
+    when(mockResultSet.next()).thenReturn(true, false);
+    when(mockResultSet.getObject(1)).thenReturn(10);
+    when(mockResultSet.getObject(2)).thenReturn(20);
+    final CachedResultSet source = new CachedResultSet(mockResultSet);
+
+    try (ResultSet decoded = CachedResultSet.deserializeFromByteArray(source.serializeIntoByteArray())) {
+      assertTrue(decoded.next());
+      assertEquals(10, decoded.getInt(1));
+      assertEquals(20, decoded.getInt(2));
+      assertThrows(SQLException.class, () -> decoded.getInt(3));
+    }
+  }
+
+  @Test
+  void test_oversized_metadata_array_is_rejected() throws SQLException {
+    // Only the Java 11+ variant in the multi-release JAR limits array lengths. The testJava17MultiRelease
+    // Gradle task runs this test against that JAR. Without the limit, readObject would try to allocate the array.
+    final java.security.CodeSource source = ArrayLengthLimit.class.getProtectionDomain().getCodeSource();
+    assumeTrue(source != null && source.getLocation().getPath().endsWith(".jar"));
+
+    setUpDefaultTestResultSet();
+    final byte[] data = new CachedResultSet(testResultSet).serializeIntoByteArray();
+
+    // After the Field[] class name come: serialVersionUID (8), flags (1), field count (2),
+    // end-of-annotation (1), null superclass (1), then the array length.
+    final byte[] name = "[Lsoftware.amazon.jdbc.plugin.cache.CachedResultSetMetaData$Field;"
+        .getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+    int lengthOffset = -1;
+    for (int i = 0; i + name.length <= data.length && lengthOffset < 0; i++) {
+      if (java.util.Arrays.equals(java.util.Arrays.copyOfRange(data, i, i + name.length), name)) {
+        lengthOffset = i + name.length + 13;
+      }
+    }
+    assertTrue(lengthOffset > 0);
+    java.nio.ByteBuffer.wrap(data).putInt(lengthOffset, Integer.MAX_VALUE);
+
+    assertThrows(SQLException.class, () -> CachedResultSet.deserializeFromByteArray(data));
+  }
+
+  @Test
+  void test_truncated_result_cannot_fit_all_cell_lengths() throws SQLException {
+    final AtomicInteger rows = new AtomicInteger(600);
+    when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetadata);
+    when(mockResultSetMetadata.getColumnCount()).thenReturn(1);
+    when(mockResultSetMetadata.getColumnLabel(1)).thenReturn("id");
+    when(mockResultSet.next()).thenAnswer(call -> rows.getAndDecrement() > 0);
+    when(mockResultSet.getObject(1)).thenReturn(1);
+    final byte[] data = new CachedResultSet(mockResultSet).serializeIntoByteArray();
+    // The 600 cell lengths alone need 2,400 bytes.
+    final byte[] truncated = Arrays.copyOf(data, 2048);
+    final SQLException error = assertThrows(
+        SQLException.class, () -> CachedResultSet.deserializeFromByteArray(truncated));
+    assertEquals(Messages.get("CachedResultSet.invalidDimensions"), error.getMessage());
+  }
+
+  @Test
+  void test_truncated_result_cannot_fit_value_length() throws SQLException {
+    final AtomicInteger rows = new AtomicInteger(1);
+    final char[] value = new char[4000];
+    Arrays.fill(value, 'x');
+    when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetadata);
+    when(mockResultSetMetadata.getColumnCount()).thenReturn(1);
+    when(mockResultSetMetadata.getColumnLabel(1)).thenReturn("id");
+    when(mockResultSet.next()).thenAnswer(call -> rows.getAndDecrement() > 0);
+    when(mockResultSet.getObject(1)).thenReturn(new String(value));
+    final byte[] data = new CachedResultSet(mockResultSet).serializeIntoByteArray();
+    // The value alone is longer than half of the entry.
+    final byte[] truncated = Arrays.copyOf(data, data.length / 2);
+    final SQLException error = assertThrows(
+        SQLException.class, () -> CachedResultSet.deserializeFromByteArray(truncated));
+    assertEquals(Messages.get("CachedResultSet.invalidDimensions"), error.getMessage());
+  }
+
+  @Test
+  void test_relative_past_last_row_does_not_wrap() throws SQLException {
+    final AtomicInteger rows = new AtomicInteger(2);
+    when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetadata);
+    when(mockResultSetMetadata.getColumnCount()).thenReturn(1);
+    when(mockResultSetMetadata.getColumnLabel(1)).thenReturn("id");
+    when(mockResultSet.next()).thenAnswer(call -> rows.getAndDecrement() > 0);
+    when(mockResultSet.getObject(1)).thenReturn(1);
+    final CachedResultSet cached = new CachedResultSet(mockResultSet);
+    assertTrue(cached.next());
+    assertTrue(cached.next());
+    assertFalse(cached.relative(Integer.MAX_VALUE));
+    assertTrue(cached.isAfterLast());
+  }
+
+  @Test
+  void test_row_count_tracks_changes_to_rows() throws SQLException {
+    when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetadata);
+    when(mockResultSetMetadata.getColumnCount()).thenReturn(1);
+    when(mockResultSetMetadata.getColumnLabel(1)).thenReturn("id");
+    when(mockResultSet.next()).thenReturn(true, false);
+    when(mockResultSet.getObject(1)).thenReturn(1);
+    final CachedResultSet result = new CachedResultSet(mockResultSet);
+
+    result.rows.clear();
+
+    assertFalse(result.next());
+    try (ResultSet decoded = CachedResultSet.deserializeFromByteArray(result.serializeIntoByteArray())) {
+      assertFalse(decoded.next());
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0, 1, 4097})
+  void test_zero_column_result_round_trip(int rowCount) throws SQLException {
+    final AtomicInteger remaining = new AtomicInteger(rowCount);
+    when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetadata);
+    when(mockResultSetMetadata.getColumnCount()).thenReturn(0);
+    when(mockResultSet.next()).thenAnswer(call -> remaining.getAndDecrement() > 0);
+    final CachedResultSet source = new CachedResultSet(mockResultSet);
+    final byte[] data = source.serializeIntoByteArray();
+    final CachedResultSet decoded = (CachedResultSet) CachedResultSet.deserializeFromByteArray(data);
+
+    assertEquals(0, decoded.getMetaData().getColumnCount());
+    assertTrue(decoded.isBeforeFirst());
+    assertEquals(rowCount > 0, decoded.last());
+    assertEquals(rowCount, decoded.getRow());
+    if (rowCount > 0) {
+      assertTrue(decoded.isLast());
+      assertThrows(SQLException.class, () -> decoded.getObject(1));
+      assertThrows(SQLException.class, () -> decoded.getObject(-1));
+      assertFalse(decoded.relative(Integer.MAX_VALUE));
+      assertTrue(decoded.isAfterLast());
+      assertTrue(decoded.previous());
+      assertEquals(rowCount, decoded.getRow());
+    }
+    assertFalse(decoded.next());
+    decoded.beforeFirst();
+    for (int row = 1; row <= rowCount; row++) {
+      assertTrue(decoded.next());
+      assertEquals(row, decoded.getRow());
+    }
+    assertFalse(decoded.next());
+    assertArrayEquals(data, decoded.serializeIntoByteArray());
+    // The row count alone represents all zero-column rows in both directions.
+    assertTrue(source.rows.isEmpty());
+    assertTrue(decoded.rows.isEmpty());
   }
 
   @Test
