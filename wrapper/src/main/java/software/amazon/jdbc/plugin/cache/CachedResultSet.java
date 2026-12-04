@@ -298,6 +298,9 @@ public class CachedResultSet implements ResultSet {
       zeroColumnRowCount = count;
     } else {
       while (resultSet.next()) {
+        if (rows.size() == Integer.MAX_VALUE) {
+          throw new SQLException(Messages.get("CachedResultSet.invalidDimensions"));
+        }
         final CachedRow row = new CachedRow(numColumns, config);
         for (int i = 1; i <= numColumns; ++i) {
           Object rowObj = resultSet.getObject(i);
@@ -413,6 +416,8 @@ public class CachedResultSet implements ResultSet {
       throws SQLException {
     try (ByteArrayInputStream bis = new ByteArrayInputStream(data);
          ObjectInputStream ois = new SafeObjectInputStream(bis, config)) {
+      // The metadata holds an array of columns. Reject an array longer than the entry before the JVM allocates it.
+      ArrayLengthLimit.install(ois, data.length);
       CachedResultSetMetaData metadata = (CachedResultSetMetaData) ois.readObject();
       int numRows = ois.readInt();
       int numColumns = metadata.getColumnCount();
@@ -1003,7 +1008,7 @@ public class CachedResultSet implements ResultSet {
 
   // Check the column index passed in is proper, and return the value of the column from the current row
   private @Nullable Object checkAndGetColumnValue(final int columnIndex) throws SQLException {
-    if (columnIndex < 1 || columnIndex > this.columnNames.size()) {
+    if (columnIndex < 1 || columnIndex > this.metadata.getColumnCount()) {
       throw new SQLException(Messages.get("CachedResultSet.columnOutOfBounds"));
     }
     final CachedRow row = this.rows.get(this.currentRow);

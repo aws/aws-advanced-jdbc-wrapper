@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayOutputStream;
@@ -294,6 +295,51 @@ public class CachedResultSetTest {
     } catch (SQLException e) {
       // Expected an exception if the column doesn't exist
     }
+  }
+
+  @Test
+  void test_duplicate_column_labels_round_trip() throws SQLException {
+    when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetadata);
+    when(mockResultSetMetadata.getColumnCount()).thenReturn(2);
+    when(mockResultSetMetadata.getColumnLabel(1)).thenReturn("id");
+    when(mockResultSetMetadata.getColumnLabel(2)).thenReturn("id");
+    when(mockResultSet.next()).thenReturn(true, false);
+    when(mockResultSet.getObject(1)).thenReturn(10);
+    when(mockResultSet.getObject(2)).thenReturn(20);
+    final CachedResultSet source = new CachedResultSet(mockResultSet);
+
+    try (ResultSet decoded = CachedResultSet.deserializeFromByteArray(source.serializeIntoByteArray())) {
+      assertTrue(decoded.next());
+      assertEquals(10, decoded.getInt(1));
+      assertEquals(20, decoded.getInt(2));
+      assertThrows(SQLException.class, () -> decoded.getInt(3));
+    }
+  }
+
+  @Test
+  void test_oversized_metadata_array_is_rejected() throws SQLException {
+    // Only the Java 11+ variant in the multi-release JAR limits array lengths. The testJava17MultiRelease
+    // Gradle task runs this test against that JAR. Without the limit, readObject would try to allocate the array.
+    final java.security.CodeSource source = ArrayLengthLimit.class.getProtectionDomain().getCodeSource();
+    assumeTrue(source != null && source.getLocation().getPath().endsWith(".jar"));
+
+    setUpDefaultTestResultSet();
+    final byte[] data = new CachedResultSet(testResultSet).serializeIntoByteArray();
+
+    // After the Field[] class name come: serialVersionUID (8), flags (1), field count (2),
+    // end-of-annotation (1), null superclass (1), then the array length.
+    final byte[] name = "[Lsoftware.amazon.jdbc.plugin.cache.CachedResultSetMetaData$Field;"
+        .getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+    int lengthOffset = -1;
+    for (int i = 0; i + name.length <= data.length && lengthOffset < 0; i++) {
+      if (java.util.Arrays.equals(java.util.Arrays.copyOfRange(data, i, i + name.length), name)) {
+        lengthOffset = i + name.length + 13;
+      }
+    }
+    assertTrue(lengthOffset > 0);
+    java.nio.ByteBuffer.wrap(data).putInt(lengthOffset, Integer.MAX_VALUE);
+
+    assertThrows(SQLException.class, () -> CachedResultSet.deserializeFromByteArray(data));
   }
 
   @Test
