@@ -311,6 +311,7 @@ public class CachedResultSetTest {
       assertTrue(decoded.next());
       assertEquals(10, decoded.getInt(1));
       assertEquals(20, decoded.getInt(2));
+      assertEquals(10, decoded.getInt("id"));
       assertThrows(SQLException.class, () -> decoded.getInt(3));
     }
   }
@@ -352,6 +353,24 @@ public class CachedResultSetTest {
 
     assertTrue(decoded.next());
     assertThrows(SQLException.class, () -> decoded.getBytes(1));
+  }
+
+  @Test
+  void test_deeply_nested_cell_is_rejected() throws SQLException {
+    when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetadata);
+    when(mockResultSetMetadata.getColumnCount()).thenReturn(1);
+    when(mockResultSetMetadata.getColumnLabel(1)).thenReturn("value");
+    when(mockResultSet.next()).thenReturn(true, false);
+    Object value = "leaf";
+    for (int i = 0; i < 33; i++) {
+      value = new Object[]{value};
+    }
+    when(mockResultSet.getObject(1)).thenReturn(value);
+    final byte[] data = new CachedResultSet(mockResultSet).serializeIntoByteArray();
+    final CachedResultSet decoded = (CachedResultSet) CachedResultSet.deserializeFromByteArray(data);
+
+    assertTrue(decoded.next());
+    assertThrows(SQLException.class, () -> decoded.getObject(1));
   }
 
   @Test

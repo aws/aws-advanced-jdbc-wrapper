@@ -23,11 +23,12 @@ import java.io.ObjectInputStream;
  * Stops a corrupt or malicious cache entry from making the JVM allocate a huge array.
  *
  * <p>This is the Java 11+ variant. It sets an {@link ObjectInputFilter} on the stream. The JVM calls
- * the filter with the declared array length before it allocates the array. The filter rejects the
- * stream when the length is larger than the limit. The Java 8 variant in the main source set does
- * nothing.
+ * the filter before it allocates an array or descends into a nested object. The filter rejects
+ * arrays longer than the entry and object graphs deeper than 32 levels.
  */
 final class ArrayLengthLimit {
+  private static final int MAX_DEPTH = 32;
+
   private ArrayLengthLimit() {
   }
 
@@ -40,7 +41,7 @@ final class ArrayLengthLimit {
   static void install(final ObjectInputStream in, final int maxLength) {
     final ObjectInputFilter jvmFilter = ObjectInputFilter.Config.getSerialFilter();
     in.setObjectInputFilter(info -> {
-      if (info.arrayLength() > maxLength) {
+      if (info.arrayLength() > maxLength || info.depth() > MAX_DEPTH) {
         return ObjectInputFilter.Status.REJECTED;
       }
       return jvmFilter == null ? ObjectInputFilter.Status.UNDECIDED : jvmFilter.checkInput(info);

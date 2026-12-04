@@ -286,7 +286,7 @@ public class CachedResultSet implements ResultSet {
     rows = new ArrayList<>();
     this.columnNames = new HashMap<>();
     for (int i = 1; i <= numColumns; i++) {
-      this.columnNames.put(srcMetadata.getColumnLabel(i), i);
+      this.columnNames.putIfAbsent(srcMetadata.getColumnLabel(i), i);
     }
     if (numColumns == 0) {
       int count = 0;
@@ -327,7 +327,7 @@ public class CachedResultSet implements ResultSet {
     int numColumns = md.getColumnCount();
     this.columnNames = new HashMap<>();
     for (int i = 1; i <= numColumns; i++) {
-      this.columnNames.put(md.getColumnLabel(i), i);
+      this.columnNames.putIfAbsent(md.getColumnLabel(i), i);
     }
     currentRow = -1;
     rows = resultRows;

@@ -37,6 +37,9 @@ import java.lang.reflect.Proxy;
  * class with a variant that uses the public API directly.
  */
 final class ArrayLengthLimit {
+  private static final int MAX_DEPTH = 32;
+  private static final FilterApi FILTER_API = FilterApi.load();
+
   private ArrayLengthLimit() {
   }
 
@@ -47,70 +50,120 @@ final class ArrayLengthLimit {
    * @param maxLength the longest array to allow, in elements
    */
   static void install(final ObjectInputStream in, final int maxLength) throws IOException {
-    Class<?> filterClass = null;
-    boolean legacyApi = false;
-    try {
-      filterClass = Class.forName("java.io.ObjectInputFilter");
-    } catch (ClassNotFoundException e) {
+    FILTER_API.install(in, maxLength);
+  }
+
+  private static final class FilterApi {
+    private final Class<?> filterClass;
+    private final Method getSerialFilter;
+    private final Method setObjectInputFilter;
+    private final Method arrayLength;
+    private final Method depth;
+    private final Method checkInput;
+    private final Object rejected;
+    private final Object undecided;
+    private final boolean legacyApi;
+
+    private FilterApi(
+        final Class<?> filterClass,
+        final Method getSerialFilter,
+        final Method setObjectInputFilter,
+        final Method arrayLength,
+        final Method depth,
+        final Method checkInput,
+        final Object rejected,
+        final Object undecided,
+        final boolean legacyApi) {
+      this.filterClass = filterClass;
+      this.getSerialFilter = getSerialFilter;
+      this.setObjectInputFilter = setObjectInputFilter;
+      this.arrayLength = arrayLength;
+      this.depth = depth;
+      this.checkInput = checkInput;
+      this.rejected = rejected;
+      this.undecided = undecided;
+      this.legacyApi = legacyApi;
+    }
+
+    private static FilterApi load() {
       try {
-        filterClass = Class.forName("sun.misc.ObjectInputFilter");
-        legacyApi = true;
-      } catch (ClassNotFoundException legacyApiMissing) {
-        throw new IOException("This Java runtime does not support serialization filters", legacyApiMissing);
+        Class<?> filterClass;
+        boolean legacyApi = false;
+        try {
+          filterClass = Class.forName("java.io.ObjectInputFilter");
+        } catch (ClassNotFoundException e) {
+          filterClass = Class.forName("sun.misc.ObjectInputFilter");
+          legacyApi = true;
+        }
+
+        final Class<?> configClass = Class.forName(filterClass.getName() + "$Config");
+        final Class<?> filterInfoClass = Class.forName(filterClass.getName() + "$FilterInfo");
+        final Class<?> statusClass = Class.forName(filterClass.getName() + "$Status");
+        final Method setObjectInputFilter = legacyApi
+            ? configClass.getMethod("setObjectInputFilter", ObjectInputStream.class, filterClass)
+            : ObjectInputStream.class.getMethod("setObjectInputFilter", filterClass);
+        @SuppressWarnings({"rawtypes", "unchecked"})
+        final Object rejected = Enum.valueOf((Class<? extends Enum>) statusClass, "REJECTED");
+        @SuppressWarnings({"rawtypes", "unchecked"})
+        final Object undecided = Enum.valueOf((Class<? extends Enum>) statusClass, "UNDECIDED");
+        return new FilterApi(
+            filterClass,
+            configClass.getMethod("getSerialFilter"),
+            setObjectInputFilter,
+            filterInfoClass.getMethod("arrayLength"),
+            filterInfoClass.getMethod("depth"),
+            filterClass.getMethod("checkInput", filterInfoClass),
+            rejected,
+            undecided,
+            legacyApi);
+      } catch (ReflectiveOperationException e) {
+        throw new ExceptionInInitializerError(e);
       }
     }
 
-    try {
-      final Class<?> configClass = Class.forName(filterClass.getName() + "$Config");
-      @SuppressWarnings("nullness")
-      final Object jvmFilter = configClass.getMethod("getSerialFilter").invoke(null);
-      final Class<?> filterInfoClass = Class.forName(filterClass.getName() + "$FilterInfo");
-      final Method arrayLength = filterInfoClass.getMethod("arrayLength");
-      final Method checkInput = filterClass.getMethod("checkInput", filterInfoClass);
-      final Class<?> statusClass = Class.forName(filterClass.getName() + "$Status");
-      @SuppressWarnings({"rawtypes", "unchecked"})
-      final Object rejected = Enum.valueOf((Class<? extends Enum>) statusClass, "REJECTED");
-      @SuppressWarnings({"rawtypes", "unchecked"})
-      final Object undecided = Enum.valueOf((Class<? extends Enum>) statusClass, "UNDECIDED");
-      final Object filter = Proxy.newProxyInstance(
-          filterClass.getClassLoader(),
-          new Class<?>[]{filterClass},
-          (proxy, method, args) -> {
-            if ("checkInput".equals(method.getName())) {
-              final Object info = args[0];
-              final Object declaredLength = arrayLength.invoke(info);
-              if (declaredLength != null && (long) declaredLength > maxLength) {
-                return rejected;
+    @SuppressWarnings({"argument", "nullness"})
+    private void install(final ObjectInputStream in, final int maxLength) throws IOException {
+      try {
+        final Object jvmFilter = getSerialFilter.invoke(null);
+        final Object filter = Proxy.newProxyInstance(
+            filterClass.getClassLoader(),
+            new Class<?>[]{filterClass},
+            (proxy, method, args) -> {
+              if ("checkInput".equals(method.getName())) {
+                final Object info = args[0];
+                final Object declaredLength = arrayLength.invoke(info);
+                final Object declaredDepth = depth.invoke(info);
+                if ((declaredLength != null && (long) declaredLength > maxLength)
+                    || (declaredDepth != null && (long) declaredDepth > MAX_DEPTH)) {
+                  return rejected;
+                }
+                if (jvmFilter == null) {
+                  return undecided;
+                }
+                final Object status = checkInput.invoke(jvmFilter, info);
+                return status == null ? undecided : status;
               }
-              if (jvmFilter == null) {
-                return undecided;
+              if ("toString".equals(method.getName())) {
+                return ArrayLengthLimit.class.getName();
               }
-              final Object status = checkInput.invoke(jvmFilter, info);
-              return status == null ? undecided : status;
-            }
-            if ("toString".equals(method.getName())) {
-              return ArrayLengthLimit.class.getName();
-            }
-            if ("hashCode".equals(method.getName())) {
-              return System.identityHashCode(proxy);
-            }
-            if ("equals".equals(method.getName())) {
-              return proxy == args[0];
-            }
-            throw new UnsupportedOperationException(method.getName());
-          });
-      if (legacyApi) {
-        @SuppressWarnings("nullness")
-        final Object ignored = configClass
-            .getMethod("setObjectInputFilter", ObjectInputStream.class, filterClass)
-            .invoke(null, in, filter);
-      } else {
-        ObjectInputStream.class.getMethod("setObjectInputFilter", filterClass).invoke(in, filter);
+              if ("hashCode".equals(method.getName())) {
+                return System.identityHashCode(proxy);
+              }
+              if ("equals".equals(method.getName())) {
+                return proxy == args[0];
+              }
+              throw new UnsupportedOperationException(method.getName());
+            });
+        if (legacyApi) {
+          setObjectInputFilter.invoke(null, in, filter);
+        } else {
+          setObjectInputFilter.invoke(in, filter);
+        }
+      } catch (IllegalAccessException e) {
+        throw new IOException("Unable to install the serialization filter", e);
+      } catch (InvocationTargetException e) {
+        throw new IOException("Unable to install the serialization filter", e.getCause());
       }
-    } catch (ClassNotFoundException | IllegalAccessException | NoSuchMethodException e) {
-      throw new IOException("Unable to install the serialization filter", e);
-    } catch (InvocationTargetException e) {
-      throw new IOException("Unable to install the serialization filter", e.getCause());
     }
   }
 }
