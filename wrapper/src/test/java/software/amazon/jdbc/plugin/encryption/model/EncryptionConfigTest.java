@@ -397,7 +397,7 @@ public class EncryptionConfigTest {
 
   @Test
   public void testFromProperties_defaultsRegionToUsEast1_withoutARegionOrAnAllowList() {
-    // No kms.region and no allow-list → defaults to us-east-1 for 4.7.x compatibility.
+    // No kms.region and no allow-list → defaults to us-east-1 and logs a warning.
     final EncryptionConfig config = EncryptionConfig.fromProperties(new Properties());
     assertEquals("us-east-1", config.getKmsRegion());
   }

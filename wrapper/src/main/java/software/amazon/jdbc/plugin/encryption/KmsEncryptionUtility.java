@@ -165,8 +165,8 @@ public class KmsEncryptionUtility {
 
   /**
    * Derives the master key allow-list from the keys already stored in {@code key_storage} when
-   * {@code encryptionAllowedMasterKeyArns} was not configured. This is the 4.7.x compatibility
-   * path: the plugin treats the existing keys as implicitly allowed and logs a deprecation warning.
+   * {@code encryptionAllowedMasterKeyArns} was not configured. The plugin treats the existing keys
+   * as implicitly allowed and logs a warning.
    *
    * <p>If key_storage has no keys yet (a fresh deployment), there is nothing to derive — the
    * allow-list stays empty and the plugin fails with the same "set encryptionAllowedMasterKeyArns"
