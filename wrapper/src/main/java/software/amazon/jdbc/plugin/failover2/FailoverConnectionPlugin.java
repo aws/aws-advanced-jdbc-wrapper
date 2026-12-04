@@ -416,7 +416,7 @@ public class FailoverConnectionPlugin extends AbstractConnectionPlugin implement
             "Failover.unsupportedReaderHostSelectorStrategy",
             new Object[] {this.failoverReaderHostSelectorStrategySetting});
         LOGGER.severe(message);
-        throw new FailoverFailedSQLException(message);
+        throw new SQLException(message);
       }
 
       // When we pass a timeout of 0, we inform the plugin service that it should update its topology without waiting

@@ -18,6 +18,7 @@ package software.amazon.jdbc.plugin.failover2;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertThrowsExactly;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -50,7 +51,6 @@ import software.amazon.jdbc.HostSpecBuilder;
 import software.amazon.jdbc.JdbcCallable;
 import software.amazon.jdbc.PluginService;
 import software.amazon.jdbc.hostavailability.SimpleHostAvailabilityStrategy;
-import software.amazon.jdbc.plugin.failover.FailoverFailedSQLException;
 import software.amazon.jdbc.plugin.failover.FailoverMode;
 import software.amazon.jdbc.plugin.failover.FailoverSuccessSQLException;
 import software.amazon.jdbc.targetdriverdialect.TargetDriverDialect;
@@ -165,10 +165,10 @@ class FailoverConnectionPluginTest {
     final FailoverConnectionPlugin plugin = initReaderFailover(mode, UNSUPPORTED_STRATEGY);
     when(mockPluginService.acceptsStrategy(HostRole.READER, UNSUPPORTED_STRATEGY)).thenReturn(false);
 
-    final FailoverFailedSQLException exception =
-        assertThrows(FailoverFailedSQLException.class, plugin::failoverReader);
+    final SQLException exception = assertThrowsExactly(SQLException.class, plugin::failoverReader);
 
     assertTrue(exception.getMessage().contains(UNSUPPORTED_STRATEGY), exception.getMessage());
+    verify(mockPluginService, never()).forceRefreshHostList(anyBoolean(), anyLong());
     verify(mockPluginService, never()).getHostSpecByStrategy(anyList(), any(), anyString());
     verify(mockPluginService, never()).connect(any(HostSpec.class), any(Properties.class), any());
     verify(mockReaderFailoverFailedCounter).inc();
