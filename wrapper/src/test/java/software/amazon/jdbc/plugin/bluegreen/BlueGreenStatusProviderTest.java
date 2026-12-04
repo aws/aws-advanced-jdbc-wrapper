@@ -20,10 +20,15 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -32,6 +37,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Properties;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -47,6 +53,7 @@ import software.amazon.jdbc.hostavailability.SimpleHostAvailabilityStrategy;
 import software.amazon.jdbc.targetdriverdialect.PgTargetDriverDialect;
 import software.amazon.jdbc.util.FullServicesContainer;
 import software.amazon.jdbc.util.Pair;
+import software.amazon.jdbc.util.ResourceLock;
 import software.amazon.jdbc.util.events.EventPublisher;
 import software.amazon.jdbc.util.storage.StorageService;
 
@@ -82,11 +89,24 @@ class BlueGreenStatusProviderTest {
 
   @AfterEach
   void tearDown() throws Exception {
+    BlueGreenConnectionPlugin.provider.clear();
     closeable.close();
   }
 
   private BlueGreenStatusProvider newProvider() {
     return new BlueGreenStatusProvider(mockServicesContainer, props, BGD_ID, CLUSTER_ID);
+  }
+
+  private void putProvider(final String id, final BlueGreenStatusProvider statusProvider) {
+    BlueGreenConnectionPlugin.provider.put(id, statusProvider);
+  }
+
+  private BlueGreenStatusProvider getProvider(final String id) {
+    return BlueGreenConnectionPlugin.provider.get(id);
+  }
+
+  private boolean isProviderRegistryEmpty() {
+    return BlueGreenConnectionPlugin.provider.isEmpty();
   }
 
   private BlueGreenInterimStatus interimStatus(final BlueGreenPhase phase) {
@@ -1016,5 +1036,149 @@ class BlueGreenStatusProviderTest {
         new HostSpecBuilder(new SimpleHostAvailabilityStrategy()).host("blue-node").build(),
         new HostSpecBuilder(new SimpleHostAvailabilityStrategy()).host("green-node").build()));
     return provider;
+  }
+
+  @Test
+  void stopStopsBothMonitorsAndForgetsThem() {
+    final BlueGreenStatusProvider provider = newProvider();
+    final BlueGreenStatusMonitor sourceMonitor = mock(BlueGreenStatusMonitor.class);
+    final BlueGreenStatusMonitor targetMonitor = mock(BlueGreenStatusMonitor.class);
+    provider.monitors[BlueGreenRole.SOURCE.getValue()] = sourceMonitor;
+    provider.monitors[BlueGreenRole.TARGET.getValue()] = targetMonitor;
+
+    provider.stop();
+
+    verify(sourceMonitor).requestStop();
+    verify(targetMonitor).requestStop();
+    verify(sourceMonitor).awaitStop(anyLong());
+    verify(targetMonitor).awaitStop(anyLong());
+    verify(mockStorageService).remove(BlueGreenStatus.class, BGD_ID);
+    assertTrue(provider.stopped);
+    assertNull(provider.monitors[BlueGreenRole.SOURCE.getValue()]);
+    assertNull(provider.monitors[BlueGreenRole.TARGET.getValue()]);
+
+    provider.initMonitoring();
+
+    assertNull(provider.monitors[BlueGreenRole.SOURCE.getValue()]);
+    assertNull(provider.monitors[BlueGreenRole.TARGET.getValue()]);
+  }
+
+  @Test
+  void stopSerializesWithMonitorReplacement() throws Exception {
+    class RecordingProvider extends BlueGreenStatusProvider {
+      private BlueGreenStatusMonitor replacementSource;
+      private BlueGreenStatusMonitor replacementTarget;
+
+      RecordingProvider() {
+        super(
+            BlueGreenStatusProviderTest.this.mockServicesContainer,
+            BlueGreenStatusProviderTest.this.props,
+            BGD_ID,
+            CLUSTER_ID);
+      }
+
+      @Override
+      protected void initMonitoring() {
+        this.replacementSource = mock(BlueGreenStatusMonitor.class);
+        this.replacementTarget = mock(BlueGreenStatusMonitor.class);
+        this.monitors[BlueGreenRole.SOURCE.getValue()] = this.replacementSource;
+        this.monitors[BlueGreenRole.TARGET.getValue()] = this.replacementTarget;
+      }
+    }
+
+    final RecordingProvider provider = new RecordingProvider();
+    final Thread stopThread = new Thread(provider::stop, "bg-provider-stop-test");
+    stopThread.setDaemon(true);
+
+    try (ResourceLock ignored = provider.processStatusLock.obtain()) {
+      stopThread.start();
+      provider.initMonitoring();
+    }
+
+    stopThread.join(TimeUnit.SECONDS.toMillis(5));
+
+    assertFalse(stopThread.isAlive());
+    assertTrue(provider.stopped);
+    assertNull(provider.monitors[BlueGreenRole.SOURCE.getValue()]);
+    assertNull(provider.monitors[BlueGreenRole.TARGET.getValue()]);
+    verify(provider.replacementSource).requestStop();
+    verify(provider.replacementTarget).requestStop();
+  }
+
+  /** Driver.releaseResources() must reach every provider in the JVM, otherwise their monitors run on. */
+  @Test
+  void releaseResourcesStopsEveryProviderAndForgetsIt() {
+    final BlueGreenStatusProvider first = mock(BlueGreenStatusProvider.class);
+    final BlueGreenStatusProvider second = mock(BlueGreenStatusProvider.class);
+    final BlueGreenStatusProvider.MonitorStopContext firstContext =
+        new BlueGreenStatusProvider.MonitorStopContext(null, null);
+    final BlueGreenStatusProvider.MonitorStopContext secondContext =
+        new BlueGreenStatusProvider.MonitorStopContext(null, null);
+    when(first.requestStop()).thenReturn(firstContext);
+    when(second.requestStop()).thenReturn(secondContext);
+    putProvider("bgd-1", first);
+    putProvider("bgd-2", second);
+
+    BlueGreenConnectionPlugin.releaseResources();
+
+    verify(first).requestStop();
+    verify(second).requestStop();
+    verify(first).awaitStop(eq(firstContext), anyLong());
+    verify(second).awaitStop(eq(secondContext), anyLong());
+    assertTrue(isProviderRegistryEmpty());
+  }
+
+  @Test
+  void releaseResourcesContinuesAfterProviderStopFails() {
+    final BlueGreenStatusProvider first = mock(BlueGreenStatusProvider.class);
+    final BlueGreenStatusProvider second = mock(BlueGreenStatusProvider.class);
+    final BlueGreenStatusProvider.MonitorStopContext secondContext =
+        new BlueGreenStatusProvider.MonitorStopContext(null, null);
+    doThrow(new IllegalStateException("test failure")).when(first).requestStop();
+    when(second.requestStop()).thenReturn(secondContext);
+    putProvider("bgd-1", first);
+    putProvider("bgd-2", second);
+
+    BlueGreenConnectionPlugin.releaseResources();
+
+    verify(first).requestStop();
+    verify(second).requestStop();
+    verify(second).awaitStop(eq(secondContext), anyLong());
+    assertTrue(isProviderRegistryEmpty());
+  }
+
+  @Test
+  void providerCreatedDuringReleaseRemainsRegistered() throws Exception {
+    final BlueGreenStatusProvider oldProvider = mock(BlueGreenStatusProvider.class);
+    final BlueGreenStatusProvider newProvider = mock(BlueGreenStatusProvider.class);
+    final BlueGreenStatusProvider.MonitorStopContext oldContext =
+        new BlueGreenStatusProvider.MonitorStopContext(null, null);
+    final CountDownLatch stopStarted = new CountDownLatch(1);
+    final CountDownLatch allowStop = new CountDownLatch(1);
+    doAnswer(invocation -> {
+      stopStarted.countDown();
+      if (!allowStop.await(5, TimeUnit.SECONDS)) {
+        throw new AssertionError("Timed out waiting to continue the provider stop test.");
+      }
+      return oldContext;
+    }).when(oldProvider).requestStop();
+    putProvider("bgd-1", oldProvider);
+
+    final Thread releaseThread = new Thread(
+        BlueGreenConnectionPlugin::releaseResources,
+        "bg-provider-release-test");
+    releaseThread.setDaemon(true);
+    releaseThread.start();
+
+    assertTrue(stopStarted.await(5, TimeUnit.SECONDS));
+    putProvider("bgd-2", newProvider);
+    allowStop.countDown();
+    releaseThread.join(TimeUnit.SECONDS.toMillis(5));
+
+    assertFalse(releaseThread.isAlive());
+    verify(oldProvider).requestStop();
+    verify(oldProvider).awaitStop(eq(oldContext), anyLong());
+    verify(newProvider, never()).requestStop();
+    assertSame(newProvider, getProvider("bgd-2"));
   }
 }

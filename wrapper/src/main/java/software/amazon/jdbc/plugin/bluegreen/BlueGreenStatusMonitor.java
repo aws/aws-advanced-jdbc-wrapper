@@ -34,7 +34,6 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -65,12 +64,14 @@ import software.amazon.jdbc.util.FullServicesContainer;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.PropertyUtils;
 import software.amazon.jdbc.util.RdsUtils;
+import software.amazon.jdbc.util.ResourceLock;
 import software.amazon.jdbc.util.events.DataInvalidationEvent;
 
 public class BlueGreenStatusMonitor {
 
   private static final Logger LOGGER = Logger.getLogger(BlueGreenStatusMonitor.class.getName());
   protected static final long DEFAULT_CHECK_INTERVAL_MS = TimeUnit.MINUTES.toMillis(5);
+  protected static final long STOP_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(5);
   protected static final String BG_CLUSTER_ID = "941d00a8-8238-4f7d-bf59-771bff783a8e";
 
   protected static final String latestKnownVersion = "1.0";
@@ -90,7 +91,9 @@ public class BlueGreenStatusMonitor {
 
   protected final HostSpec initialHostSpec;
 
-  protected final ExecutorService executorService = Executors.newFixedThreadPool(1);
+  // Both executors come from ExecutorFactory so their threads are daemon threads: a monitor that is
+  // still running when the application's main thread returns must not keep the JVM alive.
+  protected final ExecutorService executorService = ExecutorFactory.newSingleThreadExecutor("bg-status-monitor");
   protected final ExecutorService openConnectionExecutorService =
       ExecutorFactory.newSingleThreadExecutor("open-connection");
 
@@ -125,11 +128,15 @@ public class BlueGreenStatusMonitor {
   protected int port = -1;
 
   protected AtomicConnection connection;
+  // Serializes terminal cleanup with installation of a newly opened connection. AtomicConnection's
+  // cleanup action is not itself a synchronization boundary, so set() must not race clean().
+  protected final ResourceLock connectionLifecycleLock = new ResourceLock();
   protected final AtomicReference<@Nullable HostSpec> connectionHostSpec = new AtomicReference<>(null);
   protected final AtomicReference<@Nullable String> connectedIpAddress = new AtomicReference<>(null);
   protected final AtomicBoolean connectionHostSpecCorrect = new AtomicBoolean(false);
   protected final AtomicBoolean panicMode = new AtomicBoolean(true);
-  protected @Nullable Future<Void> openConnectionFuture = null;
+  protected volatile @Nullable Future<Void> openConnectionFuture = null;
+  protected volatile @Nullable Thread monitoringThread = null;
 
   // Whether attempts to open a monitoring connection are currently failing, and the nanoTime of the
   // first failure in the current run of failures. A separate flag is used instead of treating 0 as
@@ -188,6 +195,7 @@ public class BlueGreenStatusMonitor {
   }
 
   protected void runMonitoringLoop() {
+    this.monitoringThread = Thread.currentThread();
     try {
       while (!this.stop.get()) {
         try {
@@ -236,12 +244,16 @@ public class BlueGreenStatusMonitor {
           LOGGER.finest(() -> Messages.get("bgd.interrupted", new Object[] {this.role}));
           return;
         } catch (Exception ex) {
+          if (this.stop.get()) {
+            return;
+          }
           LOGGER.log(Level.WARNING, ex,
               () -> Messages.get("bgd.monitoringUnhandledException", new Object[] {this.role}));
         }
       }
     } finally {
-      this.connection.clean();
+      this.monitoringThread = null;
+      this.cleanConnection();
       final HostListProvider hostListProviderCopy = this.hostListProvider;
       if (hostListProviderCopy != null) {
         hostListProviderCopy.stopMonitor();
@@ -298,15 +310,70 @@ public class BlueGreenStatusMonitor {
     this.useIpAddress.set(useIpAddress);
   }
 
+  /**
+   * Stops this monitor when {@code stop} is {@code true}.
+   *
+   * @param stop must be {@code true}; a stopped monitor cannot be restarted
+   * @deprecated Use {@link #stop()}. A stopped monitor cannot be restarted.
+   */
+  @Deprecated
   public void setStop(boolean stop) {
-    this.stop.set(stop);
+    if (!stop) {
+      throw new IllegalArgumentException(Messages.get("bgd.monitorCannotRestart"));
+    }
+    this.stop();
+  }
+
+  public void stop() {
+    this.requestStop();
+    this.awaitStop(System.nanoTime() + STOP_TIMEOUT_NANOS);
+  }
+
+  protected void requestStop() {
+    this.stop.set(true);
     this.notifyChanges();
+
+    final Future<Void> openConnectionFutureCopy = this.openConnectionFuture;
+    if (openConnectionFutureCopy != null) {
+      openConnectionFutureCopy.cancel(true);
+    }
+
+    this.openConnectionExecutorService.shutdownNow();
+    this.executorService.shutdown();
+  }
+
+  protected void awaitStop(final long deadlineNano) {
+    if (Thread.currentThread() == this.monitoringThread) {
+      return;
+    }
+
+    if (!this.awaitTermination(this.executorService, deadlineNano)) {
+      this.executorService.shutdownNow();
+    }
+    this.awaitTermination(this.openConnectionExecutorService, deadlineNano);
+
+    if (this.executorService.isTerminated()) {
+      this.cleanConnection();
+    }
+  }
+
+  protected void cleanConnection() {
+    try (ResourceLock ignored = this.connectionLifecycleLock.obtain()) {
+      this.connection.clean();
+    }
+  }
+
+  private boolean awaitTermination(final ExecutorService executor, final long deadlineNano) {
+    final long remainingNano = deadlineNano - System.nanoTime();
+    if (remainingNano <= 0) {
+      return executor.isTerminated();
+    }
+
     try {
-      if (!this.executorService.awaitTermination(5, TimeUnit.SECONDS)) {
-        this.executorService.shutdownNow();
-      }
+      return executor.awaitTermination(remainingNano, TimeUnit.NANOSECONDS);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
+      return executor.isTerminated();
     }
   }
 
@@ -709,6 +776,10 @@ public class BlueGreenStatusMonitor {
   }
 
   protected void openConnection() {
+    if (this.stop.get()) {
+      return;
+    }
+
     final Connection conn = this.connection.get();
     if (!this.isConnectionClosed(conn)) {
       return;
@@ -755,14 +826,17 @@ public class BlueGreenStatusMonitor {
           // Try connecting to all known instance IPs in parallel to minimize disconnected time.
           // This is especially important during switchover when individual nodes may be
           // briefly unavailable.
-          Connection established = this.tryConnectToAllInstances(connectionHostSpecCopy);
-          if (established != null) {
-            this.connection.set(established);
+          final Connection established = this.tryConnectToAllInstances(connectionHostSpecCopy);
+          if (established != null && this.installConnection(established)) {
             LOGGER.finest(() -> Messages.get("bgd.openedConnectionWithIp",
                 new Object[] {this.role, this.connectedIpAddress.get()}));
             this.registerConnectSuccess();
             this.panicMode.set(false);
             this.notifyChanges();
+            return null;
+          }
+
+          if (this.stop.get()) {
             return null;
           }
 
@@ -777,7 +851,10 @@ public class BlueGreenStatusMonitor {
                   new Object[] {this.role, finalConnectionHostSpecCopy.getHost()}));
 
           connectedIpAddressCopy = this.getIpAddress(connectionHostSpecCopy.getHost()).orElse(null);
-          this.connection.set(this.pluginService.forceConnect(connectionHostSpecCopy, this.props));
+          final Connection established = this.pluginService.forceConnect(connectionHostSpecCopy, this.props);
+          if (!this.installConnection(established)) {
+            return null;
+          }
           this.connectedIpAddress.set(connectedIpAddressCopy);
 
           LOGGER.finest(() -> Messages.get("bgd.openedConnection",
@@ -788,6 +865,9 @@ public class BlueGreenStatusMonitor {
         this.notifyChanges();
 
       } catch (SQLException ex) {
+        if (this.stop.get()) {
+          return null;
+        }
         // can't open connection
         this.clearCheckStatusStatement();
         this.connection.set(null);
@@ -797,6 +877,41 @@ public class BlueGreenStatusMonitor {
       }
       return null;
     });
+  }
+
+  protected boolean installConnection(final Connection newConnection) {
+    try (ResourceLock ignored = this.connectionLifecycleLock.obtain()) {
+      if (this.stop.get()) {
+        this.closeConnection(newConnection);
+        return false;
+      }
+
+      try {
+        this.connection.set(newConnection);
+      } catch (IllegalStateException ex) {
+        this.closeConnection(newConnection);
+        if (!this.stop.get()) {
+          LOGGER.log(Level.WARNING, ex,
+              () -> Messages.get("bgd.errorInstallingConnection", new Object[] {this.role}));
+        }
+        return false;
+      }
+
+      if (this.stop.get()) {
+        this.connection.set(null);
+        return false;
+      }
+
+      return true;
+    }
+  }
+
+  private void closeConnection(final Connection connectionToClose) {
+    try {
+      connectionToClose.close();
+    } catch (SQLException ex) {
+      // Ignore
+    }
   }
 
   /**
@@ -841,12 +956,14 @@ public class BlueGreenStatusMonitor {
     // AtomicConnection becomes unreachable — eliminating leak risk for late completions.
     final AtomicReference<@Nullable String> winnerIp = new AtomicReference<>(null);
     final AtomicReference<@Nullable AtomicConnection> winnerHolder = new AtomicReference<>(null);
+    // A sentinel prevents attempts that finish after the waiting thread exits from becoming winners.
+    final AtomicConnection claimedHolder = new AtomicConnection(this);
     // Latch signals when either a connection succeeds or all tasks complete.
     final CountDownLatch resultReady = new CountDownLatch(1);
     final AtomicInteger completedCount = new AtomicInteger(0);
 
-    ExecutorService parallelConnExecutor = Executors.newFixedThreadPool(
-        Math.min(candidateIps.size(), 15));
+    ExecutorService parallelConnExecutor = ExecutorFactory.newFixedThreadPool(
+        Math.min(candidateIps.size(), 15), "bg-connect-to-ip");
 
     final boolean trackUnclosedConnections = PropertyDefinition.LOG_UNCLOSED_CONNECTIONS.getBoolean(this.props);
 
@@ -872,11 +989,11 @@ public class BlueGreenStatusMonitor {
               if (winnerHolder.compareAndSet(null, taskConnection)) {
                 winnerIp.set(ip);
                 resultReady.countDown(); // Wake up the waiting thread immediately.
+              } else {
+                // If we lost the race, taskConnection still holds our connection and we can close it.
+                // It also will be closed by LazyCleaner when taskConnection becomes unreachable.
+                taskConnection.clean();
               }
-
-              // If we lost the race, taskConnection still holds our connection and we can close it.
-              // It also will be closed by LazyCleaner when taskConnection becomes unreachable.
-              taskConnection.clean();
             }
           } catch (SQLException e) {
             // Connection attempt failed — nothing to clean up.
@@ -898,23 +1015,33 @@ public class BlueGreenStatusMonitor {
         throw new RuntimeException(e);
       }
 
-      AtomicConnection winnerConn = winnerHolder.get();
-      if (winnerConn != null) {
-        Connection winner = winnerConn.get();
-        if (winner != null && !winner.isClosed()) {
-          // Take ownership: clear the AtomicConnection so LazyCleaner won't close our winner.
-          winnerConn.set(null, false);
-          this.connectedIpAddress.set(winnerIp.get());
-          return winner;
+      final AtomicConnection winnerConn = winnerHolder.getAndSet(claimedHolder);
+      if (winnerConn != null && winnerConn != claimedHolder) {
+        try {
+          final Connection winner = winnerConn.get();
+          if (winner != null && !winner.isClosed()) {
+            // Take ownership: clear the AtomicConnection so LazyCleaner won't close our winner.
+            winnerConn.set(null, false);
+            this.connectedIpAddress.set(winnerIp.get());
+            return winner;
+          }
+        } finally {
+          winnerConn.clean();
         }
       }
 
     } catch (SQLException e) {
       // winner.isClosed() threw — no valid connection.
     } finally {
+      // Claim and close a winner on every exit path. Once the sentinel is installed, attempts that
+      // finish later lose their CAS and clean their own connection.
+      final AtomicConnection unclaimedWinner = winnerHolder.getAndSet(claimedHolder);
+      if (unclaimedWinner != null && unclaimedWinner != claimedHolder) {
+        unclaimedWinner.clean();
+      }
+      claimedHolder.clean();
       parallelConnExecutor.shutdownNow();
-      // All non-winner AtomicConnection instances will be cleaned up by LazyCleaner
-      // when they become unreachable, closing any connections they hold.
+      // All non-winner AtomicConnection instances will be cleaned up by their task or LazyCleaner.
     }
 
     return null;
