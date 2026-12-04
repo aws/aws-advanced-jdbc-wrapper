@@ -154,7 +154,17 @@ public class KmsAllowListIntegrationTest {
   }
 
   @TestTemplate
-  void test01PluginRefusesToStartWithoutAllowList() {
+  void test01WithEmptyKeyStorage_pluginFailsWithoutAllowList() throws Exception {
+    // When key_storage has no rows the plugin cannot derive an allow-list and must fail.
+    // Skip this test if key_storage already holds rows from a previous run: in that case the
+    // plugin would succeed, which is correct behaviour but not what this test covers.
+    try (Connection conn = openPlainConnection();
+        PreparedStatement stmt = conn.prepareStatement(
+            "SELECT 1 FROM " + METADATA_SCHEMA + ".key_storage LIMIT 1");
+        ResultSet rs = stmt.executeQuery()) {
+      assumeTrue(!rs.next(), "key_storage is not empty; skipping empty-key-storage assertion");
+    }
+
     final Properties props = pluginProps();
     props.remove(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name);
 
