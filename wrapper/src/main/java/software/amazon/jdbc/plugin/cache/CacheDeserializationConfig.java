@@ -23,16 +23,31 @@ package software.amazon.jdbc.plugin.cache;
  */
 public final class CacheDeserializationConfig {
 
+  /** Default maximum depth for a cached object graph. Matches Apache Camel's JEP 290 default. */
+  public static final int DEFAULT_MAX_DEPTH = 20;
+
   /** Default configuration: URL deserialization and StreamSource are both rejected. */
   public static final CacheDeserializationConfig STRICT =
-      new CacheDeserializationConfig(false, false);
+      new CacheDeserializationConfig(false, false, DEFAULT_MAX_DEPTH);
 
   private final boolean allowUrl;
   private final boolean allowStreamSource;
+  private final int maxDepth;
 
   public CacheDeserializationConfig(final boolean allowUrl, final boolean allowStreamSource) {
+    this(allowUrl, allowStreamSource, DEFAULT_MAX_DEPTH);
+  }
+
+  public CacheDeserializationConfig(
+      final boolean allowUrl,
+      final boolean allowStreamSource,
+      final int maxDepth) {
+    if (maxDepth < 1) {
+      throw new IllegalArgumentException("maxDepth must be positive");
+    }
     this.allowUrl = allowUrl;
     this.allowStreamSource = allowStreamSource;
+    this.maxDepth = maxDepth;
   }
 
   public boolean isAllowUrl() {
@@ -41,5 +56,9 @@ public final class CacheDeserializationConfig {
 
   public boolean isAllowStreamSource() {
     return this.allowStreamSource;
+  }
+
+  public int getMaxDepth() {
+    return this.maxDepth;
   }
 }

@@ -356,21 +356,29 @@ public class CachedResultSetTest {
   }
 
   @Test
-  void test_deeply_nested_cell_is_rejected() throws SQLException {
+  void test_deeply_nested_cell_uses_configured_limit() throws SQLException {
     when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetadata);
     when(mockResultSetMetadata.getColumnCount()).thenReturn(1);
     when(mockResultSetMetadata.getColumnLabel(1)).thenReturn("value");
     when(mockResultSet.next()).thenReturn(true, false);
     Object value = "leaf";
-    for (int i = 0; i < 33; i++) {
+    for (int i = 0; i < 21; i++) {
       value = new Object[]{value};
     }
     when(mockResultSet.getObject(1)).thenReturn(value);
-    final byte[] data = new CachedResultSet(mockResultSet).serializeIntoByteArray();
-    final CachedResultSet decoded = (CachedResultSet) CachedResultSet.deserializeFromByteArray(data);
+    final CacheDeserializationConfig defaultConfig = CacheDeserializationConfig.STRICT;
+    final byte[] data = new CachedResultSet(mockResultSet, defaultConfig).serializeIntoByteArray();
+    final CachedResultSet rejected =
+        (CachedResultSet) CachedResultSet.deserializeFromByteArray(data, defaultConfig);
 
-    assertTrue(decoded.next());
-    assertThrows(SQLException.class, () -> decoded.getObject(1));
+    assertTrue(rejected.next());
+    assertThrows(SQLException.class, () -> rejected.getObject(1));
+
+    final CacheDeserializationConfig raisedLimit = new CacheDeserializationConfig(false, false, 64);
+    final CachedResultSet accepted =
+        (CachedResultSet) CachedResultSet.deserializeFromByteArray(data, raisedLimit);
+    assertTrue(accepted.next());
+    assertTrue(accepted.getObject(1) instanceof Object[]);
   }
 
   @Test

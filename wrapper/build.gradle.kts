@@ -770,7 +770,7 @@ val testJava17MultiRelease = tasks.register<Test>("testJava17MultiRelease") {
         "software.amazon.jdbc.plugin.cache.CachedResultSetTest.test_oversized_cell_array_is_rejected"
     )
     filter.includeTestsMatching(
-        "software.amazon.jdbc.plugin.cache.CachedResultSetTest.test_deeply_nested_cell_is_rejected"
+        "software.amazon.jdbc.plugin.cache.CachedResultSetTest.test_deeply_nested_cell_uses_configured_limit"
     )
 }
 

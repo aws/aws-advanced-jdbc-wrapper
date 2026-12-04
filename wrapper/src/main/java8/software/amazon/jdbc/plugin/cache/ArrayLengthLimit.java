@@ -26,8 +26,6 @@ import sun.misc.ObjectInputFilter;
  * public-API variant from the multi-release JAR.
  */
 final class ArrayLengthLimit {
-  private static final int MAX_DEPTH = 32;
-
   private ArrayLengthLimit() {
   }
 
@@ -36,11 +34,12 @@ final class ArrayLengthLimit {
    *
    * @param in the stream to protect
    * @param maxLength the longest array to allow, in elements
+   * @param maxDepth the maximum depth of the object graph
    */
-  static void install(final ObjectInputStream in, final int maxLength) {
+  static void install(final ObjectInputStream in, final int maxLength, final int maxDepth) {
     final ObjectInputFilter jvmFilter = ObjectInputFilter.Config.getSerialFilter();
     ObjectInputFilter.Config.setObjectInputFilter(in, info -> {
-      if (info.arrayLength() > maxLength || info.depth() > MAX_DEPTH) {
+      if (info.arrayLength() > maxLength || info.depth() > maxDepth) {
         return ObjectInputFilter.Status.REJECTED;
       }
       return jvmFilter == null ? ObjectInputFilter.Status.UNDECIDED : jvmFilter.checkInput(info);

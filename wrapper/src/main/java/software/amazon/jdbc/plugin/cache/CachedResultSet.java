@@ -104,7 +104,8 @@ public class CachedResultSet implements ResultSet {
       if (rowData[columnIndex - 1] == null && rawData[columnIndex - 1] != null) {
         try (ByteArrayInputStream bis = new ByteArrayInputStream(rawData[columnIndex - 1]);
              ObjectInputStream ois = new SafeObjectInputStream(bis, this.config)) {
-          ArrayLengthLimit.install(ois, rawData[columnIndex - 1].length);
+          ArrayLengthLimit.install(
+              ois, rawData[columnIndex - 1].length, this.config.getMaxDepth());
           Object inflated = ois.readObject();
           // Inject the per-connection config so getSource(...) sees the correct opt-in state.
           // The field on CachedSQLXML is transient, so any value present in the cache bytes
@@ -418,7 +419,7 @@ public class CachedResultSet implements ResultSet {
     try (ByteArrayInputStream bis = new ByteArrayInputStream(data);
          ObjectInputStream ois = new SafeObjectInputStream(bis, config)) {
       // The metadata holds an array of columns. Reject an array longer than the entry before the JVM allocates it.
-      ArrayLengthLimit.install(ois, data.length);
+      ArrayLengthLimit.install(ois, data.length, config.getMaxDepth());
       CachedResultSetMetaData metadata = (CachedResultSetMetaData) ois.readObject();
       int numRows = ois.readInt();
       int numColumns = metadata.getColumnCount();

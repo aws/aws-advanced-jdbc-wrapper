@@ -98,6 +98,14 @@ public class RemoteQueryCachePlugin extends AbstractConnectionPlugin implements 
           "Enables authorization-aware remote query cache isolation for supported PostgreSQL "
               + "role/search-path state and MySQL/MariaDB account/role/database state.");
 
+  public static final AwsWrapperProperty CACHE_DESERIALIZATION_MAX_DEPTH =
+      new AwsWrapperProperty(
+          "cacheDeserializationMaxDepth",
+          String.valueOf(CacheDeserializationConfig.DEFAULT_MAX_DEPTH),
+          "Maximum object graph depth allowed when deserializing a cached value. Increasing this "
+              + "limit weakens protection against cache entries designed to exhaust the JVM stack.")
+          .withBounds(1L, null);
+
   private static final AwsWrapperProperty CACHE_ALLOW_STREAM_SOURCE =
       new AwsWrapperProperty(
           "cacheAllowStreamSource",
@@ -165,7 +173,8 @@ public class RemoteQueryCachePlugin extends AbstractConnectionPlugin implements 
         CACHE_ENABLE_DATABASE_MULTI_TENANCY.getBoolean(properties);
     this.deserializationConfig = new CacheDeserializationConfig(
         CACHE_ALLOW_URL.getBoolean(properties),
-        CACHE_ALLOW_STREAM_SOURCE.getBoolean(properties));
+        CACHE_ALLOW_STREAM_SOURCE.getBoolean(properties),
+        CACHE_DESERIALIZATION_MAX_DEPTH.getInteger(properties));
     this.cacheConnection = new CacheConnection(
         properties,
         this.telemetryFactory,
