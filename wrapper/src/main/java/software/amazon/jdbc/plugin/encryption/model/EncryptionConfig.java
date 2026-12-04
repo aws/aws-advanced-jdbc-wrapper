@@ -474,14 +474,16 @@ public class EncryptionConfig {
     private String kmsRegion;
     private boolean cacheEnabled = Boolean.parseBoolean(defaultOf(METADATA_CACHE_ENABLED));
     private int cacheExpirationMinutes = Integer.parseInt(defaultOf(METADATA_CACHE_EXPIRATION_MINUTES));
-    private int maxRetries = Integer.parseInt(defaultOf(KEY_MANAGEMENT_MAX_RETRIES));
+    // maxRetries and dataKeyCacheExpiration are intentionally hardcoded to their 4.7.x values
+    // rather than derived from the connection-property defaults, which differ. They will align
+    // in 5.0.0.
+    private int maxRetries = 5;
     private Duration retryBackoffBase =
         Duration.ofMillis(Long.parseLong(defaultOf(KEY_MANAGEMENT_RETRY_BACKOFF_BASE_MS)));
     private boolean auditLoggingEnabled = Boolean.parseBoolean(defaultOf(AUDIT_LOGGING_ENABLED));
     private boolean dataKeyCacheEnabled = Boolean.parseBoolean(defaultOf(DATA_KEY_CACHE_ENABLED));
     private int dataKeyCacheMaxSize = Integer.parseInt(defaultOf(DATA_KEY_CACHE_MAX_SIZE));
-    private Duration dataKeyCacheExpiration =
-        Duration.ofMillis(Long.parseLong(defaultOf(DATA_KEY_CACHE_EXPIRATION_MS)));
+    private Duration dataKeyCacheExpiration = Duration.ofMinutes(30);
     private Duration metadataRefreshInterval =
         Duration.ofMillis(Long.parseLong(defaultOf(METADATA_CACHE_REFRESH_INTERVAL_MS)));
     private SchemaName encryptionMetadataSchema = SchemaName.of(defaultOf(ENCRYPTION_METADATA_SCHEMA));

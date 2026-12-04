@@ -232,17 +232,25 @@ public class EncryptionConfigTest {
   // ---- builder defaults -----------------------------------------------------------------------
 
   @Test
-  public void testBuilderDefaults_matchThePropertyDefaults() {
+  public void testBuilderDefaults_preserveValues() {
+    // The Builder keeps its defaults (maxRetries=5, dataKeyCacheExpiration=30min).
+    // fromProperties() uses the connection-property defaults (3, 1hr), which were already
+    // different. The two will align in 5.0.0.
+    final EncryptionConfig fromBuilder = EncryptionConfig.builder().kmsRegion("us-east-1").build();
+
+    assertEquals(5, fromBuilder.getMaxRetries());
+    assertEquals(Duration.ofMinutes(30), fromBuilder.getDataKeyCacheExpiration());
+  }
+
+  @Test
+  public void testPropertyDefaults_matchMain() {
+    // fromProperties() uses the property defaults, which were already 3 and 1hr.
     final Properties props = new Properties();
     props.setProperty(EncryptionConfig.KMS_REGION.name, "us-east-1");
-
-    final EncryptionConfig fromBuilder = EncryptionConfig.builder().kmsRegion("us-east-1").build();
     final EncryptionConfig fromProperties = EncryptionConfig.fromProperties(props);
 
-    assertEquals(fromProperties, fromBuilder);
-    assertEquals(fromProperties.getEncryptionMetadataSchema(), fromBuilder.getEncryptionMetadataSchema());
-    assertEquals(3, fromBuilder.getMaxRetries());
-    assertEquals(Duration.ofHours(1), fromBuilder.getDataKeyCacheExpiration());
+    assertEquals(3, fromProperties.getMaxRetries());
+    assertEquals(Duration.ofHours(1), fromProperties.getDataKeyCacheExpiration());
   }
 
   // ---- KMS region -------------------------------------------------------------------------------
