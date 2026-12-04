@@ -175,8 +175,7 @@ public class KmsEncryptionUtility {
   private EncryptionConfig deriveAllowListFromDatabase(
       EncryptionConfig currentConfig, MetadataManager newMetadataManager) throws SQLException {
     try {
-      final java.util.Set<@org.checkerframework.checker.nullness.qual.Nullable String> arns =
-          newMetadataManager.fetchAllMasterKeyArns();
+      final java.util.Set<String> arns = newMetadataManager.fetchAllMasterKeyArns();
       if (arns.isEmpty()) {
         // No keys in the database yet — cannot derive; require explicit config.
         throw new IllegalArgumentException(

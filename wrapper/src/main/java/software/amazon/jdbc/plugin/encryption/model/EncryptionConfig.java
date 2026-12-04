@@ -445,7 +445,7 @@ public class EncryptionConfig {
    * {@code KmsEncryptionUtility} when deriving the allow-list from {@code key_storage}.
    */
   public static EncryptionConfig withDerivedAllowList(
-      EncryptionConfig base, java.util.Collection<@Nullable String> derivedArns) {
+      EncryptionConfig base, java.util.Collection<String> derivedArns) {
     Builder b = builder();
     b.cacheEnabled(base.cacheEnabled);
     b.cacheExpirationMinutes(base.cacheExpirationMinutes);
@@ -458,7 +458,7 @@ public class EncryptionConfig {
     b.metadataRefreshInterval(base.metadataRefreshInterval);
     b.encryptionMetadataSchema(base.encryptionMetadataSchema.toString());
     b.failOnUnmappedParameter(base.failOnUnmappedParameter);
-    b.allowedMasterKeyArns(derivedArns);
+    b.allowedMasterKeyArns(String.join(",", derivedArns));
     // Re-derive region: use the already-resolved region from base as the "configured" value so
     // the new ARNs get the same mismatch-warning treatment as a normal fromProperties() call.
     b.kmsRegion(resolveKmsRegion(base.kmsRegion, b.allowedMasterKeyArns));
