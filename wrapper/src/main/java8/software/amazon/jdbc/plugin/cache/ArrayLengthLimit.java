@@ -16,15 +16,14 @@
 
 package software.amazon.jdbc.plugin.cache;
 
-import java.io.ObjectInputFilter;
 import java.io.ObjectInputStream;
+import sun.misc.ObjectInputFilter;
 
 /**
- * Stops a corrupt or malicious cache entry from making the JVM allocate a huge array.
+ * Stops a corrupt or malicious cache entry from exhausting the JVM during deserialization.
  *
- * <p>This is the Java 11+ variant. It sets an {@link ObjectInputFilter} on the stream. The JVM calls
- * the filter before it allocates an array or descends into a nested object. The filter rejects
- * arrays longer than the entry and object graphs deeper than 32 levels.
+ * <p>This Java 8 variant uses the JEP 290 API backported in Java 8u121. Java 9 and later load the
+ * public-API variant from the multi-release JAR.
  */
 final class ArrayLengthLimit {
   private static final int MAX_DEPTH = 32;
@@ -33,14 +32,14 @@ final class ArrayLengthLimit {
   }
 
   /**
-   * Limits the length of every array that {@code in} reads.
+   * Limits the length of every array and the depth of the object graph that {@code in} reads.
    *
    * @param in the stream to protect
    * @param maxLength the longest array to allow, in elements
    */
   static void install(final ObjectInputStream in, final int maxLength) {
     final ObjectInputFilter jvmFilter = ObjectInputFilter.Config.getSerialFilter();
-    in.setObjectInputFilter(info -> {
+    ObjectInputFilter.Config.setObjectInputFilter(in, info -> {
       if (info.arrayLength() > maxLength || info.depth() > MAX_DEPTH) {
         return ObjectInputFilter.Status.REJECTED;
       }
