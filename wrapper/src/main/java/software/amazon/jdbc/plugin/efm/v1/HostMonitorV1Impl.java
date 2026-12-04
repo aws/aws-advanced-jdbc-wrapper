@@ -332,7 +332,9 @@ public class HostMonitorV1Impl extends AbstractMonitor implements HostMonitor, S
       // Some drivers, like MySQL Connector/J, execute isValid() in a double of specified timeout time.
       // TODO: fix me. Need to find a better solution to double timeout issue.
       final boolean isValid = copyConnection2 != null && copyConnection2.isValid(
-          (int) TimeUnit.MILLISECONDS.toSeconds(shortestFailureDetectionIntervalMillis) / 2);
+          Math.max(
+              1,
+              (int) TimeUnit.MILLISECONDS.toSeconds(shortestFailureDetectionIntervalMillis) / 2));
       if (!isValid) {
         if (this.nodeInvalidCounter != null) {
           this.nodeInvalidCounter.inc();
