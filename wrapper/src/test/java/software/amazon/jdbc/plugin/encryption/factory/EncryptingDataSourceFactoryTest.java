@@ -35,12 +35,10 @@ public class EncryptingDataSourceFactoryTest {
   private static final String ARN = "arn:aws:kms:us-east-1:111111111111:key/abc";
 
   @Test
-  void build_refusesToStart_withoutAnAllowList() {
-    final SQLException e = assertThrows(SQLException.class,
-        () -> builder().build());
-
-    assertTrue(e.getMessage().contains(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name + " is required"),
-        e.getMessage());
+  void build_succeedsWithoutAnAllowList() throws Exception {
+    // When no allow-list is set the plugin accepts any key; build() succeeds.
+    final EncryptingDataSource dataSource = builder().build();
+    dataSource.close();
   }
 
   @Test
@@ -58,8 +56,11 @@ public class EncryptingDataSourceFactoryTest {
 
   @Test
   @SuppressWarnings("deprecation")
-  void kmsKeyArn_andAllowedMasterKeyArns_lastCallWins() {
-    assertThrows(SQLException.class, () -> builder().kmsKeyArn(ARN).allowedMasterKeyArns(null).build());
+  void kmsKeyArn_andAllowedMasterKeyArns_nullClearsTheList() throws Exception {
+    // allowedMasterKeyArns(null) clears any previously set ARNs; the plugin then accepts any key.
+    final EncryptingDataSource dataSource = builder().kmsKeyArn(ARN).allowedMasterKeyArns(null).build();
+    assertTrue(dataSource.getEncryptionPlugin().getConfig().getAllowedMasterKeyArns().isEmpty());
+    dataSource.close();
   }
 
   @Test
@@ -86,11 +87,12 @@ public class EncryptingDataSourceFactoryTest {
   }
 
   @Test
-  void createWithDefaults_refusesToStart_withoutARegionOrAKeyArn() {
-    final SQLException e = assertThrows(SQLException.class,
-        () -> EncryptingDataSourceFactory.createWithDefaults(mock(DataSource.class), "alias/payments", null));
-
-    assertTrue(e.getMessage().contains(EncryptionConfig.KMS_REGION.name + " is required"), e.getMessage());
+  void createWithDefaults_defaultsRegionToUsEast1_whenRegionCannotBeDerived() throws Exception {
+    // An alias carries no region; when kms.region is null the plugin defaults to us-east-1.
+    final EncryptingDataSource dataSource =
+        EncryptingDataSourceFactory.createWithDefaults(mock(DataSource.class), "alias/payments", null);
+    assertEquals("us-east-1", dataSource.getEncryptionPlugin().getConfig().getKmsRegion());
+    dataSource.close();
   }
 
   @Test
@@ -104,13 +106,14 @@ public class EncryptingDataSourceFactoryTest {
   }
 
   @Test
-  void build_refusesToStart_withoutARegionOrAKeyArn() {
-    final SQLException e = assertThrows(SQLException.class, () -> new EncryptingDataSourceFactory.Builder()
+  void build_defaultsRegionToUsEast1_whenRegionCannotBeDerived() throws Exception {
+    // An alias carries no region; when kms.region is not set the plugin defaults to us-east-1.
+    final EncryptingDataSource dataSource = new EncryptingDataSourceFactory.Builder()
         .dataSource(mock(DataSource.class))
         .allowedMasterKeyArns("alias/payments")
-        .build());
-
-    assertTrue(e.getMessage().contains(EncryptionConfig.KMS_REGION.name + " is required"), e.getMessage());
+        .build();
+    assertEquals("us-east-1", dataSource.getEncryptionPlugin().getConfig().getKmsRegion());
+    dataSource.close();
   }
 
   @Test

@@ -154,13 +154,17 @@ public class KmsAllowListIntegrationTest {
   }
 
   @TestTemplate
-  void test01PluginRefusesToStartWithoutAllowList() {
+  void test01WithoutAllowList_pluginAcceptsAnyKey() throws Exception {
+    // When ALLOWED_MASTER_KEY_ARNS is not set, the plugin accepts any key in key_storage.
+    final String table = "kms_allow_nolist_" + randomHex(6);
+    tables.add(table);
+    createEncryptedTable(table);
+
     final Properties props = pluginProps();
     props.remove(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name);
 
-    final Exception e = assertThrows(Exception.class, () -> openPluginConnection(props));
-    assertTrue(causeChainContains(e, EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name + " is required"),
-        "Expected the missing allow-list to be reported, got: " + e);
+    insert(openPluginConnection(props), table, "Alice", "111-11-1111");
+    assertEquals("111-11-1111", readSsn(openPluginConnection(props), table, "Alice"));
   }
 
   @TestTemplate

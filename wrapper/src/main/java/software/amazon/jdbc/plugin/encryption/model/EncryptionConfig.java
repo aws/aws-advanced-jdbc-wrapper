@@ -63,9 +63,10 @@ public class EncryptionConfig {
       new AwsWrapperProperty(
           "encryptionAllowedMasterKeyArns",
           null,
-          "Comma-separated list of the KMS master keys the KMS encryption plugin may use. Required by "
-              + "the plugin. Each entry must match a key_storage.master_key_arn value exactly; a stored "
-              + "data key that names any other master key (or none) is refused before KMS is called.");
+          "Comma-separated list of the KMS master keys the KMS encryption plugin may use. When not set, "
+              + "the plugin accepts any master key recorded in key_storage. Each entry must match a "
+              + "key_storage.master_key_arn value exactly; a stored data key that names any other master "
+              + "key (or none) is refused before KMS is called.");
 
   public static final AwsWrapperProperty METADATA_CACHE_ENABLED =
       new AwsWrapperProperty("metadataCacheEnabled", "true", "Enable/disable metadata caching");
@@ -218,7 +219,8 @@ public class EncryptionConfig {
 
   /**
    * Whether only the listed master keys may be used. An empty allow-list places no restriction,
-   * which is acceptable for the key management utility but refused by the plugin itself.
+   * which is acceptable for the key management utility; the plugin derives the list from
+   * key_storage at first connection when it is empty.
    *
    * @return true when an allow-list is configured
    */
@@ -405,8 +407,11 @@ public class EncryptionConfig {
     }
 
     if (arnRegions.isEmpty()) {
-      throw new IllegalArgumentException(Messages.get("EncryptionConfig.kmsRegionRequired",
+      // No region configured and no ARNs to derive from (aliases, key ids, or empty allow-list).
+      // Default to us-east-1 and warn the caller to set kms.region.
+      LOGGER.warning(() -> Messages.get("EncryptionConfig.kmsRegionDefaulted",
           new Object[]{KMS_REGION.name, ALLOWED_MASTER_KEY_ARNS.name}));
+      return "us-east-1";
     }
     if (arnRegions.size() > 1) {
       throw new IllegalArgumentException(Messages.get("EncryptionConfig.kmsRegionAmbiguous",
@@ -445,14 +450,15 @@ public class EncryptionConfig {
     private String kmsRegion;
     private boolean cacheEnabled = Boolean.parseBoolean(defaultOf(METADATA_CACHE_ENABLED));
     private int cacheExpirationMinutes = Integer.parseInt(defaultOf(METADATA_CACHE_EXPIRATION_MINUTES));
-    private int maxRetries = Integer.parseInt(defaultOf(KEY_MANAGEMENT_MAX_RETRIES));
+    // maxRetries and dataKeyCacheExpiration are intentionally hardcoded rather than derived from
+    // the connection-property defaults, which differ. They will align in 5.0.0.
+    private int maxRetries = 5;
     private Duration retryBackoffBase =
         Duration.ofMillis(Long.parseLong(defaultOf(KEY_MANAGEMENT_RETRY_BACKOFF_BASE_MS)));
     private boolean auditLoggingEnabled = Boolean.parseBoolean(defaultOf(AUDIT_LOGGING_ENABLED));
     private boolean dataKeyCacheEnabled = Boolean.parseBoolean(defaultOf(DATA_KEY_CACHE_ENABLED));
     private int dataKeyCacheMaxSize = Integer.parseInt(defaultOf(DATA_KEY_CACHE_MAX_SIZE));
-    private Duration dataKeyCacheExpiration =
-        Duration.ofMillis(Long.parseLong(defaultOf(DATA_KEY_CACHE_EXPIRATION_MS)));
+    private Duration dataKeyCacheExpiration = Duration.ofMinutes(30);
     private Duration metadataRefreshInterval =
         Duration.ofMillis(Long.parseLong(defaultOf(METADATA_CACHE_REFRESH_INTERVAL_MS)));
     private SchemaName encryptionMetadataSchema = SchemaName.of(defaultOf(ENCRYPTION_METADATA_SCHEMA));

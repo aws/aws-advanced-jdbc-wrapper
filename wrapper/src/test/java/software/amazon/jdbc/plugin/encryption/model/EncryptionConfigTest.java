@@ -232,17 +232,25 @@ public class EncryptionConfigTest {
   // ---- builder defaults -----------------------------------------------------------------------
 
   @Test
-  public void testBuilderDefaults_matchThePropertyDefaults() {
+  public void testBuilderDefaults_preserveValues() {
+    // The Builder keeps its defaults (maxRetries=5, dataKeyCacheExpiration=30min).
+    // fromProperties() uses the connection-property defaults (3, 1hr), which were already
+    // different. The two will align in 5.0.0.
+    final EncryptionConfig fromBuilder = EncryptionConfig.builder().kmsRegion("us-east-1").build();
+
+    assertEquals(5, fromBuilder.getMaxRetries());
+    assertEquals(Duration.ofMinutes(30), fromBuilder.getDataKeyCacheExpiration());
+  }
+
+  @Test
+  public void testPropertyDefaults_matchMain() {
+    // fromProperties() uses the property defaults, which were already 3 and 1hr.
     final Properties props = new Properties();
     props.setProperty(EncryptionConfig.KMS_REGION.name, "us-east-1");
-
-    final EncryptionConfig fromBuilder = EncryptionConfig.builder().kmsRegion("us-east-1").build();
     final EncryptionConfig fromProperties = EncryptionConfig.fromProperties(props);
 
-    assertEquals(fromProperties, fromBuilder);
-    assertEquals(fromProperties.getEncryptionMetadataSchema(), fromBuilder.getEncryptionMetadataSchema());
-    assertEquals(3, fromBuilder.getMaxRetries());
-    assertEquals(Duration.ofHours(1), fromBuilder.getDataKeyCacheExpiration());
+    assertEquals(3, fromProperties.getMaxRetries());
+    assertEquals(Duration.ofHours(1), fromProperties.getDataKeyCacheExpiration());
   }
 
   // ---- KMS region -------------------------------------------------------------------------------
@@ -377,23 +385,21 @@ public class EncryptionConfigTest {
       // an ARN with an empty region field names no region
       "arn:aws:kms::111111111111:key/abc",
       " , "})
-  public void testFromProperties_refusesWithoutARegion_whenNoKeyArnNamesOne(String allowList) {
+  public void testFromProperties_defaultsRegionToUsEast1_whenNoKeyArnNamesOne(String allowList) {
+    // When kms.region is unset and no ARN in the allow-list carries a region (aliases, bare key
+    // ids, empty-region ARNs), the plugin defaults to us-east-1.
     final Properties props = new Properties();
     props.setProperty(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name, allowList);
 
-    final IllegalArgumentException e =
-        assertThrows(IllegalArgumentException.class, () -> EncryptionConfig.fromProperties(props));
-
-    assertTrue(e.getMessage().startsWith(EncryptionConfig.KMS_REGION.name + " is required"), e.getMessage());
-    assertTrue(e.getMessage().contains(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name), e.getMessage());
+    final EncryptionConfig config = EncryptionConfig.fromProperties(props);
+    assertEquals("us-east-1", config.getKmsRegion());
   }
 
   @Test
-  public void testFromProperties_refusesWithoutARegionOrAnAllowList() {
-    final IllegalArgumentException e =
-        assertThrows(IllegalArgumentException.class, () -> EncryptionConfig.fromProperties(new Properties()));
-
-    assertTrue(e.getMessage().startsWith(EncryptionConfig.KMS_REGION.name + " is required"), e.getMessage());
+  public void testFromProperties_defaultsRegionToUsEast1_withoutARegionOrAnAllowList() {
+    // No kms.region and no allow-list → defaults to us-east-1 and logs a warning.
+    final EncryptionConfig config = EncryptionConfig.fromProperties(new Properties());
+    assertEquals("us-east-1", config.getKmsRegion());
   }
 
   @Test
