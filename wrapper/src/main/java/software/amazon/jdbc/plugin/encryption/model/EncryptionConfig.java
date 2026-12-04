@@ -405,8 +405,11 @@ public class EncryptionConfig {
     }
 
     if (arnRegions.isEmpty()) {
-      throw new IllegalArgumentException(Messages.get("EncryptionConfig.kmsRegionRequired",
+      // No region configured and no ARNs to derive from (aliases, key ids, or empty allow-list).
+      // Default to us-east-1 and warn the caller to set kms.region.
+      LOGGER.warning(() -> Messages.get("EncryptionConfig.kmsRegionDefaulted",
           new Object[]{KMS_REGION.name, ALLOWED_MASTER_KEY_ARNS.name}));
+      return "us-east-1";
     }
     if (arnRegions.size() > 1) {
       throw new IllegalArgumentException(Messages.get("EncryptionConfig.kmsRegionAmbiguous",
@@ -431,6 +434,32 @@ public class EncryptionConfig {
       throw new IllegalStateException(property.name + " has no default");
     }
     return defaultValue;
+  }
+
+  /**
+   * Returns a copy of {@code base} with the allow-list replaced by {@code derivedArns} and the
+   * KMS region re-derived from those ARNs (or kept if already set). Used by the 4.7.x
+   * compatibility path in {@code KmsEncryptionUtility}.
+   */
+  public static EncryptionConfig withDerivedAllowList(
+      EncryptionConfig base, java.util.Collection<@Nullable String> derivedArns) {
+    Builder b = builder();
+    b.cacheEnabled(base.cacheEnabled);
+    b.cacheExpirationMinutes(base.cacheExpirationMinutes);
+    b.maxRetries(base.maxRetries);
+    b.retryBackoffBase(base.retryBackoffBase);
+    b.auditLoggingEnabled(base.auditLoggingEnabled);
+    b.dataKeyCacheEnabled(base.dataKeyCacheEnabled);
+    b.dataKeyCacheMaxSize(base.dataKeyCacheMaxSize);
+    b.dataKeyCacheExpiration(base.dataKeyCacheExpiration);
+    b.metadataRefreshInterval(base.metadataRefreshInterval);
+    b.encryptionMetadataSchema(base.encryptionMetadataSchema.toString());
+    b.failOnUnmappedParameter(base.failOnUnmappedParameter);
+    b.allowedMasterKeyArns(derivedArns);
+    // Re-derive region: use the already-resolved region from base as the "configured" value so
+    // the new ARNs get the same mismatch-warning treatment as a normal fromProperties() call.
+    b.kmsRegion(resolveKmsRegion(base.kmsRegion, b.allowedMasterKeyArns));
+    return b.build();
   }
 
   public static Builder builder() {

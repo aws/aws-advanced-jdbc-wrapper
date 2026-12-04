@@ -377,23 +377,21 @@ public class EncryptionConfigTest {
       // an ARN with an empty region field names no region
       "arn:aws:kms::111111111111:key/abc",
       " , "})
-  public void testFromProperties_refusesWithoutARegion_whenNoKeyArnNamesOne(String allowList) {
+  public void testFromProperties_defaultsRegionToUsEast1_whenNoKeyArnNamesOne(String allowList) {
+    // When kms.region is unset and no ARN in the allow-list carries a region (aliases, bare key
+    // ids, empty-region ARNs), the plugin defaults to us-east-1.
     final Properties props = new Properties();
     props.setProperty(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name, allowList);
 
-    final IllegalArgumentException e =
-        assertThrows(IllegalArgumentException.class, () -> EncryptionConfig.fromProperties(props));
-
-    assertTrue(e.getMessage().startsWith(EncryptionConfig.KMS_REGION.name + " is required"), e.getMessage());
-    assertTrue(e.getMessage().contains(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name), e.getMessage());
+    final EncryptionConfig config = EncryptionConfig.fromProperties(props);
+    assertEquals("us-east-1", config.getKmsRegion());
   }
 
   @Test
-  public void testFromProperties_refusesWithoutARegionOrAnAllowList() {
-    final IllegalArgumentException e =
-        assertThrows(IllegalArgumentException.class, () -> EncryptionConfig.fromProperties(new Properties()));
-
-    assertTrue(e.getMessage().startsWith(EncryptionConfig.KMS_REGION.name + " is required"), e.getMessage());
+  public void testFromProperties_defaultsRegionToUsEast1_withoutARegionOrAnAllowList() {
+    // No kms.region and no allow-list → defaults to us-east-1 for 4.7.x compatibility.
+    final EncryptionConfig config = EncryptionConfig.fromProperties(new Properties());
+    assertEquals("us-east-1", config.getKmsRegion());
   }
 
   @Test
