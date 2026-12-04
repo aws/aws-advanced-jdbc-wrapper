@@ -471,6 +471,7 @@ class MonitorServiceImplTest {
     assertEquals(1, monitor.closeCalls.get(), "the stop thread and monitor thread must not close concurrently");
     assertEquals(MonitorState.STOPPED, monitor.getState());
   }
+
   @Test
   void testStopContinuesWhenCloseThrows() {
     final ThrowingCloseMonitor monitor = new ThrowingCloseMonitor();
@@ -533,6 +534,7 @@ class MonitorServiceImplTest {
     assertNotEquals(oldMonitor, current);
     return current;
   }
+
   private static void awaitMonitorState(final Monitor monitor, final MonitorState expected)
       throws InterruptedException {
     final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
@@ -541,6 +543,7 @@ class MonitorServiceImplTest {
     }
     assertEquals(expected, monitor.getState());
   }
+
   static class BlockingStopMonitor implements Monitor {
     private final CountDownLatch stopStarted;
     private final CountDownLatch releaseStop;
@@ -615,6 +618,7 @@ class MonitorServiceImplTest {
       this.closed.countDown();
     }
   }
+
   static class ThrowingCloseMonitor extends AbstractMonitor {
     ThrowingCloseMonitor() {
       super(1);
