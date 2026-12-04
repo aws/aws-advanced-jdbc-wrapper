@@ -84,9 +84,33 @@ public class MonitorServiceImpl implements MonitorService, EventSubscriber {
   protected final Map<Class<? extends Monitor>, CacheContainer> monitorCaches = new ConcurrentHashMap<>();
   protected final ScheduledExecutorService cleanupExecutor =
       ExecutorFactory.newSingleThreadScheduledThreadExecutor("msi");
-  protected final ExecutorService monitorStopExecutor = ExecutorFactory.newFixedThreadPoolWithIdleTimeout(
-      MONITOR_STOP_THREADS, 1, TimeUnit.MINUTES, "monitor-stop");
+  protected volatile ExecutorService monitorStopExecutor = newMonitorStopExecutor();
 
+  protected static ExecutorService newMonitorStopExecutor() {
+    return ExecutorFactory.newFixedThreadPoolWithIdleTimeout(
+        MONITOR_STOP_THREADS, 1, TimeUnit.MINUTES, "monitor-stop");
+  }
+
+  protected ExecutorService getMonitorStopExecutor() {
+    ExecutorService executor = this.monitorStopExecutor;
+    if (!executor.isShutdown()) {
+      return executor;
+    }
+    synchronized (this) {
+      executor = this.monitorStopExecutor;
+      if (executor.isShutdown()) {
+        executor = newMonitorStopExecutor();
+        this.monitorStopExecutor = executor;
+      }
+      return executor;
+    }
+  }
+
+  protected void shutdownMonitorStopExecutor() {
+    synchronized (this) {
+      this.monitorStopExecutor.shutdownNow();
+    }
+  }
 
   public MonitorServiceImpl(EventPublisher publisher) {
     this(DEFAULT_CLEANUP_INTERVAL_NANOS, publisher);
@@ -394,7 +418,7 @@ public class MonitorServiceImpl implements MonitorService, EventSubscriber {
       }
     };
     try {
-      this.monitorStopExecutor.submit(stopTask);
+      this.getMonitorStopExecutor().submit(stopTask);
     } catch (RejectedExecutionException ex) {
       // releaseResources() is terminal, but a racing removal should still stop its monitor.
       stopTask.run();
@@ -423,7 +447,7 @@ public class MonitorServiceImpl implements MonitorService, EventSubscriber {
         .collect(java.util.stream.Collectors.toList());
     try {
       final List<Future<Void>> results =
-          this.monitorStopExecutor.invokeAll(stopTasks, MONITOR_STOP_TIMEOUT_SEC, TimeUnit.SECONDS);
+          this.getMonitorStopExecutor().invokeAll(stopTasks, MONITOR_STOP_TIMEOUT_SEC, TimeUnit.SECONDS);
       final long timedOut = results.stream().filter(Future::isCancelled).count();
       if (timedOut > 0) {
         LOGGER.warning(Messages.get(
@@ -506,7 +530,7 @@ public class MonitorServiceImpl implements MonitorService, EventSubscriber {
   public void releaseResources() {
     this.cleanupExecutor.shutdownNow();
     this.stopAndRemoveAll();
-    this.monitorStopExecutor.shutdownNow();
+    this.shutdownMonitorStopExecutor();
   }
 
   @Override
