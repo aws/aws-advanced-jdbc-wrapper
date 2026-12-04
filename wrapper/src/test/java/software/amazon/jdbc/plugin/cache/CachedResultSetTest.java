@@ -25,7 +25,6 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayOutputStream;
@@ -318,11 +317,6 @@ public class CachedResultSetTest {
 
   @Test
   void test_oversized_metadata_array_is_rejected() throws SQLException {
-    // Only the Java 11+ variant in the multi-release JAR limits array lengths. The testJava17MultiRelease
-    // Gradle task runs this test against that JAR. Without the limit, readObject would try to allocate the array.
-    final java.security.CodeSource source = ArrayLengthLimit.class.getProtectionDomain().getCodeSource();
-    assumeTrue(source != null && source.getLocation().getPath().endsWith(".jar"));
-
     setUpDefaultTestResultSet();
     final byte[] data = new CachedResultSet(testResultSet).serializeIntoByteArray();
 
@@ -340,6 +334,24 @@ public class CachedResultSetTest {
     java.nio.ByteBuffer.wrap(data).putInt(lengthOffset, Integer.MAX_VALUE);
 
     assertThrows(SQLException.class, () -> CachedResultSet.deserializeFromByteArray(data));
+  }
+
+  @Test
+  void test_oversized_cell_array_is_rejected() throws SQLException {
+    when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetadata);
+    when(mockResultSetMetadata.getColumnCount()).thenReturn(1);
+    when(mockResultSetMetadata.getColumnLabel(1)).thenReturn("value");
+    when(mockResultSet.next()).thenReturn(true, false);
+    when(mockResultSet.getObject(1)).thenReturn(new byte[]{1});
+    final byte[] data = new CachedResultSet(mockResultSet).serializeIntoByteArray();
+    final CachedResultSet decoded = (CachedResultSet) CachedResultSet.deserializeFromByteArray(data);
+
+    final byte[] rawCell = decoded.rows.get(0).rawData[0];
+    // A serialized byte array ends with its four-byte array length and array contents.
+    java.nio.ByteBuffer.wrap(rawCell).putInt(rawCell.length - Integer.BYTES - 1, Integer.MAX_VALUE);
+
+    assertTrue(decoded.next());
+    assertThrows(SQLException.class, () -> decoded.getBytes(1));
   }
 
   @Test

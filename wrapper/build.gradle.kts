@@ -686,7 +686,7 @@ tasks.withType<Test> {
 
 val testJava17MultiRelease = tasks.register<Test>("testJava17MultiRelease") {
     group = "verification"
-    description = "Runs multi-release JAR coverage (Secrets Manager cache identity, cached metadata array limit) on Java 17."
+    description = "Runs multi-release JAR coverage for Java 17-specific implementations."
     javaLauncher.set(javaToolchains.launcherFor {
         languageVersion.set(JavaLanguageVersion.of(17))
     })
@@ -699,6 +699,9 @@ val testJava17MultiRelease = tasks.register<Test>("testJava17MultiRelease") {
     )
     filter.includeTestsMatching(
         "software.amazon.jdbc.plugin.cache.CachedResultSetTest.test_oversized_metadata_array_is_rejected"
+    )
+    filter.includeTestsMatching(
+        "software.amazon.jdbc.plugin.cache.CachedResultSetTest.test_oversized_cell_array_is_rejected"
     )
 }
 

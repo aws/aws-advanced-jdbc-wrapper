@@ -104,6 +104,7 @@ public class CachedResultSet implements ResultSet {
       if (rowData[columnIndex - 1] == null && rawData[columnIndex - 1] != null) {
         try (ByteArrayInputStream bis = new ByteArrayInputStream(rawData[columnIndex - 1]);
              ObjectInputStream ois = new SafeObjectInputStream(bis, this.config)) {
+          ArrayLengthLimit.install(ois, rawData[columnIndex - 1].length);
           Object inflated = ois.readObject();
           // Inject the per-connection config so getSource(...) sees the correct opt-in state.
           // The field on CachedSQLXML is transient, so any value present in the cache bytes
