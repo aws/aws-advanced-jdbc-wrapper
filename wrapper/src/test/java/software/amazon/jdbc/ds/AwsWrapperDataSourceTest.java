@@ -17,7 +17,10 @@
 package software.amazon.jdbc.ds;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.spy;
@@ -26,8 +29,10 @@ import integration.container.TestDriver;
 import integration.container.condition.DisableOnTestDriver;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Wrapper;
 import java.util.List;
 import java.util.Properties;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -233,6 +238,40 @@ class AwsWrapperDataSourceTest {
     ds.setLoginTimeout(30);
     assertEquals(30, ds.getLoginTimeout());
     assertThrows(SQLException.class, () -> ds.setLoginTimeout(-100));
+  }
+
+  @Test
+  public void testUnwrapSupportedTypes() throws SQLException {
+    assertSame(ds, ds.unwrap(AwsWrapperDataSource.class));
+    assertSame(ds, ds.unwrap(DataSource.class));
+    assertSame(ds, ds.unwrap(Wrapper.class));
+  }
+
+  @Test
+  public void testUnwrapUnsupportedType() {
+    assertThrows(SQLException.class, () -> ds.unwrap(String.class));
+  }
+
+  @Test
+  public void testUnwrapNull() {
+    assertThrows(SQLException.class, () -> ds.unwrap(null));
+  }
+
+  @Test
+  public void testIsWrapperForSupportedTypes() throws SQLException {
+    assertTrue(ds.isWrapperFor(AwsWrapperDataSource.class));
+    assertTrue(ds.isWrapperFor(DataSource.class));
+    assertTrue(ds.isWrapperFor(Wrapper.class));
+  }
+
+  @Test
+  public void testIsWrapperForUnsupportedType() throws SQLException {
+    assertFalse(ds.isWrapperFor(String.class));
+  }
+
+  @Test
+  public void testIsWrapperForNull() throws SQLException {
+    assertFalse(ds.isWrapperFor(null));
   }
 
   @Test
