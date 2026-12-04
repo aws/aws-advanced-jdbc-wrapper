@@ -16,6 +16,7 @@
 
 package software.amazon.jdbc.plugin.customendpoint;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -118,6 +119,20 @@ public class CustomEndpointPluginTest {
 
     spyPlugin.connect("", host, props, true, mockConnectFunc);
 
+    verify(spyPlugin, times(1)).createMonitorIfAbsent(eq(props));
+    verify(mockConnectFunc, times(1)).call();
+  }
+
+  @Test
+  public void testConnect_upperCaseHostUsesLowerCaseEndpointIdAndRegion() throws SQLException {
+    final HostSpec upperCaseHost =
+        hostSpecBuilder.host("CUSTOM.CLUSTER-CUSTOM-XYZ.US-EAST-1.RDS.AMAZONAWS.COM").build();
+    CustomEndpointPlugin spyPlugin = getSpyPlugin();
+
+    spyPlugin.connect("", upperCaseHost, props, true, mockConnectFunc);
+
+    assertEquals("custom", spyPlugin.customEndpointId);
+    assertEquals(Region.US_EAST_1, spyPlugin.region);
     verify(spyPlugin, times(1)).createMonitorIfAbsent(eq(props));
     verify(mockConnectFunc, times(1)).call();
   }

@@ -23,6 +23,7 @@ import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -196,7 +197,10 @@ public class CustomEndpointPlugin extends AbstractConnectionPlugin implements St
         Messages.get(
             "CustomEndpointPlugin.connectionRequestToCustomEndpoint", new Object[] {hostSpec.getUrl()}));
 
-    final String endpointId = this.rdsUtils.getRdsClusterId(customEndpointHostSpec.getHost());
+    // Host names are case-insensitive, but RdsUtils keeps the case of the host. RDS stores endpoint identifiers in
+    // lower case and the SDK only knows lower-case region ids, so parse both from the lower-case host.
+    final String host = customEndpointHostSpec.getHost().toLowerCase(Locale.ROOT);
+    final String endpointId = this.rdsUtils.getRdsClusterId(host);
     if (StringUtils.isNullOrEmpty(endpointId)) {
       throw new SQLException(
           Messages.get(
@@ -205,8 +209,7 @@ public class CustomEndpointPlugin extends AbstractConnectionPlugin implements St
     }
     this.customEndpointId = endpointId;
 
-    final Region resolvedRegion =
-        regionUtils.getRegion(this.customEndpointHostSpec.getHost(), props, REGION_PROPERTY.name);
+    final Region resolvedRegion = regionUtils.getRegion(host, props, REGION_PROPERTY.name);
     if (resolvedRegion == null) {
       throw new SQLException(
           Messages.get(
