@@ -427,6 +427,31 @@ class MonitorServiceImplTest {
     assertEquals(1, supplierCalls.get(), "the replacement supplier must not run after the bulk stop");
   }
 
+  /**
+   * Integration tests release resources between cases and may create monitors again; repeated release
+   * must still stop them.
+   */
+  @Test
+  void testRepeatedReleaseRecreatesTheStopPool() {
+    spyMonitorService.releaseResources();
+    assertTrue(spyMonitorService.monitorStopExecutor.isShutdown());
+
+    final CountDownLatch stopStarted = new CountDownLatch(1);
+    final BlockingStopMonitor monitor = new BlockingStopMonitor(stopStarted, new CountDownLatch(0));
+    final MonitorSettings settings = new MonitorSettings(
+        TimeUnit.MINUTES.toNanos(1), TimeUnit.MINUTES.toNanos(1),
+        EnumSet.noneOf(MonitorErrorResponse.class));
+    final MonitorServiceImpl.CacheContainer container = new MonitorServiceImpl.CacheContainer(settings, null);
+    container.getCache().put("after-release", new MonitorServiceImpl.MonitorItem(() -> monitor));
+    spyMonitorService.monitorCaches.put(BlockingStopMonitor.class, container);
+
+    assertDoesNotThrow(spyMonitorService::releaseResources);
+
+    assertEquals(0, stopStarted.getCount());
+    assertEquals(MonitorState.STOPPED, monitor.getState());
+    assertTrue(spyMonitorService.monitorStopExecutor.isShutdown());
+  }
+
   /** stopAndRemoveAll starts monitor stops together instead of spending one timeout per monitor. */
   @Test
   void testStopAndRemoveAllStopsMonitorsConcurrently() throws Exception {
