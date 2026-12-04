@@ -20,18 +20,18 @@ import java.io.ObjectInputFilter;
 import java.io.ObjectInputStream;
 
 /**
- * Stops a corrupt or malicious cache entry from making the JVM allocate a huge array.
+ * Stops a corrupt or malicious cache entry from exhausting the JVM during deserialization.
  *
  * <p>This is the Java 9+ variant. It sets an {@link ObjectInputFilter} on the stream. The JVM calls
  * the filter before it allocates an array or descends into a nested object. The filter rejects
- * arrays longer than the entry and object graphs deeper than 32 levels.
+ * arrays with more elements than the entry has bytes, and object graphs deeper than the limit.
  */
 final class ArrayLengthLimit {
   private ArrayLengthLimit() {
   }
 
   /**
-   * Limits the length of every array that {@code in} reads.
+   * Limits the length of every array and the depth of the object graph that {@code in} reads.
    *
    * @param in the stream to protect
    * @param maxLength the longest array to allow, in elements
