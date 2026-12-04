@@ -472,25 +472,85 @@ class AuroraInitialConnectionStrategyPluginTest {
   }
 
   @Test
-  void testConnect_persistentRefreshFailure_reportsRefreshExceptionOnTimeout() throws SQLException {
+  void testConnect_persistentRefreshFailure_keepsTimeoutAsPrimaryException() throws SQLException {
     this.properties.setProperty(
         AuroraInitialConnectionStrategyPlugin.OPEN_CONNECTION_RETRY_TIMEOUT_MS.name, "60");
     final AuroraInitialConnectionStrategyPlugin plugin =
         new AuroraInitialConnectionStrategyPlugin(this.mockContainer, this.properties);
     final SQLException networkEx = new SQLException("Connection refused", "08001");
-    final SQLException fatalRefreshEx =
+    final SQLException refreshEx =
         new SQLException("Unable to resolve the DB instance host due to clusterInstanceHostPattern");
 
     when(this.mockPluginService.isNetworkException(networkEx, this.mockTargetDriverDialect))
         .thenReturn(true);
     when(this.mockPluginService.connect(eq(this.writerA), eq(this.properties), eq(plugin)))
         .thenThrow(networkEx);
-    when(this.mockPluginService.forceRefreshHostList(false, 0)).thenThrow(fatalRefreshEx);
+    when(this.mockPluginService.forceRefreshHostList(false, 0)).thenThrow(refreshEx);
 
     final SQLException thrown = assertThrows(SQLException.class, () -> plugin.connect(
         PROTOCOL, this.writerClusterHost, this.properties, true, this.mockConnectFunc));
 
-    assertSame(fatalRefreshEx, thrown);
+    assertTrue(thrown.getMessage().contains("timed out"));
+    assertSame(refreshEx, thrown.getCause());
+  }
+
+  @Test
+  void testConnect_interruptedRetry_doesNotConnectAgain() throws SQLException {
+    this.properties.setProperty(
+        AuroraInitialConnectionStrategyPlugin.OPEN_CONNECTION_RETRY_TIMEOUT_MS.name, "150");
+    final AuroraInitialConnectionStrategyPlugin plugin =
+        new AuroraInitialConnectionStrategyPlugin(this.mockContainer, this.properties);
+    final SQLException networkEx = new SQLException("Connection refused", "08001");
+
+    when(this.mockPluginService.isNetworkException(networkEx, this.mockTargetDriverDialect))
+        .thenReturn(true);
+    when(this.mockPluginService.connect(eq(this.writerA), eq(this.properties), eq(plugin)))
+        .thenAnswer(invocation -> {
+          Thread.currentThread().interrupt();
+          throw networkEx;
+        });
+
+    try {
+      final SQLException thrown = assertThrows(SQLException.class, () -> plugin.connect(
+          PROTOCOL, this.writerClusterHost, this.properties, true, this.mockConnectFunc));
+      assertTrue(Thread.currentThread().isInterrupted());
+      verify(this.mockPluginService, times(1)).connect(eq(this.writerA), eq(this.properties), eq(plugin));
+      assertEquals("70100", thrown.getSQLState());
+    } finally {
+      Thread.interrupted();
+    }
+  }
+
+  @Test
+  void testConnect_writerOnlyReaderFallback_waitsForSuccessfulTopologyUpdate() throws SQLException {
+    this.properties.setProperty(
+        AuroraInitialConnectionStrategyPlugin.ENDPOINT_SUBSTITUTION_ROLE.name, "none");
+    this.allHostsRef.set(Collections.singletonList(this.writerA));
+    final AuroraInitialConnectionStrategyPlugin plugin =
+        new AuroraInitialConnectionStrategyPlugin(this.mockContainer, this.properties);
+    final AtomicInteger refreshCalls = new AtomicInteger();
+
+    when(this.mockConnectFunc.call()).thenReturn(this.mockConnectionA, this.mockConnectionB);
+    when(this.mockPluginService.getHostRole(this.mockConnectionA)).thenReturn(HostRole.WRITER);
+    when(this.mockPluginService.getHostRole(this.mockConnectionB)).thenReturn(HostRole.WRITER);
+    when(this.mockPluginService.forceRefreshHostList(false, 0)).thenAnswer(invocation -> {
+      final int call = refreshCalls.incrementAndGet();
+      if (call == 2) {
+        throw new SQLException("Transient refresh error");
+      }
+      if (call == 3) {
+        // The monitor published another snapshot confirming the same writer-only cluster.
+        this.allHostsRef.set(Collections.singletonList(this.writerA));
+      }
+      return true;
+    });
+
+    final Connection actual = plugin.connect(
+        PROTOCOL, this.readerClusterHost, this.properties, true, this.mockConnectFunc);
+
+    assertSame(this.mockConnectionB, actual);
+    verify(this.mockConnectionA).close();
+    verify(this.mockPluginService, times(3)).forceRefreshHostList(false, 0);
   }
 
   @Test
