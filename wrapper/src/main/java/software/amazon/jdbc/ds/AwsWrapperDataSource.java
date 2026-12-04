@@ -347,15 +347,20 @@ public class AwsWrapperDataSource implements DataSource, Referenceable, Serializ
   }
 
   @Override
-  // AwsWrapperDataSource does not support unwrapping; returning null is existing behavior.
-  @SuppressWarnings("return")
   public <T> T unwrap(final Class<T> iface) throws SQLException {
-    return null;
+    if (iface != null && iface.isInstance(this)) {
+      return iface.cast(this);
+    }
+
+    throw new SQLException(
+        Messages.get(
+            "AwsWrapperDataSource.cannotUnwrap",
+            new Object[] {iface == null ? null : iface.getName()}));
   }
 
   @Override
   public boolean isWrapperFor(final Class<?> iface) throws SQLException {
-    return false;
+    return iface != null && iface.isInstance(this);
   }
 
   @Override
