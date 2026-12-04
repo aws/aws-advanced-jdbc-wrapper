@@ -26,9 +26,14 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -60,6 +65,8 @@ import software.amazon.jdbc.util.telemetry.TelemetryFactory;
 public class MonitorServiceImpl implements MonitorService, EventSubscriber {
   private static final Logger LOGGER = Logger.getLogger(MonitorServiceImpl.class.getName());
   protected static final long DEFAULT_CLEANUP_INTERVAL_NANOS = TimeUnit.MINUTES.toNanos(1);
+  protected static final int MONITOR_STOP_THREADS = 8;
+  protected static final long MONITOR_STOP_TIMEOUT_SEC = 30;
   protected static final Map<Class<? extends Monitor>, Supplier<CacheContainer>> defaultSuppliers;
 
   static {
@@ -77,6 +84,8 @@ public class MonitorServiceImpl implements MonitorService, EventSubscriber {
   protected final Map<Class<? extends Monitor>, CacheContainer> monitorCaches = new ConcurrentHashMap<>();
   protected final ScheduledExecutorService cleanupExecutor =
       ExecutorFactory.newSingleThreadScheduledThreadExecutor("msi");
+  protected final ExecutorService monitorStopExecutor = ExecutorFactory.newFixedThreadPoolWithIdleTimeout(
+      MONITOR_STOP_THREADS, 1, TimeUnit.MINUTES, "monitor-stop");
 
 
   public MonitorServiceImpl(EventPublisher publisher) {
@@ -128,7 +137,7 @@ public class MonitorServiceImpl implements MonitorService, EventSubscriber {
         Object key = entry.getKey();
         MonitorItem removedItem = cache.removeIf(key, mi -> mi.getMonitor().getState() == MonitorState.STOPPED);
         if (removedItem != null) {
-          removedItem.getMonitor().stop();
+          this.submitMonitorStop(removedItem.getMonitor());
           continue;
         }
 
@@ -157,7 +166,7 @@ public class MonitorServiceImpl implements MonitorService, EventSubscriber {
         if (removedItem != null) {
           LOGGER.fine(
               Messages.get("MonitorServiceImpl.removedExpiredMonitor", new Object[] {removedItem.getMonitor()}));
-          removedItem.getMonitor().stop();
+          this.submitMonitorStop(removedItem.getMonitor());
         }
       }
     }
@@ -167,18 +176,28 @@ public class MonitorServiceImpl implements MonitorService, EventSubscriber {
       CacheContainer cacheContainer,
       Object key,
       MonitorItem errorMonitorItem) {
-    Monitor monitor = errorMonitorItem.getMonitor();
-    monitor.stop();
-
-    EnumSet<MonitorErrorResponse> errorResponses = cacheContainer.getSettings().getErrorResponses();
-    if (errorResponses != null && errorResponses.contains(MonitorErrorResponse.RECREATE)) {
-      cacheContainer.getCache().computeIfAbsent(key, k -> {
-        LOGGER.fine(Messages.get("MonitorServiceImpl.recreatingMonitor", new Object[] {monitor}));
-        MonitorItem newMonitorItem = new MonitorItem(errorMonitorItem.getMonitorSupplier());
-        newMonitorItem.getMonitor().start();
-        return newMonitorItem;
-      });
-    }
+    final Monitor monitor = errorMonitorItem.getMonitor();
+    final EnumSet<MonitorErrorResponse> errorResponses = cacheContainer.getSettings().getErrorResponses();
+    final boolean recreate = errorResponses != null && errorResponses.contains(MonitorErrorResponse.RECREATE);
+    final long stopGeneration = cacheContainer.getStopGeneration();
+    // Keep stop-before-recreate ordering: an old monitor's close() may clear state shared by its
+    // replacement. The whole sequence runs off the one cleanup thread so a stuck stop does not
+    // suspend supervision for every other monitor.
+    this.submitMonitorStop(monitor, recreate ? () -> {
+      synchronized (cacheContainer) {
+        // A bulk stop increments the generation while holding the same lock. It invalidates this
+        // pending recreation so stopAndRemoveMonitors/All cannot miss a late replacement.
+        if (cacheContainer.getStopGeneration() != stopGeneration) {
+          return;
+        }
+        cacheContainer.getCache().computeIfAbsent(key, k -> {
+          LOGGER.fine(Messages.get("MonitorServiceImpl.recreatingMonitor", new Object[] {monitor}));
+          final MonitorItem newMonitorItem = new MonitorItem(errorMonitorItem.getMonitorSupplier());
+          newMonitorItem.getMonitor().start();
+          return newMonitorItem;
+        });
+      }
+    } : null);
   }
 
   @Override
@@ -354,6 +373,87 @@ public class MonitorServiceImpl implements MonitorService, EventSubscriber {
     return monitorClass.cast(item.getMonitor());
   }
 
+  /**
+   * Stops a monitor away from the single cleanup thread. A stuck monitor may wait for its own
+   * termination timeout, and that must not delay supervision of every other monitor.
+   */
+  protected void submitMonitorStop(final Monitor monitor) {
+    this.submitMonitorStop(monitor, null);
+  }
+
+  protected void submitMonitorStop(final Monitor monitor, final @Nullable Runnable afterStop) {
+    final Runnable stopTask = () -> {
+      this.safeStop(monitor);
+      if (afterStop != null) {
+        try {
+          afterStop.run();
+        } catch (Throwable throwable) {
+          LOGGER.log(Level.WARNING,
+              Messages.get("MonitorServiceImpl.errorAfterStoppingMonitor", new Object[] {monitor}), throwable);
+        }
+      }
+    };
+    try {
+      this.monitorStopExecutor.submit(stopTask);
+    } catch (RejectedExecutionException ex) {
+      // releaseResources() is terminal, but a racing removal should still stop its monitor.
+      stopTask.run();
+    }
+  }
+
+  protected void safeStop(final Monitor monitor) {
+    try {
+      monitor.stop();
+    } catch (Throwable throwable) {
+      LOGGER.log(Level.WARNING, Messages.get("MonitorServiceImpl.errorStoppingMonitor", new Object[] {monitor}),
+          throwable);
+    }
+  }
+
+  /** Stops all monitors in parallel, with one deadline for the whole group rather than one deadline per monitor. */
+  protected void stopMonitorsAndWait(final List<Monitor> monitors) {
+    if (monitors.isEmpty()) {
+      return;
+    }
+    final List<Callable<Void>> stopTasks = monitors.stream()
+        .map(monitor -> (Callable<Void>) () -> {
+          this.safeStop(monitor);
+          return null;
+        })
+        .collect(java.util.stream.Collectors.toList());
+    try {
+      final List<Future<Void>> results =
+          this.monitorStopExecutor.invokeAll(stopTasks, MONITOR_STOP_TIMEOUT_SEC, TimeUnit.SECONDS);
+      final long timedOut = results.stream().filter(Future::isCancelled).count();
+      if (timedOut > 0) {
+        LOGGER.warning(Messages.get(
+            "MonitorServiceImpl.monitorStopTimeout",
+            new Object[] {timedOut, monitors.size(), MONITOR_STOP_TIMEOUT_SEC}));
+      }
+    } catch (InterruptedException ex) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
+  protected <T extends Monitor> List<Monitor> removeMonitors(final Class<T> monitorClass) {
+    final CacheContainer cacheContainer = this.monitorCaches.get(monitorClass);
+    if (cacheContainer == null) {
+      return Collections.emptyList();
+    }
+    synchronized (cacheContainer) {
+      cacheContainer.incrementStopGeneration();
+      final List<Monitor> removed = new ArrayList<>();
+      final ExternallyManagedCache<Object, MonitorItem> cache = cacheContainer.getCache();
+      for (final Map.Entry<Object, MonitorItem> entry : cache.getEntries().entrySet()) {
+        final MonitorItem monitorItem = cache.remove(entry.getKey());
+        if (monitorItem != null) {
+          removed.add(monitorItem.getMonitor());
+        }
+      }
+      return removed;
+    }
+  }
+
   @Override
   public <T extends Monitor> void stopAndRemove(Class<T> monitorClass, Object key) {
     CacheContainer cacheContainer = monitorCaches.get(monitorClass);
@@ -386,32 +486,27 @@ public class MonitorServiceImpl implements MonitorService, EventSubscriber {
 
   @Override
   public <T extends Monitor> void stopAndRemoveMonitors(Class<T> monitorClass) {
-    CacheContainer cacheContainer = monitorCaches.get(monitorClass);
-    if (cacheContainer == null) {
+    if (!this.monitorCaches.containsKey(monitorClass)) {
       LOGGER.fine(Messages.get("MonitorServiceImpl.stopAndRemoveMonitorsMissingType", new Object[] {monitorClass}));
       return;
     }
-
-    ExternallyManagedCache<Object, MonitorItem> cache = cacheContainer.getCache();
-    for (Map.Entry<Object, MonitorItem> entry : cache.getEntries().entrySet()) {
-      MonitorItem monitorItem = cache.remove(entry.getKey());
-      if (monitorItem != null) {
-        monitorItem.getMonitor().stop();
-      }
-    }
+    this.stopMonitorsAndWait(this.removeMonitors(monitorClass));
   }
 
   @Override
   public void stopAndRemoveAll() {
-    for (Class<? extends Monitor> monitorClass : monitorCaches.keySet()) {
-      stopAndRemoveMonitors(monitorClass);
+    final List<Monitor> removed = new ArrayList<>();
+    for (final Class<? extends Monitor> monitorClass : new ArrayList<>(this.monitorCaches.keySet())) {
+      removed.addAll(this.removeMonitors(monitorClass));
     }
+    this.stopMonitorsAndWait(removed);
   }
 
   @Override
   public void releaseResources() {
-    cleanupExecutor.shutdownNow();
-    stopAndRemoveAll();
+    this.cleanupExecutor.shutdownNow();
+    this.stopAndRemoveAll();
+    this.monitorStopExecutor.shutdownNow();
   }
 
   @Override
@@ -473,6 +568,7 @@ public class MonitorServiceImpl implements MonitorService, EventSubscriber {
     private final @NonNull MonitorSettings settings;
     private final @NonNull ExternallyManagedCache<Object, MonitorItem> cache;
     private final @Nullable Class<?> producedDataClass;
+    private final AtomicLong stopGeneration = new AtomicLong();
 
     /**
      * Constructs a CacheContainer instance. As part of the constructor, a new cache will be created based on the given
@@ -497,6 +593,14 @@ public class MonitorServiceImpl implements MonitorService, EventSubscriber {
 
     public @Nullable Class<?> getProducedDataClass() {
       return producedDataClass;
+    }
+
+    long getStopGeneration() {
+      return this.stopGeneration.get();
+    }
+
+    void incrementStopGeneration() {
+      this.stopGeneration.incrementAndGet();
     }
   }
 

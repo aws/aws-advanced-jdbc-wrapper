@@ -32,6 +32,7 @@ import software.amazon.jdbc.util.Messages;
 public abstract class AbstractMonitor implements Monitor, Runnable {
   private static final Logger LOGGER = Logger.getLogger(AbstractMonitor.class.getName());
   protected final AtomicBoolean stop = new AtomicBoolean(false);
+  private final AtomicBoolean resourcesClosed = new AtomicBoolean(false);
   protected final ExecutorService monitorExecutor;
   protected final AtomicLong terminationTimeoutSec = new AtomicLong();
   protected final AtomicLong lastActivityTimestampNanos = new AtomicLong();
@@ -74,7 +75,7 @@ public abstract class AbstractMonitor implements Monitor, Runnable {
       LOGGER.fine(Messages.get("AbstractMonitor.unexpectedError", new Object[] {this, e}));
       this.state.set(MonitorState.ERROR);
     } finally {
-      close();
+      this.closeResourcesOnce();
     }
   }
 
@@ -90,6 +91,14 @@ public abstract class AbstractMonitor implements Monitor, Runnable {
     this.monitorExecutor.shutdown();
 
     try {
+      // Close database connections and other blocking resources before waiting. Interrupting a thread
+      // blocked in a socket read is driver/OS dependent; closing the socket is what reliably unblocks it.
+      try {
+        this.closeResourcesOnce();
+      } catch (RuntimeException ex) {
+        // A cleanup failure must not skip shutdownNow below or leave this monitor marked as running.
+        LOGGER.warning(Messages.get("AbstractMonitor.errorClosingMonitor", new Object[] {this, ex}));
+      }
       if (!this.monitorExecutor.awaitTermination(this.terminationTimeoutSec.get(), TimeUnit.SECONDS)) {
         LOGGER.info(Messages.get(
             "AbstractMonitor.monitorTerminationTimeout", new Object[] {terminationTimeoutSec, this}));
@@ -100,8 +109,13 @@ public abstract class AbstractMonitor implements Monitor, Runnable {
       Thread.currentThread().interrupt();
       this.monitorExecutor.shutdownNow();
     } finally {
-      close();
       this.state.set(MonitorState.STOPPED);
+    }
+  }
+
+  private void closeResourcesOnce() {
+    if (this.resourcesClosed.compareAndSet(false, true)) {
+      close();
     }
   }
 
