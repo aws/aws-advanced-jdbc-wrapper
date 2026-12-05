@@ -549,6 +549,16 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
     boolean abandoned = false;
     RetryUtil.Results result = null;
     try {
+      // An unsupported strategy can never select a host, so retrying until the timeout cannot help.
+      // The role matches the one RetryUtil passes to getHostSpecByStrategy.
+      if (!this.pluginService.acceptsStrategy(verifyRole, this.failoverReaderHostSelectorStrategySetting)) {
+        final String message = Messages.get(
+            "Failover.unsupportedReaderHostSelectorStrategy",
+            new Object[] {this.failoverReaderHostSelectorStrategySetting});
+        LOGGER.severe(message);
+        throw new SQLException(message);
+      }
+
       result = this.retryUtil.getAllowedConnection(
           this.pluginService,
           this.properties,
