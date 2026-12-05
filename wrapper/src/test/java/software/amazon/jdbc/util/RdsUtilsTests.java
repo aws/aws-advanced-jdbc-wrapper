@@ -130,6 +130,15 @@ public class RdsUtilsTests {
   private static final String globalDbWriterClusterUpperCase =
       "GLOBAL-CLUSTER-TEST-NAME.GLOBAL-XYZ.GLOBAL.RDS.AMAZONAWS.COM";
 
+  private static final String usEastRegionClusterGroupWriter =
+      "group-test-name.rw-XYZ.db-cluster-group.us-east-2.rds.amazonaws.com";
+  private static final String usEastRegionClusterGroupReader =
+      "group-test-name.ro-XYZ.db-cluster-group.us-east-2.rds.amazonaws.com";
+  private static final String usEastRegionDataGroupWriter =
+      "database-test-name.XYZ.data-group.us-east-2.rds.amazonaws.com";
+  private static final String usEastRegionDataGroupReader =
+      "database-test-name.ro-XYZ.data-group.us-east-2.rds.amazonaws.com";
+
   @BeforeEach
   public void setupTests() {
     RdsUtils.clearCache();
@@ -516,6 +525,116 @@ public class RdsUtilsTests {
     assertEquals(instanceId, target.getRdsInstanceId(host));
     assertEquals(region, target.getRdsRegion(host));
     assertEquals(isRdsInstance, target.isRdsInstance(host));
+  }
+
+  @Test
+  public void testClusterGroupDns() {
+    assertTrue(target.isClusterGroupWriterDns(usEastRegionClusterGroupWriter));
+    assertFalse(target.isClusterGroupWriterDns(usEastRegionClusterGroupReader));
+    assertFalse(target.isClusterGroupWriterDns(usEastRegionCluster));
+    assertFalse(target.isClusterGroupWriterDns(usEastRegionInstance));
+
+    assertTrue(target.isClusterGroupReaderDns(usEastRegionClusterGroupReader));
+    assertFalse(target.isClusterGroupReaderDns(usEastRegionClusterGroupWriter));
+    assertFalse(target.isClusterGroupReaderDns(usEastRegionClusterReadOnly));
+    assertFalse(target.isClusterGroupReaderDns(usEastRegionInstance));
+
+    assertTrue(target.isRdsDns(usEastRegionClusterGroupWriter));
+    assertTrue(target.isRdsDns(usEastRegionClusterGroupReader));
+    assertFalse(target.isRdsInstance(usEastRegionClusterGroupWriter));
+    assertFalse(target.isRdsInstance(usEastRegionClusterGroupReader));
+    assertFalse(target.isRdsClusterDns(usEastRegionClusterGroupWriter));
+    assertFalse(target.isRdsClusterDns(usEastRegionClusterGroupReader));
+    assertFalse(target.isWriterClusterDns(usEastRegionClusterGroupWriter));
+    assertFalse(target.isReaderClusterDns(usEastRegionClusterGroupReader));
+
+    assertEquals("us-east-2", target.getRdsRegion(usEastRegionClusterGroupWriter));
+    assertEquals("us-east-2", target.getRdsRegion(usEastRegionClusterGroupReader));
+    assertEquals("group-test-name", target.getRdsClusterId(usEastRegionClusterGroupWriter));
+    assertEquals("group-test-name", target.getRdsClusterId(usEastRegionClusterGroupReader));
+    assertNull(target.getRdsInstanceId(usEastRegionClusterGroupWriter));
+    assertEquals("?.XYZ.db-cluster-group.us-east-2.rds.amazonaws.com",
+        target.getRdsInstanceHostPattern(usEastRegionClusterGroupWriter));
+
+    assertEquals(RdsUrlType.RDS_CLUSTER_GROUP_WRITER, target.identifyRdsType(usEastRegionClusterGroupWriter));
+    assertEquals(RdsUrlType.RDS_CLUSTER_GROUP_READER, target.identifyRdsType(usEastRegionClusterGroupReader));
+    assertEquals(RdsUrlType.RDS_CLUSTER_GROUP_WRITER,
+        target.identifyRdsType(usEastRegionClusterGroupWriter.toUpperCase()));
+  }
+
+  @Test
+  public void testDataGroupDns() {
+    assertTrue(target.isDataGroupWriterDns(usEastRegionDataGroupWriter));
+    assertFalse(target.isDataGroupWriterDns(usEastRegionDataGroupReader));
+    assertFalse(target.isDataGroupWriterDns(usEastRegionCluster));
+    assertFalse(target.isDataGroupWriterDns(usEastRegionInstance));
+    assertFalse(target.isDataGroupWriterDns(usEastRegionClusterGroupWriter));
+
+    assertTrue(target.isDataGroupReaderDns(usEastRegionDataGroupReader));
+    assertFalse(target.isDataGroupReaderDns(usEastRegionDataGroupWriter));
+    assertFalse(target.isDataGroupReaderDns(usEastRegionClusterReadOnly));
+    assertFalse(target.isDataGroupReaderDns(usEastRegionInstance));
+    assertFalse(target.isDataGroupReaderDns(usEastRegionClusterGroupReader));
+
+    assertFalse(target.isClusterGroupReaderDns(usEastRegionDataGroupReader));
+    assertFalse(target.isClusterGroupWriterDns(usEastRegionDataGroupWriter));
+
+    assertTrue(target.isRdsDns(usEastRegionDataGroupWriter));
+    assertTrue(target.isRdsDns(usEastRegionDataGroupReader));
+    assertFalse(target.isRdsInstance(usEastRegionDataGroupWriter));
+    assertFalse(target.isRdsInstance(usEastRegionDataGroupReader));
+    assertTrue(target.isRdsInstance(usEastRegionInstance));
+    assertFalse(target.isRdsClusterDns(usEastRegionDataGroupWriter));
+    assertFalse(target.isRdsClusterDns(usEastRegionDataGroupReader));
+    assertFalse(target.isWriterClusterDns(usEastRegionDataGroupWriter));
+    assertFalse(target.isReaderClusterDns(usEastRegionDataGroupReader));
+
+    assertEquals("us-east-2", target.getRdsRegion(usEastRegionDataGroupWriter));
+    assertEquals("us-east-2", target.getRdsRegion(usEastRegionDataGroupReader));
+    assertEquals("database-test-name", target.getRdsClusterId(usEastRegionDataGroupWriter));
+    assertEquals("database-test-name", target.getRdsClusterId(usEastRegionDataGroupReader));
+    assertNull(target.getRdsInstanceId(usEastRegionDataGroupWriter));
+    assertNull(target.getRdsInstanceId(usEastRegionDataGroupReader));
+    assertEquals("?.XYZ.data-group.us-east-2.rds.amazonaws.com",
+        target.getRdsInstanceHostPattern(usEastRegionDataGroupWriter));
+
+    assertEquals(RdsUrlType.RDS_DATA_GROUP_WRITER, target.identifyRdsType(usEastRegionDataGroupWriter));
+    assertEquals(RdsUrlType.RDS_DATA_GROUP_READER, target.identifyRdsType(usEastRegionDataGroupReader));
+    assertEquals(RdsUrlType.RDS_DATA_GROUP_WRITER,
+        target.identifyRdsType(usEastRegionDataGroupWriter.toUpperCase()));
+    assertEquals(RdsUrlType.RDS_DATA_GROUP_READER,
+        target.identifyRdsType(usEastRegionDataGroupReader.toUpperCase()));
+
+    assertEquals(RdsUrlType.RDS_CLUSTER_GROUP_WRITER, target.identifyRdsType(usEastRegionClusterGroupWriter));
+    assertEquals(RdsUrlType.RDS_CLUSTER_GROUP_READER, target.identifyRdsType(usEastRegionClusterGroupReader));
+    assertEquals(RdsUrlType.RDS_INSTANCE, target.identifyRdsType(usEastRegionInstance));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {
+      usEastRegionClusterGroupWriter, usEastRegionClusterGroupReader,
+      usEastRegionDataGroupWriter, usEastRegionDataGroupReader})
+  public void testGroupEndpointLookupsDoNotDependOnCallOrder(final String host) {
+    final RdsUrlType urlType = target.identifyRdsType(host);
+    RdsUtils.clearCache();
+    final boolean isRdsInstance = target.isRdsInstance(host);
+    RdsUtils.clearCache();
+    final String clusterId = target.getRdsClusterId(host);
+    RdsUtils.clearCache();
+    final String instanceId = target.getRdsInstanceId(host);
+    RdsUtils.clearCache();
+    final String region = target.getRdsRegion(host);
+    RdsUtils.clearCache();
+
+    assertFalse(isRdsInstance);
+    assertNull(instanceId);
+
+    // Production code classifies the host first, which caches its match.
+    assertEquals(urlType, target.identifyRdsType(host));
+    assertEquals(isRdsInstance, target.isRdsInstance(host));
+    assertEquals(clusterId, target.getRdsClusterId(host));
+    assertEquals(instanceId, target.getRdsInstanceId(host));
+    assertEquals(region, target.getRdsRegion(host));
   }
 
   @Test
