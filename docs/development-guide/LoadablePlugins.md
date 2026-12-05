@@ -43,7 +43,7 @@ A `ConnectionPluginFactory` implementation is also required for the new custom p
 
 ### Subscribed Methods
 
-The `Set<String> getSubscribedMethods()` method specifies a set of JDBC methods a plugin is subscribed to. All plugins must implement the `Set<String> getSubscribedMethods()` method.
+The `Set<JdbcMethod> getSubscribedJdbcMethods()` method specifies the JDBC methods a plugin subscribes to. Plugins should override this type-safe method and return `JdbcMethod` enum values. The deprecated `Set<String> getSubscribedMethods()` method remains available so plugins compiled against earlier wrapper releases continue to work; a plugin must override one of the two methods.
 
 When executing a JDBC method, the plugin manager will only call a specific plugin method if the JDBC method is within its set of subscribed methods. For example, [LogQueryConnectionPlugin](../../wrapper/src/main/java/software/amazon/jdbc/plugin/LogQueryConnectionPlugin.java) only subscribes to JDBC methods related to query execution, such as `Statement.execute`. This plugin will not be triggered by method calls like `Connection.isValid`.
 
@@ -122,8 +122,8 @@ public class BadPlugin extends AbstractConnectionPlugin {
     }
 
     @Override
-    public Set<String> getSubscribedMethods() {
-        return new HashSet<>(Collections.singletonList("*"));
+    public Set<JdbcMethod> getSubscribedJdbcMethods() {
+        return Collections.singleton(JdbcMethod.ALL);
     }
 
     @Override
@@ -157,8 +157,8 @@ public class GoodExample extends AbstractConnectionPlugin {
     }
 
     @Override
-    public Set<String> getSubscribedMethods() {
-        return new HashSet<>(Collections.singletonList("*"));
+    public Set<JdbcMethod> getSubscribedJdbcMethods() {
+        return Collections.singleton(JdbcMethod.ALL);
     }
 
     @Override
