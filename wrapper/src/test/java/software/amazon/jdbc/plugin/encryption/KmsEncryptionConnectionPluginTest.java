@@ -1162,6 +1162,7 @@ public class KmsEncryptionConnectionPluginTest {
 
     SQLException e = assertThrows(SQLException.class, () -> plugin.execute(
         Void.class, SQLException.class, mockPreparedStatement, setter, () -> null, 2, value));
+    assertEquals("0A000", e.getSQLState());
     assertTrue(e.getMessage().contains("users.ssn"), e.getMessage());
     assertTrue(e.getMessage().contains(setter), e.getMessage());
     assertFalse(e.getMessage().contains(SECRET), e.getMessage());

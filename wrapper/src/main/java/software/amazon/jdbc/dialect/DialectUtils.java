@@ -29,6 +29,8 @@ import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.Pair;
 import software.amazon.jdbc.util.RdsUrlType;
 import software.amazon.jdbc.util.RdsUtils;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 
 public class DialectUtils {
 
@@ -93,10 +95,10 @@ public class DialectUtils {
         return isReader ? HostRole.READER : HostRole.WRITER;
       }
     } catch (SQLException e) {
-      throw new SQLException(Messages.get("HostRoleUtils.errorGettingHostRole"), e);
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("HostRoleUtils.errorGettingHostRole"), e);
     }
 
-    throw new SQLException(Messages.get("HostRoleUtils.errorGettingHostRole"));
+    throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("HostRoleUtils.errorGettingHostRole"));
   }
 
   /**

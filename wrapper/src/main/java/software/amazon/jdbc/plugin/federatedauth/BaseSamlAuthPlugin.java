@@ -44,6 +44,8 @@ import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.RdsUrlType;
 import software.amazon.jdbc.util.RdsUtils;
 import software.amazon.jdbc.util.RegionUtils;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.telemetry.TelemetryCounter;
 import software.amazon.jdbc.util.telemetry.TelemetryFactory;
 import software.amazon.jdbc.util.telemetry.TelemetryGauge;
@@ -140,7 +142,7 @@ public abstract class BaseSamlAuthPlugin extends AbstractConnectionPlugin {
 
     final Region region = this.regionUtils.getRegion(host, props, BaseSamlAuthPlugin.IAM_REGION_NAME);
     if (region == null) {
-      throw new SQLException(
+      throw SqlExceptionFactory.create(SqlState.INVALID_ATTRIBUTE_VALUE,
           Messages.get("OktaAuthPlugin.unableToDetermineRegion", new Object[] {BaseSamlAuthPlugin.IAM_REGION_NAME}));
     }
 
@@ -188,7 +190,7 @@ public abstract class BaseSamlAuthPlugin extends AbstractConnectionPlugin {
           () -> Messages.get(
               "SamlAuthPlugin.unhandledException",
               new Object[] {exception}));
-      throw new SQLException(exception);
+      throw SqlExceptionFactory.create(SqlState.INVALID_AUTHORIZATION_SPECIFICATION, exception);
     }
   }
 

@@ -35,6 +35,8 @@ import software.amazon.jdbc.plugin.encryption.service.EncryptionService;
 import software.amazon.jdbc.targetdriverdialect.TargetDriverDialect;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.ResourceLock;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 
 /**
  * Main encryption plugin that integrates with the AWS Advanced JDBC Wrapper to provide transparent
@@ -157,8 +159,10 @@ public class KmsEncryptionUtility {
 
     } catch (Exception e) {
       LOGGER.severe(() -> Messages.get("KmsEncryptionUtility.initFailed", new Object[]{e.getMessage()}));
-      throw new SQLException(
-          Messages.get("KmsEncryptionUtility.pluginInitFailed", new Object[]{e.getMessage(), e}));
+      throw SqlExceptionFactory.create(
+          SqlState.INVALID_ATTRIBUTE_VALUE,
+          Messages.get("KmsEncryptionUtility.pluginInitFailed", new Object[]{e.getMessage(), e}),
+          e);
     }
   }
 
@@ -192,7 +196,7 @@ public class KmsEncryptionUtility {
       }
       if (lastInitFailureNanos != 0
           && System.nanoTime() - lastInitFailureNanos < initRetryBackoff().toNanos()) {
-        throw new SQLException(Messages.get("KmsEncryptionUtility.initRetryBackoff"));
+        throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("KmsEncryptionUtility.initRetryBackoff"));
       }
 
       MetadataManager newMetadataManager = null;
@@ -226,20 +230,26 @@ public class KmsEncryptionUtility {
           auditLogger.logConnectionParameterExtraction(
               "PluginService", "PLUGIN_SERVICE", false, "PluginService not available");
 
-          throw new SQLException(Messages.get("KmsEncryptionUtility.pluginServiceNotAvailableExc"));
+          throw SqlExceptionFactory.create(
+              SqlState.GENERAL_ERROR,
+              Messages.get("KmsEncryptionUtility.pluginServiceNotAvailableExc"));
         }
 
       } catch (MetadataException e) {
         recordInitFailure(newMetadataManager);
         LOGGER.severe(() -> Messages.get("KmsEncryptionUtility.initWithDatabaseFailed", new Object[]{e.getMessage()}));
-        throw new SQLException(
-            Messages.get("KmsEncryptionUtility.initWithDatabaseFailedExc", new Object[]{e.getMessage(), e}));
+        throw SqlExceptionFactory.create(
+            SqlState.GENERAL_ERROR,
+            Messages.get("KmsEncryptionUtility.initWithDatabaseFailedExc", new Object[]{e.getMessage(), e}),
+            e);
       } catch (Exception e) {
         recordInitFailure(newMetadataManager);
         LOGGER.severe(() -> Messages.get(
             "KmsEncryptionUtility.initWithPluginServiceFailed", new Object[]{e.getMessage()}));
-        throw new SQLException(
-            Messages.get("KmsEncryptionUtility.initPluginFailed", new Object[]{e.getMessage(), e}));
+        throw SqlExceptionFactory.create(
+            SqlState.GENERAL_ERROR,
+            Messages.get("KmsEncryptionUtility.initPluginFailed", new Object[]{e.getMessage(), e}),
+            e);
       }
     }
   }
@@ -315,7 +325,8 @@ public class KmsEncryptionUtility {
    */
   public void ensureInitializedWithConnection(Connection conn) throws SQLException {
     if (!initialized.get()) {
-      throw new SQLException(Messages.get("KmsEncryptionUtility.pluginNotInitialized"));
+      throw SqlExceptionFactory.create(
+          SqlState.GENERAL_ERROR, Messages.get("KmsEncryptionUtility.pluginNotInitialized"));
     }
     if (metadataManager == null) {
       initializeWithDataSource();
@@ -381,8 +392,10 @@ public class KmsEncryptionUtility {
 
     } catch (Exception e) {
       LOGGER.severe(() -> Messages.get("KmsEncryptionUtility.configLoadFailed", new Object[]{e.getMessage()}));
-      throw new SQLException(
-          Messages.get("KmsEncryptionUtility.invalidConfig", new Object[]{e.getMessage(), e}));
+      throw SqlExceptionFactory.create(
+          SqlState.INVALID_ATTRIBUTE_VALUE,
+          Messages.get("KmsEncryptionUtility.invalidConfig", new Object[]{e.getMessage(), e}),
+          e);
     }
   }
 

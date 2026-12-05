@@ -53,6 +53,8 @@ import software.amazon.jdbc.plugin.encryption.model.KeyMetadata;
 import software.amazon.jdbc.plugin.encryption.model.SchemaName;
 import software.amazon.jdbc.targetdriverdialect.PgTargetDriverDialect;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 
 /**
  * Manages encryption metadata by loading configuration from database tables, providing caching
@@ -124,7 +126,7 @@ public class MetadataManager {
       }
       return conn;
     }
-    throw new SQLException(Messages.get("MetadataManager.noConnectionAvailable"));
+    throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("MetadataManager.noConnectionAvailable"));
   }
 
   /** The equality operator for SQL run on the given connection. */

@@ -63,6 +63,8 @@ import software.amazon.jdbc.util.FullServicesContainer;
 import software.amazon.jdbc.util.LogUtils;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.Pair;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StateSnapshotProvider;
 import software.amazon.jdbc.util.WrapperUtils;
 import software.amazon.jdbc.util.telemetry.TelemetryContext;
@@ -379,13 +381,13 @@ public class ConnectionPluginManager implements CanReleaseResources, Wrapper, St
           (plugin, func) ->
               plugin.connect(driverProtocol, hostSpec, props, isInitialConnection, func),
           () -> {
-            throw new SQLException("Shouldn't be called.");
+            throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, "Shouldn't be called.");
           },
           pluginToSkip);
     } catch (final SQLException | RuntimeException e) {
       throw e;
     } catch (final Exception e) {
-      throw new SQLException(e);
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, e);
     } finally {
       if (context != null) {
         context.closeContext();
@@ -427,13 +429,13 @@ public class ConnectionPluginManager implements CanReleaseResources, Wrapper, St
           (plugin, func) ->
               plugin.forceConnect(driverProtocol, hostSpec, props, isInitialConnection, func),
           () -> {
-            throw new SQLException("Shouldn't be called.");
+            throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, "Shouldn't be called.");
           },
           pluginToSkip);
     } catch (SQLException | RuntimeException e) {
       throw e;
     } catch (Exception e) {
-      throw new SQLException(e);
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, e);
     }
   }
 
@@ -468,7 +470,7 @@ public class ConnectionPluginManager implements CanReleaseResources, Wrapper, St
     } catch (RuntimeException e) {
       throw e;
     } catch (Exception e) {
-      throw new SQLException(e);
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, e);
     }
   }
 
@@ -528,13 +530,13 @@ public class ConnectionPluginManager implements CanReleaseResources, Wrapper, St
             "ConnectionPluginManager.unsupportedHostSelectorStrategy", new Object[] {strategy}));
       }
     } catch (Exception e) {
-      throw new SQLException(e);
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, e);
     }
 
     // Every plugin that understands the strategy reported no host: nothing in the current host list
     // carries the requested role and is available. Reported separately from an unsupported strategy
     // so that a host list with no host in the requested role is not mistaken for a bad strategy name.
-    throw new SQLException(Messages.get(
+    throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get(
         "ConnectionPluginManager.noHostMatchingStrategy",
         new Object[] {
             strategy,
@@ -561,7 +563,7 @@ public class ConnectionPluginManager implements CanReleaseResources, Wrapper, St
                 return null;
               },
           () -> {
-            throw new SQLException("Shouldn't be called.");
+            throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, "Shouldn't be called.");
           },
           null);
     } finally {

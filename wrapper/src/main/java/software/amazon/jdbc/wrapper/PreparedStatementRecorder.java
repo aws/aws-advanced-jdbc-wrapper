@@ -31,6 +31,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import org.checkerframework.checker.nullness.qual.Nullable;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 
 /**
  * Records the parameter and configuration setters applied to a {@link PreparedStatement} (or
@@ -111,9 +113,9 @@ public class PreparedStatementRecorder implements InvocationHandler {
         if (cause instanceof SQLException) {
           throw (SQLException) cause;
         }
-        throw new SQLException(cause);
+        throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, cause);
       } catch (final IllegalAccessException e) {
-        throw new SQLException(e);
+        throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, e);
       }
     }
   }

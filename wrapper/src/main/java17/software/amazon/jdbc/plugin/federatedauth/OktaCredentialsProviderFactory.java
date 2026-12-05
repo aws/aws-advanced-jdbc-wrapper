@@ -35,6 +35,8 @@ import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import software.amazon.jdbc.PluginService;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.telemetry.TelemetryContext;
 import software.amazon.jdbc.util.telemetry.TelemetryFactory;
 import software.amazon.jdbc.util.telemetry.TelemetryTraceLevel;
@@ -98,7 +100,9 @@ public class OktaCredentialsProviderFactory extends SamlCredentialsProviderFacto
             .ofNullable(document.selectFirst("[name=SAMLResponse]"))
             .map(field -> field.attr("value"));
         if (!samlResponseValue.isPresent()) {
-          throw new SQLException(Messages.get("OktaCredentialsProviderFactory.invalidSamlResponse"));
+          throw SqlExceptionFactory.create(
+              SqlState.INVALID_AUTHORIZATION_SPECIFICATION,
+              Messages.get("OktaCredentialsProviderFactory.invalidSamlResponse"));
         }
 
         return samlResponseValue.get();
@@ -110,7 +114,7 @@ public class OktaCredentialsProviderFactory extends SamlCredentialsProviderFacto
         this.telemetryContext.setSuccess(false);
         this.telemetryContext.setException(e);
       }
-      throw new SQLException(e);
+      throw SqlExceptionFactory.create(SqlState.INVALID_AUTHORIZATION_SPECIFICATION, e);
     } finally {
       if (this.telemetryContext != null) {
         this.telemetryContext.closeContext();
@@ -141,19 +145,26 @@ public class OktaCredentialsProviderFactory extends SamlCredentialsProviderFacto
           CloseableHttpResponse response = httpClient.execute(sessionTokenRequest)) {
         final StatusLine statusLine = response.getStatusLine();
         if (statusLine.getStatusCode() / 100 != 2) {
-          throw new SQLException(Messages.get("OktaCredentialsProviderFactory.sessionTokenRequestFailed"));
+          throw SqlExceptionFactory.create(
+              SqlState.INVALID_AUTHORIZATION_SPECIFICATION,
+              Messages.get("OktaCredentialsProviderFactory.sessionTokenRequestFailed"));
         }
 
         final HttpEntity responseEntity = response.getEntity();
         final String responseString = EntityUtils.toString(responseEntity, "UTF-8");
         final JsonNode jsonNode = OBJECT_MAPPER.readTree(responseString).get(SESSION_TOKEN);
         if (jsonNode == null) {
-          throw new SQLException(Messages.get("OktaCredentialsProviderFactory.invalidSessionToken"));
+          throw SqlExceptionFactory.create(
+              SqlState.INVALID_AUTHORIZATION_SPECIFICATION,
+              Messages.get("OktaCredentialsProviderFactory.invalidSessionToken"));
         }
         return jsonNode.asString();
       }
     } catch (final IOException e) {
-      throw new SQLException(Messages.get("OktaCredentialsProviderFactory.unableToOpenHttpClient"));
+      throw SqlExceptionFactory.create(
+          SqlState.INVALID_AUTHORIZATION_SPECIFICATION,
+          Messages.get("OktaCredentialsProviderFactory.unableToOpenHttpClient"),
+          e);
     }
   }
 

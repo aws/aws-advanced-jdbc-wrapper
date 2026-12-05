@@ -173,6 +173,33 @@ class IamAuthConnectionPluginTest {
   }
 
   @Test
+  public void testEmptyIamTokenPropertyNameUsesInvalidAttributeSqlState() {
+    IamAuthConnectionPlugin.IAM_TOKEN_PROPERTY_NAME.set(props, "");
+    final IamAuthConnectionPlugin targetPlugin =
+        new IamAuthConnectionPlugin(mockServicesContainer, mockIamTokenUtils);
+
+    final SQLException exception = assertThrows(
+        SQLException.class,
+        () -> targetPlugin.connect(PG_DRIVER_PROTOCOL, PG_HOST_SPEC, props, true, mockLambda));
+
+    assertEquals("HY024", exception.getSQLState());
+  }
+
+  @Test
+  public void testUnresolvedRegionUsesInvalidAttributeSqlState() {
+    final HostSpec hostSpec = new HostSpecBuilder(new SimpleHostAvailabilityStrategy())
+        .host("localhost").build();
+    final IamAuthConnectionPlugin targetPlugin =
+        new IamAuthConnectionPlugin(mockServicesContainer, mockIamTokenUtils);
+
+    final SQLException exception = assertThrows(
+        SQLException.class,
+        () -> targetPlugin.connect(PG_DRIVER_PROTOCOL, hostSpec, props, true, mockLambda));
+
+    assertEquals("HY024", exception.getSQLState());
+  }
+
+  @Test
   public void testPostgresConnectValidTokenInCache() throws SQLException {
     when(mockStorageService.get(eq(TokenInfo.class), eq(PG_CACHE_KEY)))
         .thenReturn(new TokenInfo(TEST_TOKEN, Instant.now().plusMillis(300000)));

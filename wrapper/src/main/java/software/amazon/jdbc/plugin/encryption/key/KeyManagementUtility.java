@@ -55,6 +55,8 @@ import software.amazon.jdbc.plugin.encryption.model.SchemaName;
 import software.amazon.jdbc.plugin.encryption.service.EncryptionAlgorithm;
 import software.amazon.jdbc.plugin.encryption.service.EncryptionService;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 
 /**
  * Utility class providing administrative functions for key management operations. This class offers
@@ -198,7 +200,8 @@ public class KeyManagementUtility {
     if (dataSource != null) {
       return dataSource.getConnection();
     }
-    throw new SQLException(Messages.get("KeyManagementUtility.noConnectionAvailable"));
+    throw SqlExceptionFactory.create(
+        SqlState.GENERAL_ERROR, Messages.get("KeyManagementUtility.noConnectionAvailable"));
   }
 
   private void closeConnection(final @Nullable Connection conn) throws SQLException {
@@ -364,7 +367,10 @@ public class KeyManagementUtility {
       LOGGER.severe(() -> Messages.get(
           "KeyManagementUtility.masterKeyFailed", new Object[]{Sanitizer.errorSummary(e)}));
       throw new KeyManagementException(
-          Messages.get("KeyManagementUtility.createMasterKeyFailed", new Object[]{Sanitizer.errorSummary(e)}));
+          Messages.get(
+              "KeyManagementUtility.createMasterKeyFailed",
+              new Object[]{Sanitizer.errorSummary(e)}),
+          e);
     }
   }
 
@@ -549,7 +555,10 @@ public class KeyManagementUtility {
           "KeyManagementUtility.keyRotationFailed",
           new Object[]{tableName, columnName, Sanitizer.errorSummary(e)}));
       throw new KeyManagementException(
-          Messages.get("KeyManagementUtility.rotateDataKeyFailed", new Object[]{Sanitizer.errorSummary(e)}));
+          Messages.get(
+              "KeyManagementUtility.rotateDataKeyFailed",
+              new Object[]{Sanitizer.errorSummary(e)}),
+          e);
     }
   }
 
@@ -944,8 +953,11 @@ public class KeyManagementUtility {
             for (int i = 0; i < pendingPks.size(); i++) {
               final int count = i < updateCounts.length ? updateCounts[i] : 0;
               if (count != Statement.SUCCESS_NO_INFO && count < 1) {
-                throw new SQLException(Messages.get("KeyManagementUtility.rowUpdateMissed",
-                    new Object[]{String.valueOf(pendingPks.get(i))}));
+                throw SqlExceptionFactory.create(
+                    SqlState.GENERAL_ERROR,
+                    Messages.get(
+                        "KeyManagementUtility.rowUpdateMissed",
+                        new Object[] {String.valueOf(pendingPks.get(i))}));
               }
             }
             batchReencrypted = pendingPks.size();
@@ -1078,7 +1090,8 @@ public class KeyManagementUtility {
       throw e;
     } catch (SQLException e) {
       throw new KeyManagementException(
-          Messages.get("KeyManagementUtility.rotateDataKeyFailed", new Object[]{e.getMessage(), e}));
+          Messages.get("KeyManagementUtility.rotateDataKeyFailed", new Object[]{e.getMessage(), e}),
+          e);
     } finally {
       closeConnectionQuietly(conn);
     }
@@ -1501,7 +1514,8 @@ public class KeyManagementUtility {
     } catch (MetadataException e) {
       LOGGER.severe(() -> Messages.get("KeyManagementUtility.refreshAfterRemoveFailed", new Object[]{e}));
       throw new KeyManagementException(
-          Messages.get("KeyManagementUtility.refreshMetadataFailed", new Object[]{e.getMessage(), e}));
+          Messages.get("KeyManagementUtility.refreshMetadataFailed", new Object[]{e.getMessage(), e}),
+          e);
     } catch (SQLException e) {
       LOGGER.severe(() -> Messages.get(
           "KeyManagementUtility.removeEncryptionFailed", new Object[]{tableName, columnName, e}));
@@ -1566,7 +1580,8 @@ public class KeyManagementUtility {
       LOGGER.severe(() -> Messages.get("KeyManagementUtility.findColumnsFailed",
           new Object[]{String.valueOf(keyId), e.getMessage()}));
       throw new KeyManagementException(
-          Messages.get("KeyManagementUtility.findColumnsForKeyFailed", new Object[]{e.getMessage(), e}));
+          Messages.get("KeyManagementUtility.findColumnsForKeyFailed", new Object[]{e.getMessage(), e}),
+          e);
     } finally {
       try {
         closeConnection(conn);
@@ -1609,7 +1624,10 @@ public class KeyManagementUtility {
           "KeyManagementUtility.masterKeyValidationFailed",
           new Object[]{Sanitizer.arn(masterKeyArn), Sanitizer.errorSummary(e)}));
       throw new KeyManagementException(
-          Messages.get("KeyManagementUtility.validateMasterKeyFailed", new Object[]{Sanitizer.errorSummary(e)}));
+          Messages.get(
+              "KeyManagementUtility.validateMasterKeyFailed",
+              new Object[]{Sanitizer.errorSummary(e)}),
+          e);
     }
   }
 
@@ -1632,7 +1650,8 @@ public class KeyManagementUtility {
 
         int rowsAffected = stmt.executeUpdate();
         if (rowsAffected == 0) {
-          throw new SQLException(Messages.get("KeyManagementUtility.storeMetadataNoRows"));
+          throw SqlExceptionFactory.create(
+              SqlState.GENERAL_ERROR, Messages.get("KeyManagementUtility.storeMetadataNoRows"));
         }
 
         LOGGER.finest(() -> Messages.get("KeyManagementUtility.metadataStored", new Object[]{tableName, columnName}));
@@ -1661,7 +1680,8 @@ public class KeyManagementUtility {
 
         int rowsAffected = stmt.executeUpdate();
         if (rowsAffected == 0) {
-          throw new SQLException(Messages.get("KeyManagementUtility.updateMetadataKeyNoRows"));
+          throw SqlExceptionFactory.create(
+              SqlState.GENERAL_ERROR, Messages.get("KeyManagementUtility.updateMetadataKeyNoRows"));
         }
 
         LOGGER.finest(() -> Messages.get(

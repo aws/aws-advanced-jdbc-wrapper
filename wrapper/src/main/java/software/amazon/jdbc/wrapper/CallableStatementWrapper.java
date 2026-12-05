@@ -47,6 +47,8 @@ import software.amazon.jdbc.ConnectionPluginManager;
 import software.amazon.jdbc.JdbcMethod;
 import software.amazon.jdbc.Rebindable;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.WrapperUtils;
 
 public class CallableStatementWrapper implements CallableStatement, Rebindable {
@@ -119,7 +121,8 @@ public class CallableStatementWrapper implements CallableStatement, Rebindable {
     final PreparedStatementWrapper.@Nullable Repreparer currentRepreparer = this.repreparer;
     final @Nullable PreparedStatementRecorder currentRecorder = this.recorder;
     if (currentRepreparer == null || currentRecorder == null) {
-      throw new SQLException(Messages.get("PreparedStatementWrapper.notRebindable"));
+      throw SqlExceptionFactory.create(
+          SqlState.FEATURE_NOT_SUPPORTED, Messages.get("PreparedStatementWrapper.notRebindable"));
     }
     final PreparedStatement old = currentRecorder.getTarget();
     final PreparedStatement fresh = currentRepreparer.reprepare(newConnection);

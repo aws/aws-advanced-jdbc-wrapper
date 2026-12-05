@@ -20,6 +20,7 @@ import java.sql.SQLException;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import software.amazon.jdbc.plugin.encryption.logging.Sanitizer;
 import software.amazon.jdbc.plugin.encryption.model.ConnectionParameters;
+import software.amazon.jdbc.util.SqlState;
 
 /**
  * Exception thrown when independent connection creation fails. This exception provides detailed
@@ -39,7 +40,9 @@ public class IndependentConnectionException extends SQLException {
    * @param attemptedParameters the connection parameters that failed to create a connection
    */
   public IndependentConnectionException(String message, ConnectionParameters attemptedParameters) {
-    super(formatMessage(message, attemptedParameters, null));
+    super(
+        formatMessage(message, attemptedParameters, null),
+        SqlState.CONNECTION_UNABLE_TO_CONNECT.getState());
     this.attemptedParameters = attemptedParameters;
     this.connectionAttempt = null;
     this.failureReason = null;
@@ -54,7 +57,10 @@ public class IndependentConnectionException extends SQLException {
    */
   public IndependentConnectionException(
       String message, Throwable cause, ConnectionParameters attemptedParameters) {
-    super(formatMessage(message, attemptedParameters, cause), cause);
+    super(
+        formatMessage(message, attemptedParameters, cause),
+        SqlState.CONNECTION_UNABLE_TO_CONNECT.getState(),
+        cause);
     this.attemptedParameters = attemptedParameters;
     this.connectionAttempt = null;
     this.failureReason = null;
@@ -73,7 +79,9 @@ public class IndependentConnectionException extends SQLException {
       ConnectionParameters attemptedParameters,
       String connectionAttempt,
       String failureReason) {
-    super(formatMessage(message, attemptedParameters, null, connectionAttempt, failureReason));
+    super(
+        formatMessage(message, attemptedParameters, null, connectionAttempt, failureReason),
+        SqlState.CONNECTION_UNABLE_TO_CONNECT.getState());
     this.attemptedParameters = attemptedParameters;
     this.connectionAttempt = connectionAttempt;
     this.failureReason = failureReason;
@@ -96,6 +104,7 @@ public class IndependentConnectionException extends SQLException {
       String failureReason) {
     super(
         formatMessage(message, attemptedParameters, cause, connectionAttempt, failureReason),
+        SqlState.CONNECTION_UNABLE_TO_CONNECT.getState(),
         cause);
     this.attemptedParameters = attemptedParameters;
     this.connectionAttempt = connectionAttempt;

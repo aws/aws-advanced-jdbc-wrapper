@@ -38,6 +38,8 @@ import software.amazon.jdbc.dialect.TopologyDialect;
 import software.amazon.jdbc.hostavailability.HostAvailability;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.Pair;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.SynchronousExecutor;
 
 /**
@@ -85,7 +87,10 @@ public abstract class TopologyUtils {
 
       return this.verifyWriter(this.getHosts(conn, rs, initialHostSpec, instanceTemplate));
     } catch (final SQLSyntaxErrorException e) {
-      throw new SQLException(Messages.get("TopologyUtils.invalidQuery", new Object[] { e.getMessage() }), e);
+      throw SqlExceptionFactory.create(
+          SqlState.GENERAL_ERROR,
+          Messages.get("TopologyUtils.invalidQuery", new Object[] {e.getMessage()}),
+          e);
     } finally {
       if (timeoutChanged && !conn.isClosed()) {
         conn.setNetworkTimeout(networkTimeoutExecutor, originalNetworkTimeout);

@@ -17,10 +17,15 @@
 package software.amazon.jdbc.exceptions;
 
 import java.sql.SQLException;
+import software.amazon.jdbc.util.SqlState;
 
 public class SQLLoginException extends SQLException {
 
   public SQLLoginException(final String reason) {
-    super(reason);
+    super(reason, SqlState.INVALID_AUTHORIZATION_SPECIFICATION.getState());
+  }
+
+  public SQLLoginException(final String reason, final Throwable cause) {
+    super(reason, SqlState.INVALID_AUTHORIZATION_SPECIFICATION.getState(), cause);
   }
 }

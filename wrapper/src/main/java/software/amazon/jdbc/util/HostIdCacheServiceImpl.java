@@ -28,6 +28,8 @@ import software.amazon.jdbc.HostSpec;
 import software.amazon.jdbc.PluginService;
 import software.amazon.jdbc.dialect.Dialect;
 import software.amazon.jdbc.hostlistprovider.HostListProvider;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 
 public class HostIdCacheServiceImpl implements HostIdCacheService {
 
@@ -86,7 +88,8 @@ public class HostIdCacheServiceImpl implements HostIdCacheService {
         pairIdAndName = pluginService.getDialect().getHostId(connection);
         cache.put(connectionHostSpec.getHost(), (pairIdAndName == null ? Pair.create(null, null) : pairIdAndName));
       } catch (final SQLException e) {
-        throw new SQLException(Messages.get("PluginServiceImpl.errorIdentifyConnection"), e);
+        throw SqlExceptionFactory.create(
+            SqlState.GENERAL_ERROR, Messages.get("PluginServiceImpl.errorIdentifyConnection"), e);
       }
     }
 
@@ -110,8 +113,12 @@ public class HostIdCacheServiceImpl implements HostIdCacheService {
           return null;
         }
       }
-    } catch (final SQLException | TimeoutException e) {
-      throw new SQLException(Messages.get("PluginServiceImpl.errorIdentifyConnection"), e);
+    } catch (final TimeoutException e) {
+      throw SqlExceptionFactory.create(
+          SqlState.TIMEOUT_EXPIRED, Messages.get("PluginServiceImpl.errorIdentifyConnection"), e);
+    } catch (final SQLException e) {
+      throw SqlExceptionFactory.create(
+          SqlState.GENERAL_ERROR, Messages.get("PluginServiceImpl.errorIdentifyConnection"), e);
     }
 
     return topology.stream()

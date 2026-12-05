@@ -38,6 +38,8 @@ import software.amazon.jdbc.util.CoreServicesContainer;
 import software.amazon.jdbc.util.FullServicesContainer;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.Pair;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StateSnapshotProvider;
 import software.amazon.jdbc.util.monitoring.MonitorErrorResponse;
 import software.amazon.jdbc.util.monitoring.MonitorService;
@@ -125,7 +127,7 @@ public class HostMonitorServiceV3Impl implements StateSnapshotProvider {
       this.coreMonitorService.stopAndRemove(HostMonitorV3Impl.class, key, monitor);
       monitor = this.getMonitor(hostSpec, key);
       if (!monitor.register(slot)) {
-        throw new SQLException(
+        throw SqlExceptionFactory.create(SqlState.CONNECTION_UNABLE_TO_CONNECT,
             Messages.get("HostMonitorServiceV3Impl.monitorStopped", new Object[] {hostSpec.getHost()}));
       }
     }

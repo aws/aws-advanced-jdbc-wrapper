@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -1124,6 +1125,36 @@ public class PluginServiceImplTests {
     when(dialect.getHostId(newConnection)).thenThrow(new SQLException("exception"));
 
     assertThrows(SQLException.class, () -> target.identifyConnection(newConnection));
+  }
+
+  @Test
+  void testIdentifyConnectionTopologyTimeoutUsesTimeoutSqlState()
+      throws SQLException, TimeoutException {
+    final PluginServiceImpl target = spy(
+        new PluginServiceImpl(
+            servicesContainer,
+            new ExceptionManager(),
+            PROPERTIES,
+            URL,
+            DRIVER_PROTOCOL,
+            dialectManager,
+            mockTargetDriverDialect,
+            configurationProfile,
+            sessionStateService));
+    target.hostListProvider = hostListProvider;
+
+    final Dialect dialect = spy(new AuroraPgDialect());
+    target.dialect = dialect;
+    doReturn(Pair.create("instance-1", "instance-1")).when(dialect).getHostId(newConnection);
+    when(hostListProvider.refresh()).thenReturn(null);
+    final TimeoutException cause = new TimeoutException("topology refresh timed out");
+    when(hostListProvider.forceRefresh()).thenThrow(cause);
+
+    final SQLException exception =
+        assertThrows(SQLException.class, () -> target.identifyConnection(newConnection));
+
+    assertEquals("HYT00", exception.getSQLState());
+    assertSame(cause, exception.getCause());
   }
 
   @Test

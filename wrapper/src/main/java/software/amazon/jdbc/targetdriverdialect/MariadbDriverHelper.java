@@ -34,6 +34,8 @@ import software.amazon.jdbc.HostSpec;
 import software.amazon.jdbc.PropertyDefinition;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.PropertyUtils;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 
 public class MariadbDriverHelper {
 
@@ -101,7 +103,7 @@ public class MariadbDriverHelper {
       mariaDbPoolDataSource.setUrl(finalUrl);
 
     } else {
-      throw new SQLException(Messages.get(
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get(
           "TargetDriverDialectManager.unexpectedClass",
           new Object[] { DS_CLASS_NAME + ", " + DS_CP_CLASS_NAME, dataSource.getClass().getName() }));
     }
@@ -149,7 +151,7 @@ public class MariadbDriverHelper {
     try {
       DriverManager.registerDriver(new org.mariadb.jdbc.Driver());
     } catch (SQLException e) {
-      throw new SQLException(Messages.get("MariadbDriverHelper.canNotRegister"), e);
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("MariadbDriverHelper.canNotRegister"), e);
     }
   }
 

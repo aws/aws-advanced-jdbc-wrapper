@@ -73,6 +73,8 @@ import software.amazon.jdbc.plugin.encryption.model.SchemaName;
 import software.amazon.jdbc.targetdriverdialect.PgTargetDriverDialect;
 import software.amazon.jdbc.targetdriverdialect.PgTargetDriverDialect;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 
 /**
  * Manages KMS operations and data key lifecycle for the encryption plugin. Handles key creation,
@@ -121,7 +123,7 @@ public class KeyManager {
       }
       return conn;
     }
-    throw new SQLException(Messages.get("KeyManager.noConnectionAvailable"));
+    throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("KeyManager.noConnectionAvailable"));
   }
 
   private void closeConnection(final @Nullable Connection conn) throws SQLException {
@@ -189,7 +191,8 @@ public class KeyManager {
     } catch (Exception e) {
       LOGGER.severe(() -> Messages.get("KeyManager.masterKeyFailed", new Object[]{Sanitizer.errorSummary(e)}));
       throw new KeyManagementException(
-          Messages.get("KeyManager.createMasterKeyFailed", new Object[]{Sanitizer.errorSummary(e)}));
+          Messages.get("KeyManager.createMasterKeyFailed", new Object[]{Sanitizer.errorSummary(e)}),
+          e);
     }
   }
 
@@ -222,7 +225,8 @@ public class KeyManager {
       LOGGER.severe(() -> Messages.get(
           "KeyManager.dataKeyGenerationFailed", new Object[]{Sanitizer.arn(masterKeyArn), Sanitizer.errorSummary(e)}));
       throw new KeyManagementException(
-          Messages.get("KeyManager.generateDataKeyFailed", new Object[]{Sanitizer.errorSummary(e)}));
+          Messages.get("KeyManager.generateDataKeyFailed", new Object[]{Sanitizer.errorSummary(e)}),
+          e);
     }
   }
 
@@ -288,7 +292,8 @@ public class KeyManager {
       LOGGER.severe(() -> Messages.get(
           "KeyManager.dataKeyDecryptionFailed", new Object[]{Sanitizer.arn(masterKeyArn), Sanitizer.errorSummary(e)}));
       throw new KeyManagementException(
-          Messages.get("KeyManager.decryptDataKeyFailed", new Object[]{Sanitizer.errorSummary(e)}));
+          Messages.get("KeyManager.decryptDataKeyFailed", new Object[]{Sanitizer.errorSummary(e)}),
+          e);
     }
   }
 
@@ -354,7 +359,8 @@ public class KeyManager {
       LOGGER.severe(() -> Messages.get(
           "KeyManager.storeKeyMetadataDbError", new Object[]{tableName, columnName, e.getMessage()}));
       throw new KeyManagementException(
-          Messages.get("KeyManager.storeKeyMetadataFailed", new Object[]{e.getMessage(), e}));
+          Messages.get("KeyManager.storeKeyMetadataFailed", new Object[]{e.getMessage(), e}),
+          e);
     } finally {
       try {
         closeConnection(conn);
@@ -427,7 +433,8 @@ public class KeyManager {
       LOGGER.severe(() -> Messages.get(
           "KeyManager.retrieveKeyMetadataDbError", new Object[]{String.valueOf(keyId), e}));
       throw new KeyManagementException(
-          Messages.get("KeyManager.retrieveKeyMetadataFailed", new Object[]{e.getMessage(), e}));
+          Messages.get("KeyManager.retrieveKeyMetadataFailed", new Object[]{e.getMessage(), e}),
+          e);
     } finally {
       try {
         closeConnection(conn);

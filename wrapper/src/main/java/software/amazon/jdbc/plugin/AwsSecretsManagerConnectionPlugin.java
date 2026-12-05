@@ -59,6 +59,8 @@ import software.amazon.jdbc.util.IamAuthUtils;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.Pair;
 import software.amazon.jdbc.util.RegionUtils;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StringUtils;
 import software.amazon.jdbc.util.telemetry.TelemetryContext;
 import software.amazon.jdbc.util.telemetry.TelemetryCounter;
@@ -322,11 +324,15 @@ public class AwsSecretsManagerConnectionPlugin extends AbstractConnectionPlugin 
       JdbcCallable<Connection, SQLException> connectFunc) throws SQLException {
 
     if (StringUtils.isNullOrEmpty(this.secretUsername)) {
-      throw new SQLException(Messages.get("AwsSecretsManagerConnectionPlugin.emptySecretUsernameProperty"));
+      throw SqlExceptionFactory.create(
+          SqlState.INVALID_ATTRIBUTE_VALUE,
+          Messages.get("AwsSecretsManagerConnectionPlugin.emptySecretUsernameProperty"));
     }
 
     if (StringUtils.isNullOrEmpty(this.secretPassword)) {
-      throw new SQLException(Messages.get("AwsSecretsManagerConnectionPlugin.emptySecretPasswordProperty"));
+      throw SqlExceptionFactory.create(
+          SqlState.INVALID_ATTRIBUTE_VALUE,
+          Messages.get("AwsSecretsManagerConnectionPlugin.emptySecretPasswordProperty"));
     }
 
     // Reuse a single SecretsManagerClient for every credential fetch performed while opening this
@@ -387,7 +393,7 @@ public class AwsSecretsManagerConnectionPlugin extends AbstractConnectionPlugin 
           () -> Messages.get(
               "AwsSecretsManagerConnectionPlugin.unhandledException",
               new Object[] {exception}));
-      throw new SQLException(exception);
+      throw SqlExceptionFactory.create(SqlState.INVALID_AUTHORIZATION_SPECIFICATION, exception);
     }
   }
 
@@ -467,7 +473,7 @@ public class AwsSecretsManagerConnectionPlugin extends AbstractConnectionPlugin 
             () -> Messages.get(
                 "AwsSecretsManagerConnectionPlugin.unhandledException",
                 new Object[] {exception}));
-        throw new SQLException(exception);
+        throw SqlExceptionFactory.create(SqlState.INVALID_AUTHORIZATION_SPECIFICATION, exception);
       }
     }
   }
@@ -627,7 +633,7 @@ public class AwsSecretsManagerConnectionPlugin extends AbstractConnectionPlugin 
           exception,
           () -> Messages.get(
               "AwsSecretsManagerConnectionPlugin.failedToFetchDbCredentials"));
-      throw new SQLException(
+      throw SqlExceptionFactory.create(SqlState.INVALID_AUTHORIZATION_SPECIFICATION,
           Messages.get("AwsSecretsManagerConnectionPlugin.failedToFetchDbCredentials"), exception);
     } catch (SdkClientException exception) {
       LOGGER.log(
@@ -636,7 +642,7 @@ public class AwsSecretsManagerConnectionPlugin extends AbstractConnectionPlugin 
           () -> Messages.get(
               "AwsSecretsManagerConnectionPlugin.endpointOverrideInvalidConnection",
               new Object[] {exception.getMessage()}));
-      throw new SQLException(
+      throw SqlExceptionFactory.create(SqlState.INVALID_AUTHORIZATION_SPECIFICATION,
           Messages.get("AwsSecretsManagerConnectionPlugin.endpointOverrideInvalidConnection",
               new Object[] {exception.getMessage()}), exception);
     } catch (Exception exception) {
@@ -657,7 +663,7 @@ public class AwsSecretsManagerConnectionPlugin extends AbstractConnectionPlugin 
           () -> Messages.get(
               "AwsSecretsManagerConnectionPlugin.unhandledException",
               new Object[] {exception.getMessage()}));
-      throw new SQLException(exception);
+      throw SqlExceptionFactory.create(SqlState.INVALID_AUTHORIZATION_SPECIFICATION, exception);
     }
   }
 
@@ -704,7 +710,7 @@ public class AwsSecretsManagerConnectionPlugin extends AbstractConnectionPlugin 
     final JsonNode jsonNode = OBJECT_MAPPER.readTree(valueResponse.secretString());
 
     if (!jsonNode.has(this.secretUsername) || !jsonNode.has(this.secretPassword)) {
-      throw new SQLException(Messages.get(
+      throw SqlExceptionFactory.create(SqlState.INVALID_AUTHORIZATION_SPECIFICATION, Messages.get(
           "AwsSecretsManagerConnectionPlugin.invalidSecretFormat",
           new Object[] { this.secretUsername, this.secretPassword }));
     }
@@ -778,7 +784,7 @@ public class AwsSecretsManagerConnectionPlugin extends AbstractConnectionPlugin 
         TimeUnit.MILLISECONDS.sleep(Math.min(this.nextDelayMs, remainingMs));
       } catch (final InterruptedException interruptedException) {
         Thread.currentThread().interrupt();
-        throw new SQLException(
+        throw SqlExceptionFactory.create(SqlState.QUERY_INTERRUPTED,
             Messages.get("AwsSecretsManagerConnectionPlugin.interruptedDuringConnectRetry"),
             interruptedException);
       }
