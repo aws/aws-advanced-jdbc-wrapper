@@ -126,10 +126,10 @@ public class ConnectionPluginManagerTests {
           Arrays.asList(plugin, new DefaultConnectionPlugin(
               mockServicesContainer, mockConnectionProvider, null, mockPluginManagerService)), mockTelemetryFactory);
 
-      assertEquals(new HashSet<>(Arrays.asList(
-          JdbcMethod.CONNECT.methodName,
-          JdbcMethod.NOTIFYCONNECTIONCHANGED.methodName,
-          JdbcMethod.STATEMENT_EXECUTEQUERY.methodName)), plugin.getSubscribedMethods());
+      assertEquals(EnumSet.of(
+          JdbcMethod.CONNECT,
+          JdbcMethod.NOTIFYCONNECTIONCHANGED,
+          JdbcMethod.STATEMENT_EXECUTEQUERY), plugin.getSubscribedJdbcMethods());
       assertEquals(hostA, plugin.getMonitoringHostSpec());
 
       when(mockPluginService.getCurrentHostSpec()).thenReturn(hostB);
@@ -500,7 +500,7 @@ public class ConnectionPluginManagerTests {
     assertEquals("resulTestValue", result);
 
     // The method has been called just once to generate a final lambda and cache it.
-    verify(target, times(1)).makePluginChainFunc(eq(JdbcMethod.BLOB_LENGTH.methodName));
+    verify(target, times(1)).makePluginChainFunc(eq(JdbcMethod.BLOB_LENGTH));
 
     assertEquals(7, calls.size());
     assertEquals("TestPluginOne:before", calls.get(0));
@@ -528,7 +528,7 @@ public class ConnectionPluginManagerTests {
     assertEquals("anotherResulTestValue", result);
 
     // No additional calls to this method occurred. It's still been called once.
-    verify(target, times(1)).makePluginChainFunc(eq(JdbcMethod.BLOB_LENGTH.methodName));
+    verify(target, times(1)).makePluginChainFunc(eq(JdbcMethod.BLOB_LENGTH));
 
     assertEquals(7, calls.size());
     assertEquals("TestPluginOne:before", calls.get(0));
@@ -569,7 +569,7 @@ public class ConnectionPluginManagerTests {
     assertEquals(mockConnection, result);
 
     // The method has been called just once to generate a final lambda and cache it.
-    verify(target, times(1)).makePluginChainFunc(eq("forceConnect"));
+    verify(target, times(1)).makePluginChainFunc(eq(JdbcMethod.FORCECONNECT));
 
     assertEquals(4, calls.size());
     assertEquals("TestPluginOne:before forceConnect", calls.get(0));
@@ -589,7 +589,7 @@ public class ConnectionPluginManagerTests {
     assertEquals(mockConnection, result);
 
     // No additional calls to this method occurred. It's still been called once.
-    verify(target, times(1)).makePluginChainFunc(eq("forceConnect"));
+    verify(target, times(1)).makePluginChainFunc(eq(JdbcMethod.FORCECONNECT));
 
     assertEquals(4, calls.size());
     assertEquals("TestPluginOne:before forceConnect", calls.get(0));
@@ -770,7 +770,7 @@ public class ConnectionPluginManagerTests {
   @Test
   public void testGetHostSpecByStrategy_givenPluginWithNoSubscriptions_thenThrowsSqlException() throws SQLException {
     final ConnectionPlugin mockPlugin = mock(ConnectionPlugin.class);
-    when(mockPlugin.getSubscribedMethods()).thenReturn(Collections.emptySet());
+    when(mockPlugin.getSubscribedJdbcMethods()).thenReturn(Collections.emptySet());
     when(mockPlugin.getHostSpecByStrategy(any(), any())).thenThrow(new UnsupportedOperationException());
 
     final List<ConnectionPlugin> testPlugins = Collections.singletonList(mockPlugin);
@@ -790,8 +790,8 @@ public class ConnectionPluginManagerTests {
   @Test
   public void testGetHostSpecByStrategy_givenPluginWithDiffSubscription_thenThrowsSqlException() throws SQLException {
     final ConnectionPlugin mockPlugin = mock(ConnectionPlugin.class);
-    when(mockPlugin.getSubscribedMethods())
-        .thenReturn(new HashSet<>(Collections.singletonList(JdbcMethod.CONNECT.methodName)));
+    when(mockPlugin.getSubscribedJdbcMethods())
+        .thenReturn(new HashSet<>(Collections.singletonList(JdbcMethod.CONNECT)));
     when(mockPlugin.getHostSpecByStrategy(any(), any())).thenThrow(new UnsupportedOperationException());
 
     final List<ConnectionPlugin> testPlugins = Collections.singletonList(mockPlugin);
@@ -811,8 +811,8 @@ public class ConnectionPluginManagerTests {
   @Test
   public void testGetHostSpecByStrategy_givenUnsupportedPlugin_thenThrowsSqlException() throws SQLException {
     final ConnectionPlugin mockPlugin = mock(ConnectionPlugin.class);
-    when(mockPlugin.getSubscribedMethods())
-        .thenReturn(new HashSet<>(Collections.singletonList(JdbcMethod.ALL.methodName)));
+    when(mockPlugin.getSubscribedJdbcMethods())
+        .thenReturn(new HashSet<>(Collections.singletonList(JdbcMethod.ALL)));
     when(mockPlugin.getHostSpecByStrategy(any(), any())).thenThrow(new UnsupportedOperationException());
 
     final List<ConnectionPlugin> testPlugins = Collections.singletonList(mockPlugin);
@@ -837,8 +837,8 @@ public class ConnectionPluginManagerTests {
   public void testGetHostSpecByStrategy_givenNoPluginAcceptsStrategy_thenReportsUnsupportedStrategy()
       throws SQLException {
     final ConnectionPlugin mockPlugin = mock(ConnectionPlugin.class);
-    when(mockPlugin.getSubscribedMethods())
-        .thenReturn(new HashSet<>(Collections.singletonList(JdbcMethod.ALL.methodName)));
+    when(mockPlugin.getSubscribedJdbcMethods())
+        .thenReturn(new HashSet<>(Collections.singletonList(JdbcMethod.ALL)));
     when(mockPlugin.getHostSpecByStrategy(any(), any(), any())).thenThrow(new UnsupportedOperationException());
 
     final ConnectionPluginManager connectionPluginManager = new ConnectionPluginManager(
@@ -864,8 +864,8 @@ public class ConnectionPluginManagerTests {
   public void testGetHostSpecByStrategy_givenNoEligibleHost_thenDoesNotReportUnsupportedStrategy()
       throws SQLException {
     final ConnectionPlugin mockPlugin = mock(ConnectionPlugin.class);
-    when(mockPlugin.getSubscribedMethods())
-        .thenReturn(new HashSet<>(Collections.singletonList(JdbcMethod.ALL.methodName)));
+    when(mockPlugin.getSubscribedJdbcMethods())
+        .thenReturn(new HashSet<>(Collections.singletonList(JdbcMethod.ALL)));
     when(mockPlugin.getHostSpecByStrategy(any(), any(), any())).thenReturn(null);
 
     final ConnectionPluginManager connectionPluginManager = new ConnectionPluginManager(
@@ -890,8 +890,8 @@ public class ConnectionPluginManagerTests {
   public void testGetHostSpecByStrategy_givenSupportedSubscribedPlugin_thenThrowsSqlException() throws SQLException {
     final ConnectionPlugin mockPlugin = mock(ConnectionPlugin.class);
 
-    when(mockPlugin.getSubscribedMethods())
-        .thenReturn(new HashSet<>(Collections.singletonList(JdbcMethod.ALL.methodName)));
+    when(mockPlugin.getSubscribedJdbcMethods())
+        .thenReturn(new HashSet<>(Collections.singletonList(JdbcMethod.ALL)));
 
     final HostSpec expectedHostSpec = new HostSpecBuilder(new SimpleHostAvailabilityStrategy())
         .host("expected-instance").build();
@@ -922,15 +922,15 @@ public class ConnectionPluginManagerTests {
     final List<ConnectionPlugin> testPlugins = Arrays.asList(unsubscribedPlugin0, unsupportedSubscribedPlugin0,
         unsubscribedPlugin1, unsupportedSubscribedPlugin1, supportedSubscribedPlugin);
 
-    when(unsubscribedPlugin0.getSubscribedMethods()).thenReturn(Collections.emptySet());
-    when(unsubscribedPlugin1.getSubscribedMethods())
-        .thenReturn(new HashSet<>(Collections.singletonList(JdbcMethod.CONNECT.methodName)));
-    when(unsupportedSubscribedPlugin0.getSubscribedMethods())
-        .thenReturn(new HashSet<>(Collections.singletonList(JdbcMethod.ALL.methodName)));
-    when(unsupportedSubscribedPlugin1.getSubscribedMethods())
-        .thenReturn(new HashSet<>(Collections.singletonList(JdbcMethod.GETHOSTSPECBYSTRATEGY.methodName)));
-    when(supportedSubscribedPlugin.getSubscribedMethods())
-        .thenReturn(new HashSet<>(Collections.singletonList(JdbcMethod.GETHOSTSPECBYSTRATEGY.methodName)));
+    when(unsubscribedPlugin0.getSubscribedJdbcMethods()).thenReturn(Collections.emptySet());
+    when(unsubscribedPlugin1.getSubscribedJdbcMethods())
+        .thenReturn(new HashSet<>(Collections.singletonList(JdbcMethod.CONNECT)));
+    when(unsupportedSubscribedPlugin0.getSubscribedJdbcMethods())
+        .thenReturn(new HashSet<>(Collections.singletonList(JdbcMethod.ALL)));
+    when(unsupportedSubscribedPlugin1.getSubscribedJdbcMethods())
+        .thenReturn(new HashSet<>(Collections.singletonList(JdbcMethod.GETHOSTSPECBYSTRATEGY)));
+    when(supportedSubscribedPlugin.getSubscribedJdbcMethods())
+        .thenReturn(new HashSet<>(Collections.singletonList(JdbcMethod.GETHOSTSPECBYSTRATEGY)));
 
     when(unsubscribedPlugin0.getHostSpecByStrategy(any(), any())).thenThrow(new UnsupportedOperationException());
     when(unsubscribedPlugin1.getHostSpecByStrategy(any(), any())).thenThrow(new UnsupportedOperationException());
@@ -966,15 +966,15 @@ public class ConnectionPluginManagerTests {
     final List<ConnectionPlugin> testPlugins = Arrays.asList(unsubscribedPlugin0, unsupportedSubscribedPlugin0,
         unsubscribedPlugin1, unsupportedSubscribedPlugin1, supportedSubscribedPlugin);
 
-    when(unsubscribedPlugin0.getSubscribedMethods()).thenReturn(Collections.emptySet());
-    when(unsubscribedPlugin1.getSubscribedMethods())
-        .thenReturn(new HashSet<>(Collections.singletonList(JdbcMethod.CONNECT.methodName)));
-    when(unsupportedSubscribedPlugin0.getSubscribedMethods())
-        .thenReturn(new HashSet<>(Collections.singletonList(JdbcMethod.ALL.methodName)));
-    when(unsupportedSubscribedPlugin1.getSubscribedMethods())
-        .thenReturn(new HashSet<>(Collections.singletonList(JdbcMethod.GETHOSTSPECBYSTRATEGY.methodName)));
-    when(supportedSubscribedPlugin.getSubscribedMethods())
-        .thenReturn(new HashSet<>(Collections.singletonList(JdbcMethod.GETHOSTSPECBYSTRATEGY.methodName)));
+    when(unsubscribedPlugin0.getSubscribedJdbcMethods()).thenReturn(Collections.emptySet());
+    when(unsubscribedPlugin1.getSubscribedJdbcMethods())
+        .thenReturn(new HashSet<>(Collections.singletonList(JdbcMethod.CONNECT)));
+    when(unsupportedSubscribedPlugin0.getSubscribedJdbcMethods())
+        .thenReturn(new HashSet<>(Collections.singletonList(JdbcMethod.ALL)));
+    when(unsupportedSubscribedPlugin1.getSubscribedJdbcMethods())
+        .thenReturn(new HashSet<>(Collections.singletonList(JdbcMethod.GETHOSTSPECBYSTRATEGY)));
+    when(supportedSubscribedPlugin.getSubscribedJdbcMethods())
+        .thenReturn(new HashSet<>(Collections.singletonList(JdbcMethod.GETHOSTSPECBYSTRATEGY)));
 
     when(unsubscribedPlugin0.getHostSpecByStrategy(any(), any(), any())).thenThrow(new UnsupportedOperationException());
     when(unsubscribedPlugin1.getHostSpecByStrategy(any(), any(), any())).thenThrow(new UnsupportedOperationException());
