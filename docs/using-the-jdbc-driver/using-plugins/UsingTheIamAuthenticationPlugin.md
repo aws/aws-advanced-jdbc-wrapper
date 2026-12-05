@@ -65,6 +65,11 @@ IAM database authentication use is limited to certain database engines. For more
 | `iamAccessTokenPropertyName` | 3.0.0 | String  |    No    | This property allows you to override the property name used for passing the IAM access token. Some underlying drivers may require a specific property name for IAM authentication. Default value is `password`.                                                                                                                                                                                                                             | `password`, `accessToken`                           |
 | `allowAwsLoginSession`       | 4.4.0 | Boolean |    No    | When `true`, allows resolving AWS credentials from an `awsProfile` that authenticates via a `login_session` entry (the AWS Sign-In / browser-login flow). The connection region (see `iamRegion`) is used for the login/signin exchange so the configured profile is honored instead of falling back to the `default` profile. Requires the optional `software.amazon.awssdk:signin` dependency on the classpath. Default value is `false`.<br><br>**Note:** This property is only needed with AWS SDK for Java v2 versions **before `2.51.1`**. Starting with `2.51.1`, the SDK resolves the profile's region correctly for the `login_session` sign-in exchange, so this workaround is no longer required and the property has no effect. If you are on `2.51.1` or later you can leave this property unset. | `true`                                              |
 
+### Aurora DB Cluster Groups
+
+> IAM database authentication is not available yet at the [Aurora DB cluster group routing endpoint](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/databaseclustergroups-connection-management.html), so connect directly to a member cluster to use this plugin.
+> See [IAM and API permissions](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/databaseclustergroups-iam.html).
+
 ## Sample code
 [AwsIamAuthenticationPostgresqlExample.java](../../../examples/AWSDriverExample/src/main/java/software/amazon/AwsIamAuthenticationPostgresqlExample.java)<br>
 [AwsIamAuthenticationMysqlExample.java](../../../examples/AWSDriverExample/src/main/java/software/amazon/AwsIamAuthenticationMysqlExample.java)<br>
