@@ -18,6 +18,7 @@ package software.amazon.jdbc.dialect;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -52,7 +53,7 @@ public class DialectManager implements DialectProvider {
    * Dialect objects are shared between different connections.
    */
   protected static final Map<String, Dialect> knownDialectsByCode =
-      new HashMap<String, Dialect>() {
+      Collections.unmodifiableMap(new HashMap<String, Dialect>() {
         {
           put(DialectCodes.MYSQL, new MysqlDialect());
           put(DialectCodes.PG, new PgDialect());
@@ -67,7 +68,7 @@ public class DialectManager implements DialectProvider {
           put(DialectCodes.AURORA_PG, new AuroraPgDialect());
           put(DialectCodes.UNKNOWN, new UnknownDialect());
         }
-      };
+      });
 
   /**
    * In order to simplify dialect detection, there's an internal host-to-dialect cache.

@@ -18,6 +18,7 @@ package software.amazon.jdbc;
 
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -78,7 +79,7 @@ public class ConnectionPluginChainBuilder {
   private static final int WEIGHT_RELATIVE_TO_PRIOR_PLUGIN = -1;
 
   protected static final Map<String, ConnectionPluginFactory> pluginFactoriesByCode =
-      new HashMap<String, ConnectionPluginFactory>() {
+      Collections.unmodifiableMap(new HashMap<String, ConnectionPluginFactory>() {
         {
           put("executionTime", new ExecutionTimeConnectionPluginFactory());
           put("connectionLifetime", new ConnectionLifetimeConnectionPluginFactory());
@@ -117,11 +118,11 @@ public class ConnectionPluginChainBuilder {
           put("kmsEncryption", new KmsEncryptionConnectionPluginFactory());
           put("sqlParser", new SqlParserConnectionPluginFactory());
         }
-      };
+      });
 
   // Shortened names of plugins
   protected static final Map<String /* clazz */, String> pluginCodeByPlugin =
-      new HashMap<String, String>() {
+      Collections.unmodifiableMap(new HashMap<String, String>() {
         {
           put("software.amazon.jdbc.plugin.ExecutionTimeConnectionPlugin", "et");
           put("software.amazon.jdbc.plugin.ConnectionLifetimeConnectionPlugin", "cl");
@@ -160,7 +161,7 @@ public class ConnectionPluginChainBuilder {
           put("software.amazon.jdbc.plugin.encryption.KmsEncryptionConnectionPlugin", "kms");
           put("software.amazon.jdbc.plugin.sqlparser.SqlParserConnectionPlugin", "sp");
         }
-      };
+      });
 
   /**
    * The final list of plugins will be sorted by weight, starting from the lowest values up to
@@ -168,7 +169,7 @@ public class ConnectionPluginChainBuilder {
    * last one will have the highest weight.
    */
   protected static final Map<Class<? extends ConnectionPluginFactory>, Integer> pluginWeightByPluginFactory =
-      new HashMap<Class<? extends ConnectionPluginFactory>, Integer>() {
+      Collections.unmodifiableMap(new HashMap<Class<? extends ConnectionPluginFactory>, Integer>() {
         {
           put(ConnectionLifetimeConnectionPluginFactory.class, 50);
           put(DriverMetaDataConnectionPluginFactory.class, 100);
@@ -207,9 +208,9 @@ public class ConnectionPluginChainBuilder {
           put(ExecutionTimeConnectionPluginFactory.class, WEIGHT_RELATIVE_TO_PRIOR_PLUGIN);
           put(DeveloperConnectionPluginFactory.class, WEIGHT_RELATIVE_TO_PRIOR_PLUGIN);
         }
-      };
+      });
 
-  protected static final ConcurrentMap<Class<? extends ConnectionPluginFactory>, ConnectionPluginFactory>
+  private static final ConcurrentMap<Class<? extends ConnectionPluginFactory>, ConnectionPluginFactory>
       pluginFactoriesByClass = new ConcurrentHashMap<>();
 
   protected static final String DEFAULT_PLUGINS = "initialConnection,auroraConnectionTracker,failover2,efm2";
