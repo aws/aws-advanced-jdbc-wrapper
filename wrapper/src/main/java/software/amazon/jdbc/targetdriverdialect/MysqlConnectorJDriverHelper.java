@@ -34,6 +34,8 @@ import software.amazon.jdbc.HostSpec;
 import software.amazon.jdbc.PropertyDefinition;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.PropertyUtils;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 
 public class MysqlConnectorJDriverHelper {
 
@@ -50,7 +52,7 @@ public class MysqlConnectorJDriverHelper {
       final @NonNull Properties props) throws SQLException {
 
     if (!(dataSource instanceof MysqlDataSource)) {
-      throw new SQLException(Messages.get(
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get(
           "TargetDriverDialectManager.unexpectedClass",
           new Object[] {
               "com.mysql.cj.jdbc.MysqlDataSource, com.mysql.cj.jdbc.MysqlConnectionPoolDataSource",
@@ -137,7 +139,8 @@ public class MysqlConnectorJDriverHelper {
     try {
       DriverManager.registerDriver(new com.mysql.cj.jdbc.Driver());
     } catch (SQLException e) {
-      throw new SQLException(Messages.get("MysqlConnectorJDriverHelper.canNotRegister"), e);
+      throw SqlExceptionFactory.create(
+          SqlState.GENERAL_ERROR, Messages.get("MysqlConnectorJDriverHelper.canNotRegister"), e);
     }
   }
 

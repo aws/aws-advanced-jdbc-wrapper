@@ -172,7 +172,9 @@ public class CachedSQLXMLTest {
 
     // Stream source is disabled by default; verify it throws, then inject an opt-in config
     // on a fresh instance and verify the passthrough behavior still works.
-    assertThrows(SQLException.class, () -> sqlxml.getSource(StreamSource.class));
+    final SQLException disabledException =
+        assertThrows(SQLException.class, () -> sqlxml.getSource(StreamSource.class));
+    assertEquals("0A000", disabledException.getSQLState());
     CachedSQLXML optedInXml = new CachedSQLXML(xml);
     optedInXml.setDeserializationConfig(new CacheDeserializationConfig(false, true));
     StreamSource xmlSource = optedInXml.getSource(StreamSource.class);
@@ -201,7 +203,9 @@ public class CachedSQLXMLTest {
     streamReader.close(); // Close the reader when done
 
     // Invalid source class
-    assertThrows(SQLException.class, () -> sqlxml.getSource(Source.class));
+    final SQLException unsupportedException =
+        assertThrows(SQLException.class, () -> sqlxml.getSource(Source.class));
+    assertEquals("0A000", unsupportedException.getSQLState());
   }
 
   // XML value used to verify that DOCTYPE declarations are rejected across all parser branches.
@@ -247,7 +251,9 @@ public class CachedSQLXMLTest {
   void test_getSource_StreamSource_disabledByDefault() {
     // A CachedSQLXML with no injected config falls back to STRICT, so StreamSource is rejected.
     SQLXML sqlxml = new CachedSQLXML("<root/>");
-    assertThrows(SQLException.class, () -> sqlxml.getSource(StreamSource.class));
+    final SQLException exception =
+        assertThrows(SQLException.class, () -> sqlxml.getSource(StreamSource.class));
+    assertEquals("0A000", exception.getSQLState());
   }
 
   // Standalone Xerces 2.x predates JAXP 1.5 and rejects ACCESS_EXTERNAL_DTD / ACCESS_EXTERNAL_SCHEMA

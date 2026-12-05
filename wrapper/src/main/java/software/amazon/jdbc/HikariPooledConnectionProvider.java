@@ -48,6 +48,8 @@ import software.amazon.jdbc.util.Pair;
 import software.amazon.jdbc.util.PropertyUtils;
 import software.amazon.jdbc.util.RdsUrlType;
 import software.amazon.jdbc.util.RdsUtils;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StringUtils;
 import software.amazon.jdbc.util.storage.SlidingExpirationCache;
 
@@ -340,7 +342,7 @@ public class HikariPooledConnectionProvider implements PooledConnectionProvider,
       // connection attempt fails. Wrap it as a SQLException so that callers relying on the
       // declared 'throws SQLException' contract (e.g. the failover retry loop in RetryUtil)
       // treat it as a recoverable connection failure instead of aborting.
-      throw new SQLException(
+      throw SqlExceptionFactory.create(SqlState.CONNECTION_UNABLE_TO_CONNECT,
           Messages.get("HikariPooledConnectionProvider.poolInitializationError",
               new Object[] {finalHostSpec.getHostAndPort(), e.getMessage()}),
           e);

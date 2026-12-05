@@ -17,7 +17,9 @@
 package software.amazon.jdbc.plugin.limitless;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
@@ -453,15 +455,74 @@ class LimitlessRouterServiceImplTest {
         null
     );
 
-    when(mockConnectFuncLambda.call()).thenThrow(new SQLException());
+    final SQLException connectCause = new SQLException("connect failed");
+    when(mockConnectFuncLambda.call()).thenThrow(connectCause);
     when(mockPluginService.getHostSpecByStrategy(any(), any(), any())).thenReturn(routerList.get(0));
-    when(mockPluginService.connect(any(), any(), any())).thenThrow(new SQLException());
+    when(mockPluginService.connect(any(), any(), any())).thenThrow(connectCause);
 
-    assertThrows(SQLException.class, () -> limitlessRouterService.establishConnection(inputContext));
+    final SQLException exception = assertThrows(
+        SQLException.class, () -> limitlessRouterService.establishConnection(inputContext));
 
+    assertEquals("08001", exception.getSQLState());
+    assertSame(connectCause, exception.getCause());
     verify(mockPluginService, times(LimitlessConnectionPlugin.MAX_RETRIES.getInteger(props)))
         .connect(any(), any(), any());
     verify(mockPluginService, times(LimitlessConnectionPlugin.MAX_RETRIES.getInteger(props)))
         .getHostSpecByStrategy(any(), any(), any());
+  }
+
+  @Test
+  void testSynchronouslyGetRoutersRetryExhaustionPreservesLastCause() throws SQLException {
+    LimitlessConnectionPlugin.GET_ROUTER_MAX_RETRIES.set(props, "0");
+    LimitlessConnectionPlugin.GET_ROUTER_RETRY_INTERVAL_MILLIS.set(props, "0");
+    final SQLException fetchCause = new SQLException("router fetch failed");
+    when(mockQueryHelper.queryForLimitlessRouters(any(Connection.class), anyInt()))
+        .thenThrow(fetchCause);
+    final LimitlessConnectionContext inputContext = new LimitlessConnectionContext(
+        hostSpec,
+        props,
+        mockConnection,
+        mockConnectFuncLambda,
+        null,
+        null);
+    final LimitlessRouterServiceImpl limitlessRouterService = new LimitlessRouterServiceImpl(
+        this.servicesContainer, mockQueryHelper, props);
+
+    final SQLException exception = assertThrows(
+        SQLException.class,
+        () -> limitlessRouterService.synchronouslyGetLimitlessRoutersWithRetry(inputContext));
+
+    assertEquals("08001", exception.getSQLState());
+    assertSame(fetchCause, exception.getCause());
+  }
+
+  @Test
+  void testSynchronouslyGetRoutersInterruptedUsesInterruptedSqlState() {
+    final LimitlessConnectionContext inputContext = new LimitlessConnectionContext(
+        hostSpec,
+        props,
+        mockConnection,
+        mockConnectFuncLambda,
+        null,
+        null);
+    final LimitlessRouterServiceImpl limitlessRouterService =
+        new LimitlessRouterServiceImpl(this.servicesContainer, mockQueryHelper, props) {
+          @Override
+          protected void synchronouslyGetLimitlessRouters(final LimitlessConnectionContext context) {
+            // Leave the router list empty so the retry delay observes the interrupted thread.
+          }
+        };
+
+    Thread.currentThread().interrupt();
+    try {
+      final SQLException exception = assertThrows(
+          SQLException.class,
+          () -> limitlessRouterService.synchronouslyGetLimitlessRoutersWithRetry(inputContext));
+
+      assertEquals("70100", exception.getSQLState());
+      assertTrue(exception.getCause() instanceof InterruptedException);
+    } finally {
+      Thread.interrupted();
+    }
   }
 }

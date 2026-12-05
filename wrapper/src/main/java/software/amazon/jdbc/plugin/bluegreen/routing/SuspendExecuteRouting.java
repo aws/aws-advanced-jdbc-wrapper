@@ -18,7 +18,6 @@ package software.amazon.jdbc.plugin.bluegreen.routing;
 
 import static software.amazon.jdbc.plugin.bluegreen.BlueGreenConnectionPlugin.BG_CONNECT_TIMEOUT;
 
-import java.sql.SQLTimeoutException;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.concurrent.TimeUnit;
@@ -32,6 +31,7 @@ import software.amazon.jdbc.plugin.bluegreen.BlueGreenPhase;
 import software.amazon.jdbc.plugin.bluegreen.BlueGreenRole;
 import software.amazon.jdbc.plugin.bluegreen.BlueGreenStatus;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.SqlExceptionFactory;
 import software.amazon.jdbc.util.WrapperUtils;
 import software.amazon.jdbc.util.storage.StorageService;
 import software.amazon.jdbc.util.telemetry.TelemetryContext;
@@ -99,8 +99,9 @@ public class SuspendExecuteRouting extends BaseExecuteRouting {
         bgStatus = storageService.get(BlueGreenStatus.class, this.bgdId);
         if (bgStatus != null && bgStatus.getCurrentPhase() == BlueGreenPhase.IN_PROGRESS) {
           throw WrapperUtils.wrapExceptionIfNeeded(exceptionClass,
-              new SQLTimeoutException(Messages.get("bgd.stillInProgressTryMethodLater",
-                  new Object[] {BG_CONNECT_TIMEOUT.getLong(props), methodName})));
+              SqlExceptionFactory.createTimeout(
+                  Messages.get("bgd.stillInProgressTryMethodLater",
+                      new Object[] {BG_CONNECT_TIMEOUT.getLong(props), methodName})));
         }
       }
       LOGGER.finest(() -> Messages.get("bgd.switchoverCompletedContinueWithMethod", new Object[] {

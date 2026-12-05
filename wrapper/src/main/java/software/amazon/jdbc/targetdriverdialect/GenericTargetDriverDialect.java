@@ -40,6 +40,8 @@ import software.amazon.jdbc.PluginService;
 import software.amazon.jdbc.PropertyDefinition;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.PropertyUtils;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 
 public class GenericTargetDriverDialect implements TargetDriverDialect {
 
@@ -234,11 +236,11 @@ public class GenericTargetDriverDialect implements TargetDriverDialect {
   }
 
   public boolean isDriverRegistered() throws SQLException {
-    throw new SQLException(Messages.get("TargetDriverDialect.unsupported"));
+    throw SqlExceptionFactory.create(SqlState.FEATURE_NOT_SUPPORTED, Messages.get("TargetDriverDialect.unsupported"));
   }
 
   public void registerDriver() throws SQLException {
-    throw new SQLException(Messages.get("TargetDriverDialect.unsupported"));
+    throw SqlExceptionFactory.create(SqlState.FEATURE_NOT_SUPPORTED, Messages.get("TargetDriverDialect.unsupported"));
   }
 
   @Override

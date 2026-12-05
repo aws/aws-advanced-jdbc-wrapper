@@ -30,6 +30,8 @@ import software.amazon.jdbc.util.AccessibleRegions;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.RdsUrlType;
 import software.amazon.jdbc.util.RdsUtils;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StringUtils;
 
 /**
@@ -99,7 +101,7 @@ public class GdbSettings {
     }
 
     if (StringUtils.isNullOrEmpty(this.homeRegion)) {
-      throw new SQLException(Messages.get(
+      throw SqlExceptionFactory.create(SqlState.INVALID_ATTRIBUTE_VALUE, Messages.get(
           "GdbReadWriteSplittingPlugin.missingHomeRegion",
           new Object[] {initHostSpec.getHost()}));
     }
@@ -119,7 +121,7 @@ public class GdbSettings {
 
     if (this.accessibleRegions != null
         && !this.accessibleRegions.contains(resolvedHomeRegion.toLowerCase(Locale.ROOT))) {
-      throw new SQLException(Messages.get(
+      throw SqlExceptionFactory.create(SqlState.INVALID_ATTRIBUTE_VALUE, Messages.get(
           "GdbReadWriteSplittingPlugin.homeRegionNotInAccessibleRegions",
           new Object[] {this.homeRegion, this.accessibleRegions}));
     }

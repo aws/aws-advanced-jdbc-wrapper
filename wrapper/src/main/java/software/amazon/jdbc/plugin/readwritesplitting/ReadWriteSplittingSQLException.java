@@ -17,18 +17,23 @@
 package software.amazon.jdbc.plugin.readwritesplitting;
 
 import java.sql.SQLException;
+import software.amazon.jdbc.util.SqlState;
 
 public class ReadWriteSplittingSQLException extends SQLException {
 
   public ReadWriteSplittingSQLException(final String reason, final String sqlState, final Throwable cause) {
-    super(reason, sqlState, cause);
+    super(reason, getState(sqlState), cause);
   }
 
   public ReadWriteSplittingSQLException(final String reason, final String sqlState) {
-    super(reason, sqlState);
+    super(reason, getState(sqlState));
   }
 
   public ReadWriteSplittingSQLException(final String reason) {
-    super(reason);
+    super(reason, SqlState.GENERAL_ERROR.getState());
+  }
+
+  private static String getState(final String sqlState) {
+    return sqlState == null || sqlState.isEmpty() ? SqlState.GENERAL_ERROR.getState() : sqlState;
   }
 }

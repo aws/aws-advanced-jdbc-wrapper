@@ -38,6 +38,7 @@ import software.amazon.jdbc.util.Pair;
 import software.amazon.jdbc.util.PropertyUtils;
 import software.amazon.jdbc.util.RdsUtils;
 import software.amazon.jdbc.util.ResourceLock;
+import software.amazon.jdbc.util.SqlExceptionFactory;
 import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.WrapperUtils;
 
@@ -234,7 +235,7 @@ public class DataSourceConnectionProvider implements ConnectionProvider {
     try {
       return WrapperUtils.createInstance(this.dataSource.getClass(), DataSource.class, null);
     } catch (final InstantiationException instEx) {
-      throw new SQLException(instEx.getMessage(), SqlState.UNKNOWN_STATE.getState(), instEx);
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, instEx.getMessage(), instEx);
     }
   }
 

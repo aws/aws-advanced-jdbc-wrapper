@@ -168,6 +168,7 @@ class FailoverConnectionPluginTest {
     final SQLException exception = assertThrowsExactly(SQLException.class, plugin::failoverReader);
 
     assertTrue(exception.getMessage().contains(UNSUPPORTED_STRATEGY), exception.getMessage());
+    assertEquals("HY024", exception.getSQLState());
     verify(mockPluginService, never()).forceRefreshHostList(anyBoolean(), anyLong());
     verify(mockPluginService, never()).getHostSpecByStrategy(anyList(), any(), anyString());
     verify(mockPluginService, never()).connect(any(HostSpec.class), any(Properties.class), any());

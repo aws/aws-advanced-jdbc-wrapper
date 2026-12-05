@@ -41,6 +41,7 @@ import software.amazon.jdbc.PropertyDefinition;
 import software.amazon.jdbc.hostlistprovider.HostListProviderService;
 import software.amazon.jdbc.util.FullServicesContainer;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.SqlExceptionFactory;
 import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.WrapperUtils;
 
@@ -288,7 +289,7 @@ public class ConnectionLifetimeConnectionPlugin extends AbstractConnectionPlugin
     try {
       final HostSpec reconnectHostSpec = this.originalHostSpec;
       if (reconnectHostSpec == null) {
-        throw new SQLException(
+        throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR,
             Messages.get("ConnectionLifetimeConnectionPlugin.originalHostUnavailable"));
       }
 
@@ -298,7 +299,7 @@ public class ConnectionLifetimeConnectionPlugin extends AbstractConnectionPlugin
               new Object[] {reconnectHostSpec.getHostAndPort()}));
       replacementConnection = this.pluginService.connect(reconnectHostSpec, this.properties, this);
       if (replacementConnection == null) {
-        throw new SQLException(
+        throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR,
             Messages.get("ConnectionLifetimeConnectionPlugin.reconnectReturnedNull"));
       }
       final long replacementCreationTime = this.nanoTimeSupplier.getAsLong();

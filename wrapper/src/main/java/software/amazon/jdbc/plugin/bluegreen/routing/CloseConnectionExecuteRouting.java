@@ -26,6 +26,8 @@ import software.amazon.jdbc.JdbcCallable;
 import software.amazon.jdbc.PluginService;
 import software.amazon.jdbc.plugin.bluegreen.BlueGreenRole;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.WrapperUtils;
 import software.amazon.jdbc.util.storage.StorageService;
 
@@ -57,7 +59,7 @@ public class CloseConnectionExecuteRouting extends BaseExecuteRouting {
         pluginService.getCurrentConnection().close();
       }
 
-      throw new SQLException(Messages.get("bgd.inProgressConnectionClosed"), "08001");
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("bgd.inProgressConnectionClosed"), "08001");
 
     } catch (SQLException ex) {
       throw WrapperUtils.wrapExceptionIfNeeded(exceptionClass, ex);

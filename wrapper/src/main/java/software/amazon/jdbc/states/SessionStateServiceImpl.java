@@ -34,6 +34,8 @@ import software.amazon.jdbc.PluginService;
 import software.amazon.jdbc.PropertyDefinition;
 import software.amazon.jdbc.util.ExecutorFactory;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StringUtils;
 
 public class SessionStateServiceImpl implements SessionStateService {
@@ -475,7 +477,9 @@ public class SessionStateServiceImpl implements SessionStateService {
     }
 
     if (this.copySessionState != null) {
-      throw new SQLException(Messages.get("SessionStateServiceImpl.previousTransferNotCompleted"));
+      throw SqlExceptionFactory.create(
+          SqlState.GENERAL_ERROR,
+          Messages.get("SessionStateServiceImpl.previousTransferNotCompleted"));
     }
 
     this.copySessionState = this.sessionState.copy();

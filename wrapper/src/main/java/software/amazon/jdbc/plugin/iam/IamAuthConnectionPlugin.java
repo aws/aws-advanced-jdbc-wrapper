@@ -50,6 +50,8 @@ import software.amazon.jdbc.util.Pair;
 import software.amazon.jdbc.util.RdsUrlType;
 import software.amazon.jdbc.util.RdsUtils;
 import software.amazon.jdbc.util.RegionUtils;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StateSnapshotProvider;
 import software.amazon.jdbc.util.StringUtils;
 import software.amazon.jdbc.util.telemetry.TelemetryCounter;
@@ -148,12 +150,16 @@ public class IamAuthConnectionPlugin extends AbstractConnectionPlugin implements
       JdbcCallable<Connection, SQLException> connectFunc) throws SQLException {
     final String user = PropertyDefinition.USER.getString(props);
     if (StringUtils.isNullOrEmpty(user)) {
-      throw new SQLException(PropertyDefinition.USER.name + " is null or empty.");
+      throw SqlExceptionFactory.create(
+          SqlState.INVALID_AUTHORIZATION_SPECIFICATION,
+          PropertyDefinition.USER.name + " is null or empty.");
     }
 
     final String iamTokenPropertyName = IAM_TOKEN_PROPERTY_NAME.getString(props);
     if (StringUtils.isNullOrEmpty(iamTokenPropertyName)) {
-      throw new SQLException(IAM_TOKEN_PROPERTY_NAME.name + " is null or empty.");
+      throw SqlExceptionFactory.create(
+          SqlState.INVALID_ATTRIBUTE_VALUE,
+          IAM_TOKEN_PROPERTY_NAME.name + " is null or empty.");
     }
 
     HostSpec host = IamAuthUtils.getIamHost(IAM_HOST.getString(props), hostSpec);
@@ -167,7 +173,7 @@ public class IamAuthConnectionPlugin extends AbstractConnectionPlugin implements
     this.regionUtils = type == RdsUrlType.RDS_GLOBAL_WRITER_CLUSTER ? new GDBRegionUtils() : new RegionUtils();
     final Region region = this.regionUtils.getRegion(host, props, IAM_REGION.name);
     if (region == null) {
-      throw new SQLException(
+      throw SqlExceptionFactory.create(SqlState.INVALID_ATTRIBUTE_VALUE,
           Messages.get("IamAuthConnectionPlugin.unableToDetermineRegion", new Object[]{ IAM_REGION.name }));
     }
 
@@ -265,7 +271,7 @@ public class IamAuthConnectionPlugin extends AbstractConnectionPlugin implements
           () -> Messages.get(
               "IamAuthConnectionPlugin.unhandledException",
               new Object[] {exception}));
-      throw new SQLException(exception);
+      throw SqlExceptionFactory.create(SqlState.INVALID_AUTHORIZATION_SPECIFICATION, exception);
     }
   }
 

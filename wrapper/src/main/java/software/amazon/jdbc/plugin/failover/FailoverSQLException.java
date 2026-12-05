@@ -17,14 +17,19 @@
 package software.amazon.jdbc.plugin.failover;
 
 import java.sql.SQLException;
+import software.amazon.jdbc.util.SqlState;
 
 public class FailoverSQLException extends SQLException {
 
   public FailoverSQLException(final String reason, final String sqlState, final Throwable cause) {
-    super(reason, sqlState, cause);
+    super(reason, getState(sqlState), cause);
   }
 
   public FailoverSQLException(final String reason, final String sqlState) {
-    super(reason, sqlState);
+    super(reason, getState(sqlState));
+  }
+
+  private static String getState(final String sqlState) {
+    return sqlState == null || sqlState.isEmpty() ? SqlState.GENERAL_ERROR.getState() : sqlState;
   }
 }

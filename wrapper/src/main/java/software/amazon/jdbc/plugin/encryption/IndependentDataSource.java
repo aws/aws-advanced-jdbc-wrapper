@@ -28,6 +28,8 @@ import software.amazon.jdbc.HostSpec;
 import software.amazon.jdbc.PluginService;
 import software.amazon.jdbc.plugin.encryption.logging.ErrorContext;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 
 /**
  * DataSource implementation that creates independent connections using PluginService. This ensures
@@ -162,7 +164,7 @@ public class IndependentDataSource implements DataSource {
 
       LOGGER.severe(() -> Messages.get("IndependentDataSource.connectionErrorDetails", new Object[]{errorDetails}));
 
-      throw new SQLException(
+      throw SqlExceptionFactory.create(SqlState.CONNECTION_UNABLE_TO_CONNECT,
           Messages.get("IndependentDataSource.connectionCreationFailed",
               new Object[]{e.getMessage()}), e);
     }
@@ -196,7 +198,7 @@ public class IndependentDataSource implements DataSource {
     if (iface.isInstance(this)) {
       return iface.cast(this);
     }
-    throw new SQLException(
+    throw SqlExceptionFactory.create(SqlState.FEATURE_NOT_SUPPORTED,
         Messages.get("IndependentDataSource.cannotUnwrap", new Object[]{iface.getName()}));
   }
 
@@ -227,7 +229,8 @@ public class IndependentDataSource implements DataSource {
 
   @Override
   public java.util.logging.Logger getParentLogger() throws SQLFeatureNotSupportedException {
-    throw new SQLFeatureNotSupportedException(Messages.get("IndependentDataSource.parentLoggerNotSupported"));
+    throw SqlExceptionFactory.createFeatureNotSupported(
+        Messages.get("IndependentDataSource.parentLoggerNotSupported"));
   }
 
   // Connection monitoring and metrics methods

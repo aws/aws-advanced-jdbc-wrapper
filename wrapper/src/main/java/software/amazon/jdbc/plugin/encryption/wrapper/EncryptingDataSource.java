@@ -25,6 +25,8 @@ import java.util.logging.Logger;
 import javax.sql.DataSource;
 import software.amazon.jdbc.plugin.encryption.KmsEncryptionUtility;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 
 /**
  * A DataSource wrapper that integrates encryption capabilities with the AWS Advanced JDBC Wrapper.
@@ -83,8 +85,10 @@ public class EncryptingDataSource implements DataSource {
       LOGGER.severe(
           () -> Messages.get("EncryptingDataSource.getConnectionFailed",
               new Object[]{e.getMessage()}));
-      throw new SQLException(
-          Messages.get("EncryptingDataSource.obtainConnectionFailed", new Object[]{e.getMessage(), e}));
+      throw SqlExceptionFactory.create(
+          SqlState.CONNECTION_UNABLE_TO_CONNECT,
+          Messages.get("EncryptingDataSource.obtainConnectionFailed", new Object[]{e.getMessage(), e}),
+          e);
     }
   }
 
@@ -112,8 +116,10 @@ public class EncryptingDataSource implements DataSource {
       LOGGER.severe(
           () -> Messages.get("EncryptingDataSource.getConnectionWithCredsFailed",
               new Object[]{e.getMessage()}));
-      throw new SQLException(
-          Messages.get("EncryptingDataSource.obtainConnectionFailed2", new Object[]{e.getMessage(), e}));
+      throw SqlExceptionFactory.create(
+          SqlState.CONNECTION_UNABLE_TO_CONNECT,
+          Messages.get("EncryptingDataSource.obtainConnectionFailed2", new Object[]{e.getMessage(), e}),
+          e);
     }
   }
 
@@ -253,7 +259,7 @@ public class EncryptingDataSource implements DataSource {
    */
   private void checkNotClosed() throws SQLException {
     if (closed) {
-      throw new SQLException(Messages.get("EncryptingDataSource.alreadyClosed"));
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("EncryptingDataSource.alreadyClosed"));
     }
   }
 
@@ -265,22 +271,25 @@ public class EncryptingDataSource implements DataSource {
    */
   private void validateConnection(Connection connection) throws SQLException {
     if (connection == null) {
-      throw new SQLException(Messages.get("EncryptingDataSource.nullConnection"));
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("EncryptingDataSource.nullConnection"));
     }
 
     if (connection.isClosed()) {
-      throw new SQLException(Messages.get("EncryptingDataSource.closedConnection"));
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("EncryptingDataSource.closedConnection"));
     }
 
     // Test the connection with a short timeout
     try {
       if (!connection.isValid(5)) { // 5 second timeout
-        throw new SQLException(Messages.get("EncryptingDataSource.invalidConnection"));
+        throw SqlExceptionFactory.create(
+            SqlState.GENERAL_ERROR, Messages.get("EncryptingDataSource.invalidConnection"));
       }
     } catch (SQLException e) {
       LOGGER.warning(() -> Messages.get("EncryptingDataSource.validationFailed", new Object[]{e.getMessage()}));
-      throw new SQLException(
-          Messages.get("EncryptingDataSource.validationFailedExc", new Object[]{e.getMessage(), e}));
+      throw SqlExceptionFactory.create(
+          SqlState.CONNECTION_FAILURE,
+          Messages.get("EncryptingDataSource.validationFailedExc", new Object[]{e.getMessage(), e}),
+          e);
     }
   }
 }

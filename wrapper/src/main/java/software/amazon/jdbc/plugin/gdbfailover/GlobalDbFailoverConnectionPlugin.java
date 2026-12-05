@@ -42,6 +42,8 @@ import software.amazon.jdbc.util.FullServicesContainer;
 import software.amazon.jdbc.util.LogUtils;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.RetryUtil;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StringUtils;
 import software.amazon.jdbc.util.Utils;
 import software.amazon.jdbc.util.telemetry.TelemetryContext;
@@ -109,11 +111,15 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
     String resolvedHomeRegion = FAILOVER_HOME_REGION.getString(properties);
     if (StringUtils.isNullOrEmpty(resolvedHomeRegion)) {
       if (!this.rdsUrlType.hasRegion()) {
-        throw new SQLException(Messages.get("GlobalDbFailoverConnectionPlugin.missingHomeRegion"));
+        throw SqlExceptionFactory.create(
+            SqlState.INVALID_ATTRIBUTE_VALUE,
+            Messages.get("GlobalDbFailoverConnectionPlugin.missingHomeRegion"));
       }
       resolvedHomeRegion = this.rdsHelper.getRdsRegion(initialHostSpec.getHost());
       if (StringUtils.isNullOrEmpty(resolvedHomeRegion)) {
-        throw new SQLException(Messages.get("GlobalDbFailoverConnectionPlugin.missingHomeRegion"));
+        throw SqlExceptionFactory.create(
+            SqlState.INVALID_ATTRIBUTE_VALUE,
+            Messages.get("GlobalDbFailoverConnectionPlugin.missingHomeRegion"));
       }
     }
     // resolvedHomeRegion is guaranteed non-null here (StringUtils.isNullOrEmpty carries @EnsuresNonNullIf).
@@ -135,7 +141,7 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
 
     if (parsedRegions != null
         && !parsedRegions.contains(this.homeRegion.toLowerCase(Locale.ROOT))) {
-      throw new SQLException(Messages.get(
+      throw SqlExceptionFactory.create(SqlState.INVALID_ATTRIBUTE_VALUE, Messages.get(
           "GlobalDbFailoverConnectionPlugin.homeRegionNotInAccessibleRegions",
           new Object[]{this.homeRegion, this.accessibleRegions}));
     }
@@ -502,7 +508,8 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
       }
       LOGGER.severe(Messages.get("Failover.exceptionConnectingToWriter", new Object[]{writerCandidate.getHost()}));
       throw new FailoverFailedSQLException(
-          Messages.get("Failover.exceptionConnectingToWriter", new Object[]{writerCandidate.getHost()}));
+          Messages.get("Failover.exceptionConnectingToWriter", new Object[]{writerCandidate.getHost()}),
+          e);
     } finally {
       if (!abandoned && this.failoverWriterTriggeredCounter != null) {
         this.failoverWriterTriggeredCounter.inc();
@@ -579,7 +586,7 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
         this.failoverReaderFailedCounter.inc();
       }
       LOGGER.severe(Messages.get("Failover.unableToConnectToReader"));
-      throw new FailoverFailedSQLException(Messages.get("Failover.unableToConnectToReader"));
+      throw new FailoverFailedSQLException(Messages.get("Failover.unableToConnectToReader"), e);
     } catch (Exception ex) {
       if (this.failoverReaderFailedCounter != null) {
         this.failoverReaderFailedCounter.inc();
