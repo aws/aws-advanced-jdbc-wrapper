@@ -19,8 +19,6 @@ package software.amazon.jdbc.util;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
-import java.util.logging.ConsoleHandler;
-import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
@@ -52,15 +50,6 @@ public class LogUtils {
     }
 
     final Level logLevel = Level.parse(logLevelStr.toUpperCase());
-    final Logger rootLogger = Logger.getLogger("");
-    for (final Handler handler : rootLogger.getHandlers()) {
-      if (handler instanceof ConsoleHandler) {
-        if (handler.getLevel().intValue() > logLevel.intValue()) {
-          // Set higher (more detailed) level as requested
-          handler.setLevel(logLevel);
-        }
-      }
-    }
     DRIVER_PARENT_LOGGER.setLevel(logLevel);
   }
 
