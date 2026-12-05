@@ -33,6 +33,8 @@ import software.amazon.jdbc.dialect.AuroraLimitlessDialect;
 import software.amazon.jdbc.dialect.Dialect;
 import software.amazon.jdbc.hostavailability.HostAvailability;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.SynchronousExecutor;
 
 public class LimitlessQueryHelper {
@@ -71,7 +73,7 @@ public class LimitlessQueryHelper {
              ((AuroraLimitlessDialect) this.pluginService.getDialect()).getLimitlessRouterEndpointQuery())) {
       return mapResultSetToHostSpecList(resultSet, hostPortToMap);
     } catch (final SQLSyntaxErrorException e) {
-      throw new SQLException(Messages.get("LimitlessRouterMonitor.invalidQuery"), e);
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("LimitlessRouterMonitor.invalidQuery"), e);
     } finally {
       if (networkTimeout == 0 && !conn.isClosed()) {
         conn.setNetworkTimeout(networkTimeoutExecutor, networkTimeout);

@@ -41,6 +41,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import software.amazon.jdbc.PluginService;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StringUtils;
 import software.amazon.jdbc.util.telemetry.TelemetryContext;
 import software.amazon.jdbc.util.telemetry.TelemetryFactory;
@@ -103,7 +105,7 @@ public class AdfsCredentialsProviderFactory extends SamlCredentialsProviderFacto
         context.setSuccess(false);
         context.setException(e);
       }
-      throw new SQLException(e);
+      throw SqlExceptionFactory.create(SqlState.INVALID_AUTHORIZATION_SPECIFICATION, e);
     } finally {
       final TelemetryContext context = this.telemetryContext;
       if (context != null) {

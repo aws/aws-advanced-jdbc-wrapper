@@ -17,15 +17,19 @@
 package software.amazon.jdbc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.Collections;
 import java.util.Properties;
+import java.util.concurrent.TimeoutException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -40,6 +44,7 @@ import software.amazon.jdbc.profile.ConfigurationProfile;
 import software.amazon.jdbc.profile.ConfigurationProfileBuilder;
 import software.amazon.jdbc.targetdriverdialect.TargetDriverDialect;
 import software.amazon.jdbc.util.FullServicesContainer;
+import software.amazon.jdbc.util.Pair;
 
 public class PartialPluginServiceTests {
 
@@ -52,6 +57,7 @@ public class PartialPluginServiceTests {
   @Mock FullServicesContainer servicesContainer;
   @Mock ConnectionPluginManager pluginManager;
   @Mock HostListProvider hostListProvider;
+  @Mock Connection connection;
   @Mock Dialect mockDialect;
   @Mock TargetDriverDialect mockTargetDriverDialect;
 
@@ -129,5 +135,21 @@ public class PartialPluginServiceTests {
     assertEquals(1, target.getAllHosts().size());
     assertEquals("hostA", target.getAllHosts().get(0).getHost());
     verify(pluginManager, times(0)).notifyNodeListChanged(any());
+  }
+
+  @Test
+  public void testIdentifyConnectionTopologyTimeoutUsesTimeoutSqlState()
+      throws SQLException, TimeoutException {
+    when(mockDialect.getHostId(connection)).thenReturn(Pair.create("instance-1", "instance-1"));
+    when(hostListProvider.refresh()).thenReturn(null);
+    final TimeoutException cause = new TimeoutException("topology refresh timed out");
+    when(hostListProvider.forceRefresh()).thenThrow(cause);
+    final PartialPluginService target = createTarget();
+
+    final SQLException exception =
+        assertThrows(SQLException.class, () -> target.identifyConnection(connection));
+
+    assertEquals("HYT00", exception.getSQLState());
+    assertSame(cause, exception.getCause());
   }
 }

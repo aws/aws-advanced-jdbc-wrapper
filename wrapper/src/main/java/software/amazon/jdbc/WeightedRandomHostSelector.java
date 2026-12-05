@@ -30,6 +30,8 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import software.amazon.jdbc.hostavailability.HostAvailability;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.ResourceLock;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StringUtils;
 
 /**
@@ -160,7 +162,9 @@ public class WeightedRandomHostSelector implements HostSelector {
       for (final String hostWeightPair : hostWeightPairs) {
         final Matcher matcher = HOST_WEIGHT_PAIRS_PATTERN.matcher(hostWeightPair);
         if (!matcher.matches()) {
-          throw new SQLException(Messages.get("HostSelector.weightedRandomInvalidHostWeightPairs"));
+          throw SqlExceptionFactory.create(
+              SqlState.INVALID_ATTRIBUTE_VALUE,
+              Messages.get("HostSelector.weightedRandomInvalidHostWeightPairs"));
         }
 
         // Named groups "host" and "weight" are always present when matches() is true.
@@ -169,17 +173,24 @@ public class WeightedRandomHostSelector implements HostSelector {
         final String hostName = hostGroup == null ? "" : hostGroup.trim();
         final String hostWeight = weightGroup == null ? "" : weightGroup.trim();
         if (hostName.isEmpty() || hostWeight.isEmpty()) {
-          throw new SQLException(Messages.get("HostSelector.weightedRandomInvalidHostWeightPairs"));
+          throw SqlExceptionFactory.create(
+              SqlState.INVALID_ATTRIBUTE_VALUE,
+              Messages.get("HostSelector.weightedRandomInvalidHostWeightPairs"));
         }
 
         try {
           final int weight = Integer.parseInt(hostWeight);
           if (weight < DEFAULT_WEIGHT) {
-            throw new SQLException(Messages.get("HostSelector.weightedRandomInvalidHostWeightPairs"));
+            throw SqlExceptionFactory.create(
+                SqlState.INVALID_ATTRIBUTE_VALUE,
+                Messages.get("HostSelector.weightedRandomInvalidHostWeightPairs"));
           }
           hostWeightMap.put(hostName, weight);
         } catch (NumberFormatException e) {
-          throw new SQLException(Messages.get("HostSelector.roundRobinInvalidHostWeightPairs"));
+          throw SqlExceptionFactory.create(
+              SqlState.INVALID_ATTRIBUTE_VALUE,
+              Messages.get("HostSelector.roundRobinInvalidHostWeightPairs"),
+              e);
         }
       }
       this.cachedHostWeightMap = hostWeightMap;

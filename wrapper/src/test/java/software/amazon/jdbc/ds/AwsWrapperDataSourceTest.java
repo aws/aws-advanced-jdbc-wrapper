@@ -232,7 +232,9 @@ class AwsWrapperDataSourceTest {
   public void testSetLoginTimeout() throws SQLException {
     ds.setLoginTimeout(30);
     assertEquals(30, ds.getLoginTimeout());
-    assertThrows(SQLException.class, () -> ds.setLoginTimeout(-100));
+    final SQLException exception =
+        assertThrows(SQLException.class, () -> ds.setLoginTimeout(-100));
+    assertEquals("HY024", exception.getSQLState());
   }
 
   @Test

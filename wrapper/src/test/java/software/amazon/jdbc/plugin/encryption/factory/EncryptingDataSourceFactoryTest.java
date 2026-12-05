@@ -17,9 +17,11 @@
 package software.amazon.jdbc.plugin.encryption.factory;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.sql.SQLException;
 import javax.sql.DataSource;
@@ -109,6 +111,27 @@ public class EncryptingDataSourceFactoryTest {
         .build());
 
     assertTrue(e.getMessage().contains(EncryptionConfig.KMS_REGION.name + " is required"), e.getMessage());
+  }
+
+  @Test
+  void getConnection_preservesDelegateFailureDiagnostics() throws Exception {
+    final DataSource delegate = mock(DataSource.class);
+    final SQLException cause = new SQLException("connection failed", "08006");
+    when(delegate.getConnection()).thenThrow(cause);
+    final EncryptingDataSource dataSource = new EncryptingDataSourceFactory.Builder()
+        .dataSource(delegate)
+        .allowedMasterKeyArns(ARN)
+        .region("us-east-1")
+        .build();
+
+    try {
+      final SQLException exception =
+          assertThrows(SQLException.class, dataSource::getConnection);
+      assertEquals("08001", exception.getSQLState());
+      assertSame(cause, exception.getCause());
+    } finally {
+      dataSource.close();
+    }
   }
 
   @Test

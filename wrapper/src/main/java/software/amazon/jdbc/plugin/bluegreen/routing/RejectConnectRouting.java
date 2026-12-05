@@ -27,6 +27,8 @@ import software.amazon.jdbc.JdbcCallable;
 import software.amazon.jdbc.PluginService;
 import software.amazon.jdbc.plugin.bluegreen.BlueGreenRole;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.storage.StorageService;
 
 // Reject an attempt to open a new connection.
@@ -44,6 +46,6 @@ public class RejectConnectRouting extends BaseConnectRouting {
       PluginService pluginService) throws SQLException {
 
     LOGGER.finest(() -> Messages.get("bgd.inProgressCantConnect"));
-    throw new SQLException(Messages.get("bgd.inProgressCantConnect"));
+    throw SqlExceptionFactory.create(SqlState.CONNECTION_UNABLE_TO_CONNECT, Messages.get("bgd.inProgressCantConnect"));
   }
 }

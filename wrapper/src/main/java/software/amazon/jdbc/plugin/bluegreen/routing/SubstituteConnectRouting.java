@@ -34,6 +34,8 @@ import software.amazon.jdbc.plugin.iam.IamAuthConnectionPlugin;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.PropertyUtils;
 import software.amazon.jdbc.util.RdsUtils;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.Utils;
 import software.amazon.jdbc.util.storage.StorageService;
 
@@ -92,7 +94,7 @@ public class SubstituteConnectRouting extends BaseConnectRouting {
     }
 
     if (Utils.isNullOrEmpty(this.iamHosts)) {
-      throw new SQLException(Messages.get("bgd.requireIamHost"));
+      throw SqlExceptionFactory.create(SqlState.CONNECTION_UNABLE_TO_CONNECT, Messages.get("bgd.requireIamHost"));
     }
 
     for (HostSpec iamHost : this.iamHosts) {

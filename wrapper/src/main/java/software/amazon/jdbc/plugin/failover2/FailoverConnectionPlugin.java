@@ -61,6 +61,7 @@ import software.amazon.jdbc.util.PropertyUtils;
 import software.amazon.jdbc.util.RdsUrlType;
 import software.amazon.jdbc.util.RdsUtils;
 import software.amazon.jdbc.util.RetryUtil;
+import software.amazon.jdbc.util.SqlExceptionFactory;
 import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StateSnapshotProvider;
 import software.amazon.jdbc.util.Utils;
@@ -310,7 +311,7 @@ public class FailoverConnectionPlugin extends AbstractConnectionPlugin implement
       throw new FailoverSuccessSQLException();
     } else {
       String reason = Messages.get("Failover.noOperationsAfterConnectionClosed");
-      throw new SQLException(reason, SqlState.CONNECTION_NOT_OPEN.getState());
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, reason, SqlState.CONNECTION_NOT_OPEN.getState());
     }
   }
 
@@ -416,7 +417,7 @@ public class FailoverConnectionPlugin extends AbstractConnectionPlugin implement
             "Failover.unsupportedReaderHostSelectorStrategy",
             new Object[] {this.failoverReaderHostSelectorStrategySetting});
         LOGGER.severe(message);
-        throw new SQLException(message);
+        throw SqlExceptionFactory.create(SqlState.INVALID_ATTRIBUTE_VALUE, message);
       }
 
       // When we pass a timeout of 0, we inform the plugin service that it should update its topology without waiting
@@ -431,7 +432,7 @@ public class FailoverConnectionPlugin extends AbstractConnectionPlugin implement
         this.pluginService.setCurrentConnection(result.getConnection(), result.getHostSpec());
       } catch (TimeoutException e) {
         LOGGER.severe(Messages.get("Failover.unableToConnectToReader"));
-        throw new FailoverFailedSQLException(Messages.get("Failover.unableToConnectToReader"));
+        throw new FailoverFailedSQLException(Messages.get("Failover.unableToConnectToReader"), e);
       }
 
       LOGGER.info(
@@ -735,9 +736,11 @@ public class FailoverConnectionPlugin extends AbstractConnectionPlugin implement
       // Throwable.getMessage() is nullable. The timeout raised by RetryUtil always carries a
       // message, so the fallback below is unreachable on current paths.
       final String timeoutMessage = ex.getMessage();
-      throw new FailoverFailedSQLException(timeoutMessage != null
-          ? timeoutMessage
-          : Messages.get("Failover.unableToConnectToWriter"));
+      throw new FailoverFailedSQLException(
+          timeoutMessage != null
+              ? timeoutMessage
+              : Messages.get("Failover.unableToConnectToWriter"),
+          ex);
     } catch (Exception ex) {
       if (telemetryContext != null) {
         telemetryContext.setSuccess(false);
@@ -806,7 +809,7 @@ public class FailoverConnectionPlugin extends AbstractConnectionPlugin implement
 
     if (this.skipFailoverOnInterruptedThread && Thread.currentThread().isInterrupted()) {
       LOGGER.fine(() -> Messages.get("Failover.skipFailoverOnInterruptedThread"));
-      throw new SQLException(
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR,
           Messages.get("Failover.skipFailoverOnInterruptedThread"),
           SqlState.CONNECTION_NOT_OPEN.getState());
     }
@@ -911,7 +914,8 @@ public class FailoverConnectionPlugin extends AbstractConnectionPlugin implement
       conn = this.staleDnsHelper.getVerifiedConnection(
           isInitialConnection, this.hostListProviderService, hostSpec, props, connectFunc);
       if (conn == null) {
-        throw new SQLException(Messages.get("Failover.unableToConnect"));
+        throw SqlExceptionFactory.create(
+            SqlState.CONNECTION_UNABLE_TO_CONNECT, Messages.get("Failover.unableToConnect"));
       }
       return conn;
     }
@@ -951,7 +955,7 @@ public class FailoverConnectionPlugin extends AbstractConnectionPlugin implement
 
     if (conn == null) {
       // This should be unreachable, the above logic will either get a connection successfully or throw an exception.
-      throw new SQLException(Messages.get("Failover.unableToConnect"));
+      throw SqlExceptionFactory.create(SqlState.CONNECTION_UNABLE_TO_CONNECT, Messages.get("Failover.unableToConnect"));
     }
 
     if (isInitialConnection) {

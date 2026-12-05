@@ -51,6 +51,8 @@ import software.amazon.jdbc.util.HostIdCacheService;
 import software.amazon.jdbc.util.LogUtils;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.Pair;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.Utils;
 import software.amazon.jdbc.util.storage.CacheMap;
 import software.amazon.jdbc.util.telemetry.TelemetryFactory;
@@ -614,7 +616,8 @@ public class PartialPluginService implements PluginService, CanReleaseResources,
       final @Nullable Pair<@Nullable String, @Nullable String> instanceIds =
           this.getDialect().getHostId(connection);
       if (instanceIds == null) {
-        throw new SQLException(Messages.get("PluginServiceImpl.errorIdentifyConnection"));
+        throw SqlExceptionFactory.create(
+            SqlState.GENERAL_ERROR, Messages.get("PluginServiceImpl.errorIdentifyConnection"));
       }
 
       @Nullable List<HostSpec> topology = this.hostListProvider.refresh();
@@ -654,8 +657,12 @@ public class PartialPluginService implements PluginService, CanReleaseResources,
       }
 
       return foundHost;
-    } catch (final SQLException | TimeoutException e) {
-      throw new SQLException(Messages.get("PluginServiceImpl.errorIdentifyConnection"), e);
+    } catch (final TimeoutException e) {
+      throw SqlExceptionFactory.create(
+          SqlState.TIMEOUT_EXPIRED, Messages.get("PluginServiceImpl.errorIdentifyConnection"), e);
+    } catch (final SQLException e) {
+      throw SqlExceptionFactory.create(
+          SqlState.GENERAL_ERROR, Messages.get("PluginServiceImpl.errorIdentifyConnection"), e);
     }
   }
 

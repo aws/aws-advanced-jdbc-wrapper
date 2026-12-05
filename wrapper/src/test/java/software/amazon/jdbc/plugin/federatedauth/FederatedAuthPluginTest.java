@@ -17,6 +17,7 @@
 package software.amazon.jdbc.plugin.federatedauth;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -194,6 +195,20 @@ class FederatedAuthPluginTest {
 
     assertEquals(DB_USER, PropertyDefinition.USER.getString(props));
     assertEquals(TEST_TOKEN, PropertyDefinition.PASSWORD.getString(props));
+  }
+
+  @Test
+  void testUnresolvedRegionUsesInvalidAttributeSqlState() {
+    FederatedAuthPlugin.IAM_HOST.set(props, "localhost");
+    final FederatedAuthPlugin plugin =
+        new FederatedAuthPlugin(
+            mockServicesContainer, mockCredentialsProviderFactory, mockRdsUtils, mockIamTokenUtils);
+
+    final SQLException exception = assertThrows(
+        SQLException.class,
+        () -> plugin.connect(DRIVER_PROTOCOL, HOST_SPEC, props, true, mockLambda));
+
+    assertEquals("HY024", exception.getSQLState());
   }
 
   @Test

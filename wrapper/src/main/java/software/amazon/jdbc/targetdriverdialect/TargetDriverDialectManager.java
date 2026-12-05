@@ -28,6 +28,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import software.amazon.jdbc.AwsWrapperProperty;
 import software.amazon.jdbc.PropertyDefinition;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StringUtils;
 
 public class TargetDriverDialectManager implements TargetDriverDialectProvider {
@@ -105,7 +107,7 @@ public class TargetDriverDialectManager implements TargetDriverDialectProvider {
     if (!StringUtils.isNullOrEmpty(dialectCode)) {
       result = knownDialectsByCode.get(dialectCode);
       if (result == null) {
-        throw new SQLException(Messages.get(
+        throw SqlExceptionFactory.create(SqlState.INVALID_ATTRIBUTE_VALUE, Messages.get(
             "TargetDriverDialectManager.unknownDialectCode",
             new Object[] {dialectCode}));
       }
@@ -124,7 +126,7 @@ public class TargetDriverDialectManager implements TargetDriverDialectProvider {
     if (result == null) {
       // GENERIC is always registered in knownDialectsByCode, so this never happens in practice;
       // the guard preserves the non-null return contract of getDialect.
-      throw new SQLException(Messages.get(
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get(
           "TargetDriverDialectManager.unknownDialectCode",
           new Object[] {TargetDriverDialectCodes.GENERIC}));
     }
@@ -165,7 +167,7 @@ public class TargetDriverDialectManager implements TargetDriverDialectProvider {
     if (!StringUtils.isNullOrEmpty(dialectCode)) {
       targetDriverDialect = knownDialectsByCode.get(dialectCode);
       if (targetDriverDialect == null) {
-        throw new SQLException(Messages.get(
+        throw SqlExceptionFactory.create(SqlState.INVALID_ATTRIBUTE_VALUE, Messages.get(
             "TargetDriverDialectManager.unknownDialectCode",
             new Object[] {dialectCode}));
       }
@@ -177,7 +179,7 @@ public class TargetDriverDialectManager implements TargetDriverDialectProvider {
       final String targetDriverDialectCode = defaultDialectCodesByProtocol.get(protocol.toLowerCase());
       targetDriverDialect = targetDriverDialectCode == null ? null : knownDialectsByCode.get(targetDriverDialectCode);
       if (targetDriverDialect == null) {
-        throw new SQLException(Messages.get(
+        throw SqlExceptionFactory.create(SqlState.INVALID_ATTRIBUTE_VALUE, Messages.get(
             "TargetDriverDialectManager.unknownProtocol",
             new Object[] {protocol.toLowerCase()}));
       }

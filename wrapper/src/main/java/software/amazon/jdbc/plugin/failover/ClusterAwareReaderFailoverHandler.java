@@ -43,6 +43,8 @@ import software.amazon.jdbc.util.FullServicesContainer;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.PropertyUtils;
 import software.amazon.jdbc.util.ServiceUtility;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.Utils;
 
 /**
@@ -159,7 +161,7 @@ public class ClusterAwareReaderFailoverHandler implements ReaderFailoverHandler 
       } catch (final SQLException ex) {
         return new ReaderFailoverResult(null, null, false, ex);
       } catch (final Exception ex) {
-        return new ReaderFailoverResult(null, null, false, new SQLException(ex));
+        return new ReaderFailoverResult(null, null, false, SqlExceptionFactory.create(SqlState.GENERAL_ERROR, ex));
       }
     });
     executor.shutdown();
@@ -180,7 +182,11 @@ public class ClusterAwareReaderFailoverHandler implements ReaderFailoverHandler 
       return result;
     } catch (final InterruptedException e) {
       Thread.currentThread().interrupt();
-      throw new SQLException(Messages.get("ClusterAwareReaderFailoverHandler.interruptedThread"), "70100", e);
+      throw SqlExceptionFactory.create(
+          SqlState.GENERAL_ERROR,
+          Messages.get("ClusterAwareReaderFailoverHandler.interruptedThread"),
+          "70100",
+          e);
     } catch (final ExecutionException e) {
       return FAILED_READER_FAILOVER_RESULT;
     } catch (final TimeoutException e) {
@@ -318,7 +324,11 @@ public class ClusterAwareReaderFailoverHandler implements ReaderFailoverHandler 
           TimeUnit.SECONDS.sleep(1);
         } catch (final InterruptedException e) {
           Thread.currentThread().interrupt();
-          throw new SQLException(Messages.get("ClusterAwareReaderFailoverHandler.interruptedThread"), "70100", e);
+          throw SqlExceptionFactory.create(
+              SqlState.GENERAL_ERROR,
+              Messages.get("ClusterAwareReaderFailoverHandler.interruptedThread"),
+              "70100",
+              e);
         }
       }
 
@@ -390,7 +400,7 @@ public class ClusterAwareReaderFailoverHandler implements ReaderFailoverHandler 
     } catch (final InterruptedException e) {
       Thread.currentThread().interrupt();
       // "Thread was interrupted"
-      throw new SQLException(
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR,
           Messages.get(
               "ClusterAwareReaderFailoverHandler.interruptedThread"),
           "70100",

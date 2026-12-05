@@ -70,6 +70,8 @@ import software.amazon.jdbc.JdbcMethod;
 import software.amazon.jdbc.JdbcRunnable;
 import software.amazon.jdbc.Rebindable;
 import software.amazon.jdbc.exceptions.SnapshotStateException;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.telemetry.TelemetryContext;
 import software.amazon.jdbc.util.telemetry.TelemetryFactory;
 import software.amazon.jdbc.util.telemetry.TelemetryTraceLevel;
@@ -441,7 +443,7 @@ public class WrapperUtils {
     }
 
     if (boundObject.getCreatedOnConnection() != connectionWrapper.getCurrentConnection()) {
-      throw new SQLException(Messages.get(
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get(
           "ConnectionPluginManager.invokedAgainstOldConnection", new Object[]{methodInvokeOn}));
     }
   }

@@ -52,6 +52,7 @@ import software.amazon.jdbc.util.FullServicesContainer;
 import software.amazon.jdbc.util.LazyCleaner;
 import software.amazon.jdbc.util.LazyCleanerImpl;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.SqlExceptionFactory;
 import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.WrapperUtils;
 
@@ -156,7 +157,8 @@ public class ConnectionWrapper implements Connection, CanReleaseResources {
               null);
 
       if (conn == null) {
-        throw new SQLException(Messages.get("ConnectionWrapper.connectionNotOpen"), SqlState.UNKNOWN_STATE.getState());
+        throw SqlExceptionFactory.create(
+            SqlState.CONNECTION_NOT_OPEN, Messages.get("ConnectionWrapper.connectionNotOpen"));
       }
 
       final HostSpec routedHostSpec = this.pluginService.getRoutedHostSpec();

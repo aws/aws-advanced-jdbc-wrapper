@@ -40,6 +40,8 @@ import software.amazon.jdbc.util.ConnectionUrlParser;
 import software.amazon.jdbc.util.LogUtils;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.Pair;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StringUtils;
 
 public class GlobalAuroraTopologyUtils extends AuroraTopologyUtils {
@@ -74,7 +76,7 @@ public class GlobalAuroraTopologyUtils extends AuroraTopologyUtils {
 
       return this.verifyWriter(this.getHosts(rs, initialHostSpec, instanceTemplatesByRegion));
     } catch (final SQLSyntaxErrorException e) {
-      throw new SQLException(Messages.get("TopologyUtils.invalidQuery"), e);
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("TopologyUtils.invalidQuery"), e);
     } finally {
       if (timeoutChanged && !conn.isClosed()) {
         conn.setNetworkTimeout(networkTimeoutExecutor, originalNetworkTimeout);
@@ -116,7 +118,7 @@ public class GlobalAuroraTopologyUtils extends AuroraTopologyUtils {
     final HostSpec instanceTemplate =
         awsRegion == null ? null : instanceTemplatesByRegion.get(awsRegion);
     if (instanceTemplate == null) {
-      throw new SQLException(Messages.get(
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get(
           "GlobalAuroraTopologyMonitor.cannotFindRegionTemplate", new Object[] {awsRegion}));
     }
 
@@ -143,7 +145,9 @@ public class GlobalAuroraTopologyUtils extends AuroraTopologyUtils {
       @Nullable String instanceTemplatesString, Consumer<String> hostValidator)
       throws SQLException {
     if (StringUtils.isNullOrEmpty(instanceTemplatesString)) {
-      throw new SQLException(Messages.get("GlobalAuroraTopologyUtils.globalClusterInstanceHostPatternsRequired"));
+      throw SqlExceptionFactory.create(
+          SqlState.INVALID_ATTRIBUTE_VALUE,
+          Messages.get("GlobalAuroraTopologyUtils.globalClusterInstanceHostPatternsRequired"));
     }
 
     Map<String, HostSpec> instanceTemplates = Arrays.stream(instanceTemplatesString.split(","))

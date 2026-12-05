@@ -55,6 +55,8 @@ import software.amazon.jdbc.plugin.encryption.service.EncryptionService;
 import software.amazon.jdbc.plugin.sqlparser.SqlParserConnectionPlugin;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.Pair;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StringUtils;
 import software.amazon.jdbc.util.WrapperUtils;
 
@@ -299,7 +301,9 @@ public class KmsEncryptionConnectionPlugin implements ConnectionPlugin {
   private static List<UnboundColumn> unboundWriteColumns(final @Nullable PluginCallContext ctx)
       throws SQLException {
     if (ctx == null || !ctx.hasAttribute(SqlContextKeys.UNBOUND_WRITE_COLUMNS)) {
-      throw new SQLException(Messages.get("KmsEncryptionConnectionPlugin.missingParseContext"));
+      throw SqlExceptionFactory.create(
+          SqlState.GENERAL_ERROR,
+          Messages.get("KmsEncryptionConnectionPlugin.missingParseContext"));
     }
     final List<UnboundColumn> columns = ctx.getAttribute(SqlContextKeys.UNBOUND_WRITE_COLUMNS, List.class);
     return columns == null ? Collections.emptyList() : columns;
@@ -367,7 +371,7 @@ public class KmsEncryptionConnectionPlugin implements ConnectionPlugin {
     }
 
     if (!unencryptableDetails.isEmpty()) {
-      final SQLException exception = new SQLException(Messages.get(
+      final SQLException exception = SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get(
           "KmsEncryptionConnectionPlugin.unencryptableValues",
           new Object[] {String.join(", ", unencryptableTables), String.join("; ", unencryptableDetails)}));
       closeQuietly(ps, exception);
@@ -375,7 +379,7 @@ public class KmsEncryptionConnectionPlugin implements ConnectionPlugin {
     }
 
     if (!executableCommentTables.isEmpty()) {
-      final SQLException exception = new SQLException(Messages.get(
+      final SQLException exception = SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get(
           "KmsEncryptionConnectionPlugin.executableComment",
           new Object[] {String.join(", ", executableCommentTables)}));
       closeQuietly(ps, exception);
@@ -389,7 +393,7 @@ public class KmsEncryptionConnectionPlugin implements ConnectionPlugin {
     final String tables = String.join(", ", affectedTables);
     final String detail = String.join("; ", details);
     if (strict) {
-      final SQLException exception = new SQLException(Messages.get(
+      final SQLException exception = SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get(
           "KmsEncryptionConnectionPlugin.unmappedParameters", new Object[] {tables, detail}));
       closeQuietly(ps, exception);
       throw exception;
@@ -639,7 +643,7 @@ public class KmsEncryptionConnectionPlugin implements ConnectionPlugin {
 
     if (UNSUPPORTED_ENCRYPTION_SETTERS.contains(methodName)) {
       // This setter's value cannot be encrypted; passing it through would send it as-is.
-      throw new SQLException(Messages.get(
+      throw SqlExceptionFactory.create(SqlState.FEATURE_NOT_SUPPORTED, Messages.get(
           "KmsEncryptionConnectionPlugin.unsupportedSetterForEncryptedColumn",
           new Object[] {String.valueOf(paramIndex), tableName, columnName, methodName}));
     }
@@ -891,11 +895,15 @@ public class KmsEncryptionConnectionPlugin implements ConnectionPlugin {
     @SuppressWarnings("unchecked")
     StatementContext(PluginCallContext ctx) throws SQLException {
       if (ctx == null) {
-        throw new SQLException(Messages.get("KmsEncryptionConnectionPlugin.missingParseContext"));
+        throw SqlExceptionFactory.create(
+            SqlState.GENERAL_ERROR,
+            Messages.get("KmsEncryptionConnectionPlugin.missingParseContext"));
       }
       Set<String> tables = ctx.getAttribute(SqlContextKeys.TABLES, Set.class);
       if (tables == null) {
-        throw new SQLException(Messages.get("KmsEncryptionConnectionPlugin.missingParseContext"));
+        throw SqlExceptionFactory.create(
+            SqlState.GENERAL_ERROR,
+            Messages.get("KmsEncryptionConnectionPlugin.missingParseContext"));
       }
       this.tables = Collections.unmodifiableList(new ArrayList<String>(tables));
 

@@ -23,6 +23,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import software.amazon.jdbc.HostSpec;
 import software.amazon.jdbc.PropertyDefinition;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 
 public class ConnectionUrlBuilder {
 
@@ -34,7 +36,9 @@ public class ConnectionUrlBuilder {
       final @Nullable String databaseName) throws SQLException {
 
     if (StringUtils.isNullOrEmpty(jdbcProtocol) || StringUtils.isNullOrEmpty(serverName)) {
-      throw new SQLException(Messages.get("ConnectionUrlBuilder.missingJdbcProtocol"));
+      throw SqlExceptionFactory.create(
+          SqlState.INVALID_ATTRIBUTE_VALUE,
+          Messages.get("ConnectionUrlBuilder.missingJdbcProtocol"));
     }
 
     final StringBuilder urlBuilder = new StringBuilder();
@@ -65,7 +69,9 @@ public class ConnectionUrlBuilder {
       final Properties props) throws SQLException {
 
     if (StringUtils.isNullOrEmpty(jdbcProtocol) || hostSpec == null) {
-      throw new SQLException(Messages.get("ConnectionUrlBuilder.missingJdbcProtocol"));
+      throw SqlExceptionFactory.create(
+          SqlState.INVALID_ATTRIBUTE_VALUE,
+          Messages.get("ConnectionUrlBuilder.missingJdbcProtocol"));
     }
 
     final Properties copy = PropertyUtils.copyProperties(props);
