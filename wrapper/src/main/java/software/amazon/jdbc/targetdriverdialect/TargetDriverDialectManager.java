@@ -18,6 +18,7 @@ package software.amazon.jdbc.targetdriverdialect;
 
 import java.sql.Driver;
 import java.sql.SQLException;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Map.Entry;
@@ -48,23 +49,23 @@ public class TargetDriverDialectManager implements TargetDriverDialectProvider {
    * The order of entries in this map is the order in which dialects are called/verified.
    */
   protected static final Map<String, TargetDriverDialect> knownDialectsByCode =
-      new HashMap<String, TargetDriverDialect>() {
+      Collections.unmodifiableMap(new HashMap<String, TargetDriverDialect>() {
         {
           put(TargetDriverDialectCodes.PG_JDBC, new PgTargetDriverDialect());
           put(TargetDriverDialectCodes.MYSQL_CONNECTOR_J, new MysqlConnectorJTargetDriverDialect());
           put(TargetDriverDialectCodes.MARIADB_CONNECTOR_J_VER_3, new MariadbTargetDriverDialect());
           put(TargetDriverDialectCodes.GENERIC, new GenericTargetDriverDialect());
         }
-      };
+      });
 
   protected static final Map<String, String> defaultDialectCodesByProtocol =
-      new HashMap<String, String>() {
+      Collections.unmodifiableMap(new HashMap<String, String>() {
         {
           put("jdbc:postgresql://", TargetDriverDialectCodes.PG_JDBC);
           put("jdbc:mysql://", TargetDriverDialectCodes.MYSQL_CONNECTOR_J);
           put("jdbc:mariadb://", TargetDriverDialectCodes.MARIADB_CONNECTOR_J_VER_3);
         }
-      };
+      });
 
   static {
     PropertyDefinition.registerPluginProperties(TargetDriverDialectManager.class);
