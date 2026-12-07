@@ -310,6 +310,7 @@ public class KmsEncryptionUtility {
    */
   public void onConnectionClosed(Connection conn) {
     registeredConnections.remove(conn);
+    cleanup();
   }
 
   /**
@@ -346,6 +347,10 @@ public class KmsEncryptionUtility {
     }
 
     LOGGER.info(Messages.get("KmsEncryptionUtility.cleaningUp"));
+
+    if (metadataManager != null) {
+      metadataManager.shutdown();
+    }
 
     // Log final connection status
     if (independentDataSource != null) {

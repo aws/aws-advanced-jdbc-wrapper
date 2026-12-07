@@ -235,6 +235,41 @@ public class KmsEncryptionUtilityTest {
     return props;
   }
 
+  @Test
+  void cleanup_shutsDownMetadataManager() throws Exception {
+    final PluginService ps = mock(PluginService.class);
+    when(ps.getTargetDriverDialect()).thenReturn(mock(TargetDriverDialect.class));
+    final KmsEncryptionUtility util = new KmsEncryptionUtility(ps);
+    try (MockedConstruction<MetadataManager> mmMock = mockConstruction(MetadataManager.class);
+        MockedConstruction<KeyManager> ignored = mockConstruction(KeyManager.class)) {
+      util.initialize(props());
+      util.ensureInitializedWithConnection(mock(Connection.class));
+      final MetadataManager captured = mmMock.constructed().get(0);
+
+      util.cleanup();
+
+      verify(captured).shutdown();
+    }
+  }
+
+  @Test
+  void onConnectionClosed_shutsDownMetadataManager() throws Exception {
+    final PluginService ps = mock(PluginService.class);
+    when(ps.getTargetDriverDialect()).thenReturn(mock(TargetDriverDialect.class));
+    final KmsEncryptionUtility util = new KmsEncryptionUtility(ps);
+    final Connection conn = mock(Connection.class);
+    try (MockedConstruction<MetadataManager> mmMock = mockConstruction(MetadataManager.class);
+        MockedConstruction<KeyManager> ignored = mockConstruction(KeyManager.class)) {
+      util.initialize(props());
+      util.ensureInitializedWithConnection(conn);
+      final MetadataManager captured = mmMock.constructed().get(0);
+
+      util.onConnectionClosed(conn);
+
+      verify(captured).shutdown();
+    }
+  }
+
   private static Properties props() {
     final Properties props = new Properties();
     props.setProperty(EncryptionConfig.KMS_REGION.name, "us-east-1");
