@@ -230,15 +230,16 @@ public class KmsEncryptionUtility {
           // Initialize managers with PluginService. They are stored only once the metadata has
           // loaded: if it fails (for example the metadata tables do not exist yet), a later call
           // starts over instead of finding a manager whose metadata never loaded.
-          final KeyManager newKeyManager = new KeyManager(kmsClient, currentPluginService, config);
           newMetadataManager = new MetadataManager(currentPluginService, config);
           newMetadataManager.initialize();
 
           // If the caller did not set encryptionAllowedMasterKeyArns, derive the allow-list from
-          // the keys already in key_storage.
+          // the keys already in key_storage. KeyManager is created after so it enforces the
+          // final allow-list (derived or configured).
           if (!config.restrictsMasterKeys()) {
             config = deriveAllowListFromDatabase(config, newMetadataManager);
           }
+          final KeyManager newKeyManager = new KeyManager(kmsClient, currentPluginService, config);
 
           this.independentDataSource = newIndependentDataSource;
           this.keyManager = newKeyManager;

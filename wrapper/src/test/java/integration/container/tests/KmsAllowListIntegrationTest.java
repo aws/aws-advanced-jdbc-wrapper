@@ -168,7 +168,12 @@ public class KmsAllowListIntegrationTest {
     final Properties props = pluginProps();
     props.remove(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name);
 
-    final Exception e = assertThrows(Exception.class, () -> openPluginConnection(props));
+    // The plugin initializes lazily on the first statement; trigger it with a no-op query.
+    final Exception e = assertThrows(Exception.class, () -> {
+      try (Connection conn = openPluginConnection(props)) {
+        conn.prepareStatement("SELECT 1");
+      }
+    });
     assertTrue(causeChainContains(e, EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name + " is required"),
         "Expected the missing allow-list to be reported, got: " + e);
   }

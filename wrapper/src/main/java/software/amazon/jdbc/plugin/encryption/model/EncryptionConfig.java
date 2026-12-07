@@ -459,9 +459,8 @@ public class EncryptionConfig {
     b.encryptionMetadataSchema(base.encryptionMetadataSchema.toString());
     b.failOnUnmappedParameter(base.failOnUnmappedParameter);
     b.allowedMasterKeyArns(String.join(",", derivedArns));
-    // Re-derive region: use the already-resolved region from base as the "configured" value so
-    // the new ARNs get the same mismatch-warning treatment as a normal fromProperties() call.
-    b.kmsRegion(resolveKmsRegion(base.kmsRegion, b.allowedMasterKeyArns));
+    // Derive region from the ARNs themselves.
+    b.kmsRegion(resolveKmsRegion(null, b.allowedMasterKeyArns));
     return b.build();
   }
 
