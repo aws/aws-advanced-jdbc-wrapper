@@ -81,9 +81,10 @@ The AWS Advanced JDBC Wrapper also has a parameter, [`wrapperLoggerLevel`](#aws-
 >   the level stays in effect after that connection is closed. Anything logged before the first
 >   connection is opened, for instance while the driver is being loaded, uses the level the
 >   application has configured.
-> - **It only adjusts a `ConsoleHandler` attached to the root logger**, and only to make it more
->   detailed. No handler is added, and no other handler type is modified. If the application removed
->   or replaced the default handlers, this parameter may produce no visible output at all.
+> - **It does not configure any handlers.** The parameter controls the wrapper logger level on
+>   `software.amazon.jdbc`, but applications must separately configure their Java Util Logger
+>   handlers to accept detailed levels. If the handler level is less detailed, or if the application
+>   removed or replaced the default handlers, this parameter may produce no visible output at all.
 > - **It's not authoritative when a 3rd party logging library is used.** See
 >   [Using an External Logger](#using-an-external-logger) below.
 >
