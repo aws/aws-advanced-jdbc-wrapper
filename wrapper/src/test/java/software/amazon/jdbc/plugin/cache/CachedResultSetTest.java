@@ -49,10 +49,14 @@ import java.time.OffsetDateTime;
 import java.time.OffsetTime;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedList;
 import java.util.TimeZone;
+import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
@@ -345,11 +349,9 @@ public class CachedResultSetTest {
     when(mockResultSet.next()).thenReturn(true, false);
     when(mockResultSet.getObject(1)).thenReturn(new byte[]{1});
     final byte[] data = new CachedResultSet(mockResultSet).serializeIntoByteArray();
-    final CachedResultSet decoded = (CachedResultSet) CachedResultSet.deserializeFromByteArray(data);
-
-    final byte[] rawCell = decoded.rows.get(0).rawData[0];
-    // A serialized byte array ends with its four-byte array length and array contents.
-    java.nio.ByteBuffer.wrap(rawCell).putInt(rawCell.length - Integer.BYTES - 1, Integer.MAX_VALUE);
+    // The entry ends with the cell, and a serialized byte array ends with its length and contents.
+    java.nio.ByteBuffer.wrap(data).putInt(data.length - Integer.BYTES - 1, Integer.MAX_VALUE);
+    final ResultSet decoded = CachedResultSet.deserializeFromByteArray(data);
 
     assertTrue(decoded.next());
     assertThrows(SQLException.class, () -> decoded.getBytes(1));
@@ -465,6 +467,62 @@ public class CachedResultSetTest {
     // The row count alone represents all zero-column rows in both directions.
     assertTrue(source.rows.isEmpty());
     assertTrue(decoded.rows.isEmpty());
+  }
+
+  @Test
+  void test_cells_smaller_than_a_serialized_null_are_rejected() throws Exception {
+    final byte[][] zeroLengthCells = new byte[1000][];
+    Arrays.fill(zeroLengthCells, new byte[0]);
+    final byte[] cellWithoutStreamHeader = {0, 0, 0, 0, 0x70};
+    for (byte[] entry : new byte[][] {entryWithCells(zeroLengthCells), entryWithCells(cellWithoutStreamHeader)}) {
+      final SQLException error = assertThrows(
+          SQLException.class, () -> CachedResultSet.deserializeFromByteArray(entry));
+      assertEquals(Messages.get("CachedResultSet.invalidDimensions"), error.getMessage());
+    }
+  }
+
+  @Test
+  void test_only_array_backed_collections_are_deserialized() throws Exception {
+    final ArrayList<String> list = new ArrayList<>(Arrays.asList("a", null));
+    final HashMap<String, String> map = new HashMap<>();
+    map.put("k", null);
+    assertEquals(list, readCell(serialize(list)));
+    assertEquals(map, readCell(serialize(map)));
+    assertThrows(SQLException.class, () -> readCell(serialize(new LinkedList<>(list))));
+    assertThrows(SQLException.class, () -> readCell(serialize(new TreeSet<>(Arrays.asList("a")))));
+  }
+
+  // Writes a one-column cache entry with one row per serialized cell.
+  private byte[] entryWithCells(final byte[]... cells) throws SQLException, IOException {
+    final CachedResultSetMetaData metadata = new CachedResultSetMetaData(
+        new CachedResultSetMetaData.Field[] {new CachedResultSetMetaData.Field(mockResultSetMetadata, 1)});
+    try (ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+         ObjectOutputStream out = new ObjectOutputStream(bytes)) {
+      out.writeObject(metadata);
+      out.writeInt(cells.length);
+      for (byte[] cell : cells) {
+        out.writeInt(cell.length);
+        out.write(cell);
+      }
+      out.flush();
+      return bytes.toByteArray();
+    }
+  }
+
+  // Reads one serialized cell back through a cache entry.
+  private Object readCell(final byte[] serializedCell) throws SQLException, IOException {
+    final ResultSet decoded = CachedResultSet.deserializeFromByteArray(entryWithCells(serializedCell));
+    assertTrue(decoded.next());
+    return decoded.getObject(1);
+  }
+
+  private static byte[] serialize(final Object value) throws IOException {
+    try (ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+         ObjectOutputStream out = new ObjectOutputStream(bytes)) {
+      out.writeObject(value);
+      out.flush();
+      return bytes.toByteArray();
+    }
   }
 
   @Test
