@@ -921,4 +921,17 @@ public class RdsUtilsTests {
     assertNull(target.getRdsRegion(usEastRegionCluster + prefix));
     assertEquals(RdsUrlType.OTHER, target.identifyRdsType(usEastRegionCluster + prefix));
   }
+
+  @Test
+  public void testCachedMissesAreBounded() {
+    for (int i = 0; i < RdsUtils.MAX_CACHED_MISSES + 10; i++) {
+      assertFalse(target.isRdsDns("host-" + i + ".example.com"));
+      assertFalse(target.isRdsProxyEndpointDns("host-" + i + ".endpoint.example.com"));
+    }
+
+    assertEquals(RdsUtils.MAX_CACHED_MISSES, RdsUtils.rdsDnsMisses.size());
+    assertEquals(RdsUtils.MAX_CACHED_MISSES, RdsUtils.rdsProxyEndpointMisses.size());
+    assertFalse(target.isRdsDns("host-after-limit.example.com"));
+    assertTrue(target.isRdsDns(usEastRegionCluster));
+  }
 }

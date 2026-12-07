@@ -17,6 +17,7 @@
 package software.amazon.jdbc.util;
 
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -264,10 +265,15 @@ public class RdsUtils {
       RDS_PROXY_ENDPOINT_CHINA_DNS_PATTERN,
       RDS_PROXY_ENDPOINT_OLD_CHINA_DNS_PATTERN};
 
-  // One cache per pattern list, so a result is only ever read by lookups that use the same patterns. Hosts that
-  // match nothing are cached as HostMatch.NO_MATCH. The maps are unbounded.
+  // One cache per pattern list, so a result is only ever read by lookups that use the same patterns.
   private static final Map<String, HostMatch> rdsDnsMatches = new ConcurrentHashMap<>();
   private static final Map<String, HostMatch> rdsProxyEndpointMatches = new ConcurrentHashMap<>();
+
+  // Hosts that match nothing are cached too, but any host name can end up here, so each set stops growing at this
+  // size. A miss that is not cached is matched again, which gives the same result.
+  static final int MAX_CACHED_MISSES = 1000;
+  static final Set<String> rdsDnsMisses = ConcurrentHashMap.newKeySet();
+  static final Set<String> rdsProxyEndpointMisses = ConcurrentHashMap.newKeySet();
 
   private static final String ENDPOINT_LABEL = ".endpoint.";
   private static final String INSTANCE_GROUP = "instance";
@@ -577,23 +583,36 @@ public class RdsUtils {
   }
 
   private static HostMatch getRdsDnsMatch(final String host) {
-    return getHostMatch(rdsDnsMatches, host, RDS_DNS_PATTERNS);
+    return getHostMatch(rdsDnsMatches, rdsDnsMisses, host, RDS_DNS_PATTERNS);
   }
 
   private static HostMatch getRdsProxyEndpointMatch(final String host) {
-    return getHostMatch(rdsProxyEndpointMatches, host, RDS_PROXY_ENDPOINT_PATTERNS);
+    return getHostMatch(rdsProxyEndpointMatches, rdsProxyEndpointMisses, host, RDS_PROXY_ENDPOINT_PATTERNS);
   }
 
   private static HostMatch getHostMatch(
-      final Map<String, HostMatch> cache, final String host, final Pattern[] patterns) {
-    final @Nullable HostMatch cached = cache.get(host);
+      final Map<String, HostMatch> matches,
+      final Set<String> misses,
+      final String host,
+      final Pattern[] patterns) {
+    final @Nullable HostMatch cached = matches.get(host);
     if (cached != null) {
       return cached;
+    }
+    if (misses.contains(host)) {
+      return HostMatch.NO_MATCH;
     }
     // Match outside the map so the regular expressions don't run while holding a ConcurrentHashMap bin lock.
     // Matching is deterministic, so a concurrent caller computing the same result is harmless.
     final HostMatch match = findMatch(host, patterns);
-    final @Nullable HostMatch existing = cache.putIfAbsent(host, match);
+    if (match == HostMatch.NO_MATCH) {
+      // The size check and the add are not atomic, so concurrent callers can overshoot the limit by a few entries.
+      if (misses.size() < MAX_CACHED_MISSES) {
+        misses.add(host);
+      }
+      return match;
+    }
+    final @Nullable HostMatch existing = matches.putIfAbsent(host, match);
     return existing == null ? match : existing;
   }
 
@@ -652,6 +671,8 @@ public class RdsUtils {
   public static void clearCache() {
     rdsDnsMatches.clear();
     rdsProxyEndpointMatches.clear();
+    rdsDnsMisses.clear();
+    rdsProxyEndpointMisses.clear();
   }
 
   public static void setPrepareHostFunc(final Function<String, String> func) {
