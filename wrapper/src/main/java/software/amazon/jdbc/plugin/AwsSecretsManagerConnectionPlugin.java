@@ -642,7 +642,7 @@ public class AwsSecretsManagerConnectionPlugin extends AbstractConnectionPlugin 
           () -> Messages.get(
               "AwsSecretsManagerConnectionPlugin.endpointOverrideInvalidConnection",
               new Object[] {exception.getMessage()}));
-      throw SqlExceptionFactory.create(SqlState.INVALID_AUTHORIZATION_SPECIFICATION,
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR,
           Messages.get("AwsSecretsManagerConnectionPlugin.endpointOverrideInvalidConnection",
               new Object[] {exception.getMessage()}), exception);
     } catch (Exception exception) {

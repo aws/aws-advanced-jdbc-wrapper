@@ -19,6 +19,7 @@ package software.amazon.jdbc.plugin;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -414,6 +415,36 @@ public class AwsSecretsManagerConnectionPluginTest {
             "AwsSecretsManagerConnectionPlugin.failedToFetchDbCredentials"));
     verify(mockStorageService, never()).set(any(), any());
     verify(this.mockSecretsManagerClient).getSecretValue(this.mockGetValueRequest);
+    verify(this.connectFunc, never()).call();
+  }
+
+  @Test
+  public void testEndpointConnectionFailureUsesGeneralErrorSqlState() throws SQLException {
+    final SdkClientException endpointException = SdkClientException.create("endpoint unavailable");
+    final AwsSecretsManagerConnectionPlugin endpointFailurePlugin = new AwsSecretsManagerConnectionPlugin(
+        mockServicesContainer,
+        TEST_PROPS,
+        (host, region) -> {
+          throw endpointException;
+        },
+        (id) -> mockGetValueRequest);
+
+    final SQLException exception = assertThrows(
+        SQLException.class,
+        () -> endpointFailurePlugin.connect(
+            TEST_PG_PROTOCOL,
+            TEST_HOSTSPEC,
+            TEST_PROPS,
+            true,
+            this.connectFunc));
+
+    assertEquals("HY000", exception.getSQLState());
+    assertEquals(
+        Messages.get(
+            "AwsSecretsManagerConnectionPlugin.endpointOverrideInvalidConnection",
+            new Object[] {endpointException.getMessage()}),
+        exception.getMessage());
+    assertSame(endpointException, exception.getCause());
     verify(this.connectFunc, never()).call();
   }
 

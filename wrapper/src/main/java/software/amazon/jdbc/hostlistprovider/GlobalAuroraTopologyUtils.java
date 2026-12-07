@@ -76,7 +76,10 @@ public class GlobalAuroraTopologyUtils extends AuroraTopologyUtils {
 
       return this.verifyWriter(this.getHosts(rs, initialHostSpec, instanceTemplatesByRegion));
     } catch (final SQLSyntaxErrorException e) {
-      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("TopologyUtils.invalidQuery"), e);
+      throw SqlExceptionFactory.create(
+          SqlState.GENERAL_ERROR,
+          Messages.get("TopologyUtils.invalidQuery", new Object[] {e.getMessage()}),
+          e);
     } finally {
       if (timeoutChanged && !conn.isClosed()) {
         conn.setNetworkTimeout(networkTimeoutExecutor, originalNetworkTimeout);

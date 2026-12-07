@@ -35,6 +35,7 @@ import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import software.amazon.jdbc.hostavailability.HostAvailability;
 import software.amazon.jdbc.hostavailability.SimpleHostAvailabilityStrategy;
+import software.amazon.jdbc.util.Messages;
 
 
 class WeightedRandomHostSelectorTests {
@@ -103,6 +104,24 @@ class WeightedRandomHostSelectorTests {
     );
     assertThrows(SQLException.class,
         () -> hostSelector.getHost(eligibleHostsList, HostRole.WRITER, props));
+  }
+
+  @Test
+  void testGetHost_outOfRangeWeightUsesWeightedRandomMessage() {
+    final HostSelector hostSelector = new WeightedRandomHostSelector();
+    final Properties props = new Properties();
+    props.setProperty(WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS.name, "instance-1:999999999999999999999");
+    final List<HostSpec> eligibleHostsList = Collections.singletonList(
+        new HostSpecBuilder(new SimpleHostAvailabilityStrategy()).host("instance-1").role(HostRole.WRITER)
+            .availability(HostAvailability.AVAILABLE).build());
+
+    final SQLException exception = assertThrows(
+        SQLException.class,
+        () -> hostSelector.getHost(eligibleHostsList, HostRole.WRITER, props));
+
+    assertEquals("HY024", exception.getSQLState());
+    assertEquals(Messages.get("HostSelector.weightedRandomInvalidHostWeightPairs"), exception.getMessage());
+    assertEquals(NumberFormatException.class, exception.getCause().getClass());
   }
 
   /**

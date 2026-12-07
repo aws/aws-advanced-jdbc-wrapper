@@ -16,8 +16,10 @@
 
 package software.amazon.jdbc.plugin.staledns;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
@@ -151,6 +153,35 @@ public class AuroraStaleDnsHelperTest {
     verify(mockConnection).close();
     // Stale DNS triggers a force refresh, not a regular refresh.
     verify(pluginService).forceRefreshHostList();
+  }
+
+  @Test
+  void test_getVerifiedConnection_usesGeneralError_whenCurrentWriterIsNotAllowed()
+      throws SQLException {
+    final HostSpec writerHost = hostSpec(WRITER_INSTANCE_DNS, HostRole.WRITER);
+    final List<HostSpec> hosts = Arrays.asList(
+        writerHost,
+        hostSpec(READER_INSTANCE_DNS, HostRole.READER));
+    final List<HostSpec> allowedHosts = Arrays.asList(
+        hostSpec(READER_INSTANCE_DNS, HostRole.READER));
+
+    when(pluginService.getAllHosts()).thenReturn(hosts);
+    when(pluginService.getHosts()).thenReturn(allowedHosts);
+    when(pluginService.getHostRole(mockConnection)).thenReturn(HostRole.READER);
+
+    final AuroraStaleDnsHelper helper = new AuroraStaleDnsHelper(pluginService);
+
+    final SQLException exception = assertThrows(
+        SQLException.class,
+        () -> helper.getVerifiedConnection(
+            false,
+            hostListProviderService,
+            hostSpec(WRITER_CLUSTER_DNS, HostRole.WRITER),
+            new Properties(),
+            () -> mockConnection));
+
+    assertEquals("HY000", exception.getSQLState());
+    verify(pluginService, never()).connect(any(HostSpec.class), any(Properties.class));
   }
 
   /**

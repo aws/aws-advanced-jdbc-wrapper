@@ -163,7 +163,7 @@ public class AuroraStaleDnsHelper {
 
       final List<HostSpec> allowedHosts = this.pluginService.getHosts();
       if (!Utils.containsHostAndPort(allowedHosts, writerHost.getHostAndPort())) {
-        throw SqlExceptionFactory.create(SqlState.CONNECTION_UNABLE_TO_CONNECT,
+        throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR,
             Messages.get("AuroraStaleDnsHelper.currentWriterNotAllowed",
                 new Object[] {
                     writerHost.getHostAndPort(),

@@ -127,7 +127,7 @@ public class HostMonitorServiceV3Impl implements StateSnapshotProvider {
       this.coreMonitorService.stopAndRemove(HostMonitorV3Impl.class, key, monitor);
       monitor = this.getMonitor(hostSpec, key);
       if (!monitor.register(slot)) {
-        throw SqlExceptionFactory.create(SqlState.CONNECTION_UNABLE_TO_CONNECT,
+        throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR,
             Messages.get("HostMonitorServiceV3Impl.monitorStopped", new Object[] {hostSpec.getHost()}));
       }
     }

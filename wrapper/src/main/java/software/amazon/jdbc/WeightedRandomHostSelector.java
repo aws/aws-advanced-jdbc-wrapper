@@ -189,7 +189,7 @@ public class WeightedRandomHostSelector implements HostSelector {
         } catch (NumberFormatException e) {
           throw SqlExceptionFactory.create(
               SqlState.INVALID_ATTRIBUTE_VALUE,
-              Messages.get("HostSelector.roundRobinInvalidHostWeightPairs"),
+              Messages.get("HostSelector.weightedRandomInvalidHostWeightPairs"),
               e);
         }
       }
