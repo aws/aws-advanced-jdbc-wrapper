@@ -51,37 +51,36 @@ public class KmsEncryptionUtilityTest {
   }
 
   @Test
-  void initialize_succeedsWithoutAnAllowList_butFirstConnectionFails() throws Exception {
-    // initialize() no longer fails immediately when the allow-list is absent; the error is deferred
-    // to the first connection attempt, where the plugin queries key_storage and fails when the table
-    // is empty (the mock returns an empty set by default).
-    assertDoesNotThrow(() -> utility.initialize(props()));
-
-    try (MockedConstruction<MetadataManager> metadataManagers = mockConstruction(MetadataManager.class);
-        MockedConstruction<KeyManager> keyManagers = mockConstruction(KeyManager.class)) {
-      final Connection connection = mock(Connection.class);
-      final SQLException e = assertThrows(SQLException.class,
-          () -> utility.ensureInitializedWithConnection(connection));
-      assertTrue(e.getMessage().contains(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name),
-          e.getMessage());
+  void initialize_succeedsWithoutAnAllowList_andFirstConnectionAlsoSucceeds() throws Exception {
+    // When ALLOWED_MASTER_KEY_ARNS is not set, the plugin accepts any key (backward compatible
+    // with pre-4.8.0 deployments). initialize() and the first connection both succeed.
+    final PluginService pluginService = mock(PluginService.class);
+    when(pluginService.getTargetDriverDialect()).thenReturn(mock(TargetDriverDialect.class));
+    final KmsEncryptionUtility noList = new KmsEncryptionUtility(pluginService);
+    try (MockedConstruction<MetadataManager> ignored1 = mockConstruction(MetadataManager.class);
+        MockedConstruction<KeyManager> ignored2 = mockConstruction(KeyManager.class)) {
+      assertDoesNotThrow(() -> noList.initialize(props()));
+      assertDoesNotThrow(() -> noList.ensureInitializedWithConnection(mock(Connection.class)));
+    } finally {
+      noList.cleanup();
     }
   }
 
   @ParameterizedTest
   @ValueSource(strings = {"", " ", " , "})
-  void initialize_succeedsWithABlankAllowList_butFirstConnectionFails(String allowList) throws Exception {
-    // A blank allow-list is treated as "not set" and triggers the same deferred derivation path.
+  void initialize_succeedsWithABlankAllowList_andFirstConnectionAlsoSucceeds(String allowList) throws Exception {
+    // A blank allow-list is treated as "not set": the plugin accepts any key.
+    final PluginService pluginService = mock(PluginService.class);
+    when(pluginService.getTargetDriverDialect()).thenReturn(mock(TargetDriverDialect.class));
+    final KmsEncryptionUtility noList = new KmsEncryptionUtility(pluginService);
     final Properties props = props();
     props.setProperty(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name, allowList);
-    assertDoesNotThrow(() -> utility.initialize(props));
-
-    try (MockedConstruction<MetadataManager> metadataManagers = mockConstruction(MetadataManager.class);
-        MockedConstruction<KeyManager> keyManagers = mockConstruction(KeyManager.class)) {
-      final Connection connection = mock(Connection.class);
-      final SQLException e = assertThrows(SQLException.class,
-          () -> utility.ensureInitializedWithConnection(connection));
-      assertTrue(e.getMessage().contains(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name),
-          e.getMessage());
+    try (MockedConstruction<MetadataManager> ignored1 = mockConstruction(MetadataManager.class);
+        MockedConstruction<KeyManager> ignored2 = mockConstruction(KeyManager.class)) {
+      assertDoesNotThrow(() -> noList.initialize(props));
+      assertDoesNotThrow(() -> noList.ensureInitializedWithConnection(mock(Connection.class)));
+    } finally {
+      noList.cleanup();
     }
   }
 

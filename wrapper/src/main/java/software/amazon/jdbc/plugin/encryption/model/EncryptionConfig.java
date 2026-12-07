@@ -64,8 +64,7 @@ public class EncryptionConfig {
           "encryptionAllowedMasterKeyArns",
           null,
           "Comma-separated list of the KMS master keys the KMS encryption plugin may use. When not set, "
-              + "the plugin derives the list from key_storage at first connection and logs a warning; set "
-              + "this property explicitly to avoid the warning. Each entry must match a "
+              + "the plugin accepts any master key recorded in key_storage. Each entry must match a "
               + "key_storage.master_key_arn value exactly; a stored data key that names any other master "
               + "key (or none) is refused before KMS is called.");
 
@@ -219,9 +218,8 @@ public class EncryptionConfig {
   }
 
   /**
-   * Whether only the listed master keys may be used. An empty allow-list places no restriction,
-   * which is acceptable for the key management utility; the plugin derives the list from
-   * key_storage at first connection when it is empty.
+   * Whether only the listed master keys may be used. An empty allow-list places no restriction:
+   * the plugin accepts any master key recorded in key_storage.
    *
    * @return true when an allow-list is configured
    */
@@ -437,31 +435,6 @@ public class EncryptionConfig {
       throw new IllegalStateException(property.name + " has no default");
     }
     return defaultValue;
-  }
-
-  /**
-   * Returns a copy of {@code base} with the allow-list replaced by {@code derivedArns} and the
-   * KMS region re-derived from those ARNs (or kept if already set). Used by
-   * {@code KmsEncryptionUtility} when deriving the allow-list from {@code key_storage}.
-   */
-  public static EncryptionConfig withDerivedAllowList(
-      EncryptionConfig base, java.util.Collection<String> derivedArns) {
-    Builder b = builder();
-    b.cacheEnabled(base.cacheEnabled);
-    b.cacheExpirationMinutes(base.cacheExpirationMinutes);
-    b.maxRetries(base.maxRetries);
-    b.retryBackoffBase(base.retryBackoffBase);
-    b.auditLoggingEnabled(base.auditLoggingEnabled);
-    b.dataKeyCacheEnabled(base.dataKeyCacheEnabled);
-    b.dataKeyCacheMaxSize(base.dataKeyCacheMaxSize);
-    b.dataKeyCacheExpiration(base.dataKeyCacheExpiration);
-    b.metadataRefreshInterval(base.metadataRefreshInterval);
-    b.encryptionMetadataSchema(base.encryptionMetadataSchema.toString());
-    b.failOnUnmappedParameter(base.failOnUnmappedParameter);
-    b.allowedMasterKeyArns(String.join(",", derivedArns));
-    // Derive region from the ARNs themselves.
-    b.kmsRegion(resolveKmsRegion(null, b.allowedMasterKeyArns));
-    return b.build();
   }
 
   public static Builder builder() {

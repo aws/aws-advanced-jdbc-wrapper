@@ -154,28 +154,17 @@ public class KmsAllowListIntegrationTest {
   }
 
   @TestTemplate
-  void test01WithEmptyKeyStorage_pluginFailsWithoutAllowList() throws Exception {
-    // When key_storage has no rows the plugin cannot derive an allow-list and must fail.
-    // Skip this test if key_storage already holds rows from a previous run: in that case the
-    // plugin would succeed, which is correct behaviour but not what this test covers.
-    try (Connection conn = openPlainConnection();
-        PreparedStatement stmt = conn.prepareStatement(
-            "SELECT 1 FROM " + METADATA_SCHEMA + ".key_storage LIMIT 1");
-        ResultSet rs = stmt.executeQuery()) {
-      assumeTrue(!rs.next(), "key_storage is not empty; skipping empty-key-storage assertion");
-    }
+  void test01WithoutAllowList_pluginAcceptsAnyKey() throws Exception {
+    // When ALLOWED_MASTER_KEY_ARNS is not set, the plugin accepts any key in key_storage.
+    final String table = "kms_allow_nolist_" + randomHex(6);
+    tables.add(table);
+    createEncryptedTable(table);
 
     final Properties props = pluginProps();
     props.remove(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name);
 
-    // The plugin initializes lazily on the first statement; trigger it with a no-op query.
-    final Exception e = assertThrows(Exception.class, () -> {
-      try (Connection conn = openPluginConnection(props)) {
-        conn.prepareStatement("SELECT 1");
-      }
-    });
-    assertTrue(causeChainContains(e, EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name + " is required"),
-        "Expected the missing allow-list to be reported, got: " + e);
+    insert(openPluginConnection(props), table, "Alice", "111-11-1111");
+    assertEquals("111-11-1111", readSsn(openPluginConnection(props), table, "Alice"));
   }
 
   @TestTemplate

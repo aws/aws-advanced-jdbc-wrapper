@@ -141,8 +141,6 @@ public class KmsEncryptionUtility {
       // Load and validate configuration
       this.config = loadConfiguration(properties);
       config.validate();
-      // Allow-list is validated after the first DB connection so that, when it is absent,
-      // we can derive it from key_storage.
 
       // Initialize AWS KMS client
       this.kmsClient = createKmsClient(config);
@@ -160,34 +158,6 @@ public class KmsEncryptionUtility {
       LOGGER.severe(() -> Messages.get("KmsEncryptionUtility.initFailed", new Object[]{e.getMessage()}));
       throw new SQLException(
           Messages.get("KmsEncryptionUtility.pluginInitFailed", new Object[]{e.getMessage(), e}));
-    }
-  }
-
-  /**
-   * Derives the master key allow-list from the keys already stored in {@code key_storage} when
-   * {@code encryptionAllowedMasterKeyArns} was not configured. The plugin treats the existing keys
-   * as implicitly allowed and logs a warning.
-   *
-   * <p>If key_storage has no keys yet (a fresh deployment), there is nothing to derive — the
-   * allow-list stays empty and the plugin fails with the same "set encryptionAllowedMasterKeyArns"
-   * message it would have shown at startup.
-   */
-  private EncryptionConfig deriveAllowListFromDatabase(
-      EncryptionConfig currentConfig, MetadataManager newMetadataManager) throws SQLException {
-    try {
-      final java.util.Set<String> arns = newMetadataManager.fetchAllMasterKeyArns();
-      if (arns.isEmpty()) {
-        // No keys in the database yet — cannot derive; require explicit config.
-        throw new IllegalArgumentException(
-            Messages.get("KmsEncryptionUtility.allowListRequired",
-                new Object[]{EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name}));
-      }
-      LOGGER.warning(() -> Messages.get("KmsEncryptionUtility.allowListDerived",
-          new Object[]{EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name, arns.size()}));
-      return EncryptionConfig.withDerivedAllowList(currentConfig, arns);
-    } catch (software.amazon.jdbc.plugin.encryption.metadata.MetadataException e) {
-      throw new SQLException(
-          Messages.get("KmsEncryptionUtility.allowListDeriveFailed", new Object[]{e.getMessage(), e}));
     }
   }
 
@@ -230,16 +200,9 @@ public class KmsEncryptionUtility {
           // Initialize managers with PluginService. They are stored only once the metadata has
           // loaded: if it fails (for example the metadata tables do not exist yet), a later call
           // starts over instead of finding a manager whose metadata never loaded.
+          final KeyManager newKeyManager = new KeyManager(kmsClient, currentPluginService, config);
           newMetadataManager = new MetadataManager(currentPluginService, config);
           newMetadataManager.initialize();
-
-          // If the caller did not set encryptionAllowedMasterKeyArns, derive the allow-list from
-          // the keys already in key_storage. KeyManager is created after so it enforces the
-          // final allow-list (derived or configured).
-          if (!config.restrictsMasterKeys()) {
-            config = deriveAllowListFromDatabase(config, newMetadataManager);
-          }
-          final KeyManager newKeyManager = new KeyManager(kmsClient, currentPluginService, config);
 
           this.independentDataSource = newIndependentDataSource;
           this.keyManager = newKeyManager;
