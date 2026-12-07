@@ -59,8 +59,11 @@ public class NodeResponseTimeMonitor extends AbstractMonitor implements EventSub
   private static final String MONITORING_PROPERTY_PREFIX = "frt-";
   private static final int TERMINATION_TIMEOUT_SEC = 5;
   private static final int NUM_OF_MEASURES = 5;
+  protected static final int DEFAULT_CONNECT_TIMEOUT_MS = 5000;
+  protected static final int DEFAULT_SOCKET_TIMEOUT_MS = 5000;
 
   private final int intervalMs;
+  private final int responseMeasurementTimeoutSec;
   private final @NonNull HostSpec hostSpec;
 
   private final AtomicBoolean stopped = new AtomicBoolean(false);
@@ -96,6 +99,11 @@ public class NodeResponseTimeMonitor extends AbstractMonitor implements EventSub
     this.hostSpec = hostSpec;
     this.props = props;
     this.intervalMs = intervalMs;
+    final int responseMeasurementTimeoutMs =
+        FastestResponseStrategyPlugin.RESPONSE_MEASUREMENT_TIMEOUT_MILLIS.getInteger(props);
+    this.responseMeasurementTimeoutSec = responseMeasurementTimeoutMs == 0
+        ? 0
+        : Math.max(1, (int) TimeUnit.MILLISECONDS.toSeconds(responseMeasurementTimeoutMs));
     this.telemetryFactory = this.pluginService.getTelemetryFactory();
     this.monitoringConn = new AtomicConnection(
         this, PropertyDefinition.LOG_UNCLOSED_CONNECTIONS.getBoolean(props));
@@ -123,6 +131,18 @@ public class NodeResponseTimeMonitor extends AbstractMonitor implements EventSub
               monitoringConnProperties.remove(p);
             });
 
+    // The monitoring connection is not watched by any failure-detection plugin, so without these a
+    // node that stops answering blocks this monitor for the OS TCP timeout. Same defaults as the
+    // topology monitor; explicit values, including 'frt-' prefixed ones, take precedence.
+    if (PropertyDefinition.SOCKET_TIMEOUT.getString(this.monitoringConnProperties) == null) {
+      PropertyDefinition.SOCKET_TIMEOUT.set(
+          this.monitoringConnProperties, String.valueOf(DEFAULT_SOCKET_TIMEOUT_MS));
+    }
+    if (PropertyDefinition.CONNECT_TIMEOUT.getString(this.monitoringConnProperties) == null) {
+      PropertyDefinition.CONNECT_TIMEOUT.set(
+          this.monitoringConnProperties, String.valueOf(DEFAULT_CONNECT_TIMEOUT_MS));
+    }
+
     // Report current response time (in milliseconds) to telemetry engine.
     // Report -1 if response time couldn't be measured.
     this.responseTimeMsGauge = telemetryFactory.createGauge(
@@ -137,6 +157,21 @@ public class NodeResponseTimeMonitor extends AbstractMonitor implements EventSub
 
   public @NonNull HostSpec getHostSpec() {
     return this.hostSpec;
+  }
+
+  // For testing purposes.
+  @NonNull Properties getMonitoringConnProperties() {
+    return this.monitoringConnProperties;
+  }
+
+  // For testing purposes.
+  void setMonitoringConnection(final @NonNull Connection connection) {
+    this.monitoringConn.set(connection);
+  }
+
+  // For testing purposes.
+  @Nullable Connection getMonitoringConnection() {
+    return this.monitoringConn.get();
   }
 
   // The method is for testing purposes.
@@ -159,34 +194,7 @@ public class NodeResponseTimeMonitor extends AbstractMonitor implements EventSub
 
         final Connection copyConnection = this.monitoringConn.get();
         if (copyConnection != null) {
-
-          long responseTimeSum = 0;
-          int count = 0;
-          for (int i = 0; i < NUM_OF_MEASURES; i++) {
-            if (this.stopped.get()) {
-              break;
-            }
-            long startTime = this.getCurrentTime();
-            if (this.pluginService.getTargetDriverDialect().ping(copyConnection)) {
-              long responseTime = this.getCurrentTime() - startTime;
-              responseTimeSum += responseTime;
-              count++;
-            }
-          }
-
-          if (count > 0) {
-            this.responseTime.set((int) TimeUnit.NANOSECONDS.toMillis(responseTimeSum / count));
-            this.servicesContainer.getStorageService().set(this.hostSpec.getUrl(),
-                new ResponseTimeHolder(this.hostSpec.getUrl(), this.responseTime.get()));
-          } else {
-            this.responseTime.set(Integer.MAX_VALUE);
-            this.servicesContainer.getStorageService().remove(ResponseTimeHolder.class, this.hostSpec.getUrl());
-          }
-          this.checkTimestamp.set(this.getCurrentTime());
-
-          LOGGER.finest(() -> Messages.get(
-              "NodeResponseTimeMonitor.responseTime",
-              new Object[] {this.hostSpec.getHost(), this.responseTime.get()}));
+          this.measureResponseTime(copyConnection);
         }
 
         TimeUnit.MILLISECONDS.sleep(this.intervalMs);
@@ -214,6 +222,45 @@ public class NodeResponseTimeMonitor extends AbstractMonitor implements EventSub
         telemetryContext.closeContext();
       }
     }
+  }
+
+  void measureResponseTime(final @NonNull Connection connection) {
+    long responseTimeSum = 0;
+    int count = 0;
+    boolean measurementFailed = false;
+
+    for (int i = 0; i < NUM_OF_MEASURES; i++) {
+      if (this.stopped.get()) {
+        break;
+      }
+
+      final long startTime = this.getCurrentTime();
+      if (!this.pluginService.getTargetDriverDialect().ping(
+          connection, this.responseMeasurementTimeoutSec)) {
+        measurementFailed = true;
+        this.monitoringConn.compareAndSet(connection, null);
+        break;
+      }
+
+      responseTimeSum += this.getCurrentTime() - startTime;
+      count++;
+    }
+
+    if (!measurementFailed && count > 0) {
+      this.responseTime.set((int) TimeUnit.NANOSECONDS.toMillis(responseTimeSum / count));
+      this.servicesContainer.getStorageService().set(
+          this.hostSpec.getUrl(),
+          new ResponseTimeHolder(this.hostSpec.getUrl(), this.responseTime.get()));
+    } else {
+      this.responseTime.set(Integer.MAX_VALUE);
+      this.servicesContainer.getStorageService().remove(
+          ResponseTimeHolder.class, this.hostSpec.getUrl());
+    }
+    this.checkTimestamp.set(this.getCurrentTime());
+
+    LOGGER.finest(() -> Messages.get(
+        "NodeResponseTimeMonitor.responseTime",
+        new Object[] {this.hostSpec.getHost(), this.responseTime.get()}));
   }
 
   private void openConnection() {
@@ -268,6 +315,7 @@ public class NodeResponseTimeMonitor extends AbstractMonitor implements EventSub
     List<Pair<String, Object>> state = new ArrayList<>();
     PropertyUtils.addSnapshotState(state, "monitoringConnProperties", this.monitoringConnProperties);
     state.add(Pair.create("intervalMs", this.intervalMs));
+    state.add(Pair.create("responseMeasurementTimeoutSec", this.responseMeasurementTimeoutSec));
     state.add(Pair.create("stopped", this.stopped.get()));
     state.add(Pair.create("responseTime", this.responseTime.get()));
     Connection conn = this.monitoringConn.get();

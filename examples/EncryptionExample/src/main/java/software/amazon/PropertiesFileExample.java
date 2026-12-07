@@ -34,6 +34,9 @@ public class PropertiesFileExample {
 
   public static void main(String[] args) {
     try {
+      // Create test_users with its encrypted columns, if it does not exist yet
+      AwsWrapperEncryptionExample.prepareEncryptedTable();
+
       // Load properties from file
       Properties properties = loadPropertiesFromFile("example-jdbc-wrapper.properties");
 
@@ -93,9 +96,6 @@ public class PropertiesFileExample {
 
     try (Connection connection = dataSource.getConnection()) {
 
-      // Create test table
-      createTestTable(connection);
-
       // Insert encrypted data
       insertTestData(connection);
 
@@ -103,23 +103,6 @@ public class PropertiesFileExample {
       queryTestData(connection);
 
       LOGGER.info("Encrypted operations completed successfully");
-    }
-  }
-
-  /** Creates a test table for demonstration. */
-  private static void createTestTable(Connection connection) throws SQLException {
-    String createTableSql =
-        "CREATE TABLE IF NOT EXISTS test_users ("
-            + "id SERIAL PRIMARY KEY, "
-            + "name VARCHAR(100) NOT NULL, "
-            + "email VARCHAR(100), "
-            + "ssn VARCHAR(20), "
-            + "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP"
-            + ")";
-
-    try (PreparedStatement stmt = connection.prepareStatement(createTableSql)) {
-      stmt.executeUpdate();
-      LOGGER.finest(() -> "Test table created or already exists");
     }
   }
 
@@ -154,7 +137,11 @@ public class PropertiesFileExample {
         LOGGER.info(
             () ->
                 String.format(
-                    "Retrieved user %s: Name=%s, Email=%s, SSN=%s", id, name, email, ssn));
+                    "Retrieved user %s: Name=%s, Email=%s, SSN=%s",
+                    id,
+                    name,
+                    AwsWrapperEncryptionExample.maskValue(email),
+                    AwsWrapperEncryptionExample.maskValue(ssn)));
       }
     }
   }

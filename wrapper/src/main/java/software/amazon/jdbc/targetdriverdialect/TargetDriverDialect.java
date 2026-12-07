@@ -19,6 +19,7 @@ package software.amazon.jdbc.targetdriverdialect;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.util.Collections;
 import java.util.Optional;
@@ -90,6 +91,19 @@ public interface TargetDriverDialect {
    * @return True, if operation is succeeded. False, otherwise.
    */
   boolean ping(final @NonNull Connection connection);
+
+  /**
+   * Attempts to communicate with a database node within the requested timeout. Dialects that do
+   * not support a configurable ping timeout retain their existing {@link #ping(Connection)}
+   * behavior.
+   *
+   * @param connection the database connection to a node to ping.
+   * @param timeoutSec timeout in seconds; zero means no timeout.
+   * @return {@code true} if the operation succeeds; {@code false} otherwise.
+   */
+  default boolean ping(final @NonNull Connection connection, final int timeoutSec) {
+    return this.ping(connection);
+  }
 
   Set<String> getAllowedOnConnectionMethodNames();
 
@@ -186,6 +200,22 @@ public interface TargetDriverDialect {
       throws SQLException;
 
   byte @Nullable [] getEncryptedBytes(final @NonNull ResultSet rs, Object columnRef) throws SQLException;
+
+  /**
+   * Returns the name of the table column that a result set column reads, ignoring any column alias.
+   *
+   * <p>For a column that is not a direct reference to a table column, such as an expression, some
+   * drivers return {@code null} or an empty string and others return the column label. Callers must
+   * also check that {@link ResultSetMetaData#getTableName(int)} is not empty before treating the
+   * result as a table column.
+   *
+   * @param metaData the result set metadata
+   * @param column   the column index, starting at 1
+   * @return the base column name; see above for columns that are not table columns
+   * @throws SQLException if the metadata cannot be read
+   */
+  @Nullable String getBaseColumnName(final @NonNull ResultSetMetaData metaData, int column)
+      throws SQLException;
 
   /**
    * Allows each target driver dialect to perform last-minute adjustments to the wrapper's

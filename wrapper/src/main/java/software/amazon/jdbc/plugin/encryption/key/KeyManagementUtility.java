@@ -43,7 +43,9 @@ import software.amazon.awssdk.services.kms.model.DescribeKeyResponse;
 import software.amazon.awssdk.services.kms.model.KeySpec;
 import software.amazon.awssdk.services.kms.model.KeyState;
 import software.amazon.awssdk.services.kms.model.KeyUsageType;
+import software.amazon.jdbc.plugin.encryption.EncryptionSql;
 import software.amazon.jdbc.plugin.encryption.KmsEncryptionConnectionPlugin;
+import software.amazon.jdbc.plugin.encryption.logging.Sanitizer;
 import software.amazon.jdbc.plugin.encryption.metadata.MetadataException;
 import software.amazon.jdbc.plugin.encryption.metadata.MetadataManager;
 import software.amazon.jdbc.plugin.encryption.model.ColumnEncryptionConfig;
@@ -58,6 +60,16 @@ import software.amazon.jdbc.util.Messages;
  * Utility class providing administrative functions for key management operations. This class offers
  * high-level methods for creating master keys, setting up encryption for tables/columns, rotating
  * keys, and managing the encryption lifecycle.
+ *
+ * <p>Unlike the plugin, this utility does not require {@code encryptionAllowedMasterKeyArns}, so a
+ * new master key can be created and put to use in the same program. When the allow-list is
+ * configured on the {@link KeyManager}'s {@link EncryptionConfig}, it is enforced here too, so data
+ * keys can only be generated or decrypted under listed master keys. Without it, the rotate methods
+ * must be told which master key to rotate onto, since keeping the current one would mean trusting
+ * the ARN recorded in {@code key_storage}, and {@link #reencryptRemainingRows} refuses to run,
+ * since it re-encrypts into the column's current key as recorded there. Either way, add every
+ * master key a column uses to the application's allow-list, or the plugin will refuse to read or
+ * write that column.
  */
 public class KeyManagementUtility {
 
@@ -71,6 +83,20 @@ public class KeyManagementUtility {
 
   /** Longest identifier accepted for re-encryption, and the MySQL limit for user variable names. */
   private static final int MAX_IDENTIFIER_LENGTH = 64;
+
+  /**
+   * PostgreSQL only. Reads the primary key column's type, as a domain's base type when it is a
+   * domain, and whether that type is built in.
+   */
+  private static final String SELECT_PG_PRIMARY_KEY_TYPE_SQL =
+      "SELECT pg_catalog.format_type(a.atttypid, a.atttypmod) AS type_name, "
+          + "(CASE WHEN t.typtype OPERATOR(pg_catalog.=) 'd' THEN bt.typnamespace ELSE t.typnamespace END) "
+          + "OPERATOR(pg_catalog.=) 'pg_catalog'::pg_catalog.regnamespace::pg_catalog.oid AS built_in "
+          + "FROM pg_catalog.pg_attribute a "
+          + "JOIN pg_catalog.pg_type t ON t.oid OPERATOR(pg_catalog.=) a.atttypid "
+          + "LEFT JOIN pg_catalog.pg_type bt ON bt.oid OPERATOR(pg_catalog.=) t.typbasetype "
+          + "WHERE a.attrelid OPERATOR(pg_catalog.=) pg_catalog.to_regclass(?::pg_catalog.text)::pg_catalog.oid "
+          + "AND a.attname OPERATOR(pg_catalog.=) ?::pg_catalog.name AND NOT a.attisdropped";
 
   private final EncryptionService encryptionService = new EncryptionService();
   private final KeyManager keyManager;
@@ -108,6 +134,61 @@ public class KeyManagementUtility {
     this.connection = Objects.requireNonNull(connection, "Connection cannot be null");
     this.kmsClient = Objects.requireNonNull(kmsClient, "KmsClient cannot be null");
     this.config = Objects.requireNonNull(config, "EncryptionConfig cannot be null");
+  }
+
+  // Keeping the current master key means reusing the ARN recorded in key_storage, which is only
+  // safe when there is an allow-list to check it against. The allow-list is read from the
+  // KeyManager's config because that is the one enforced on every KMS call.
+  private void requireTargetMasterKey(final @Nullable String newMasterKeyArn) {
+    if (newMasterKeyArn == null && !keyManager.getConfig().restrictsMasterKeys()) {
+      throw new IllegalArgumentException(Messages.get("KeyManagementUtility.targetMasterKeyRequired",
+          new Object[]{EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name}));
+    }
+  }
+
+  // A refused master key or algorithm is reported as is, so callers can tell it apart from a KMS or
+  // database failure by its SQL state: KEY07 for a master key, KEY06 for an algorithm.
+  private static void rethrowIfRefused(Exception e) throws KeyManagementException {
+    if (!(e instanceof KeyManagementException)) {
+      return;
+    }
+    final KeyManagementException kme = (KeyManagementException) e;
+    if (kme instanceof UnsupportedAlgorithmException
+        || KeyManagementException.UNAUTHORIZED_MASTER_KEY_STATE.equals(kme.getSQLState())) {
+      throw kme;
+    }
+  }
+
+  // KeyManager.generateDataKey always asks KMS for a 256-bit key, so any other algorithm would be
+  // stored with a key of the wrong length and every read and write of the column would fail.
+  private static String requireCreatableAlgorithm(final @Nullable String algorithm) {
+    if (algorithm == null || algorithm.trim().isEmpty()) {
+      return EncryptionAlgorithm.AES_256_GCM;
+    }
+    if (!EncryptionAlgorithm.AES_256_GCM.equals(algorithm)) {
+      throw new IllegalArgumentException(Messages.get("KeyManagementUtility.unsupportedAlgorithm",
+          new Object[]{Sanitizer.replaceControlCharacters(algorithm)}));
+    }
+    return algorithm;
+  }
+
+  // Rotation generates the new data key the same way, so it refuses a column whose algorithm needs
+  // a key of another length, such as an existing AES-128-GCM column with a 128-bit key.
+  private static void requireRotatableAlgorithm(String tableName, String columnName, String algorithm)
+      throws UnsupportedAlgorithmException {
+    if (!EncryptionAlgorithm.AES_256_GCM.equals(algorithm)) {
+      throw new UnsupportedAlgorithmException(Messages.get("KeyManagementUtility.rotateUnsupportedAlgorithm",
+          new Object[]{tableName, columnName, Sanitizer.replaceControlCharacters(algorithm)}));
+    }
+  }
+
+  /** Thrown before any change when a column's algorithm needs a data key this utility cannot create. */
+  private static final class UnsupportedAlgorithmException extends KeyManagementException {
+    private static final long serialVersionUID = 1L;
+
+    private UnsupportedAlgorithmException(String message) {
+      super(message, INVALID_KEY_METADATA_STATE, null);
+    }
   }
 
   private Connection getConnection() throws SQLException {
@@ -150,17 +231,18 @@ public class KeyManagementUtility {
   private String getUpdateEncryptionMetadataKeySql() {
     SchemaName schema = config.getEncryptionMetadataSchema();
     return "UPDATE " + schema + ".encryption_metadata SET key_id = ?, updated_at = ? "
-        + "WHERE table_name = ? AND column_name = ?";
+        + "WHERE table_name " + eq() + " ? AND column_name " + eq() + " ?";
   }
 
   private String getSelectColumnsWithKeySql() {
     SchemaName schema = config.getEncryptionMetadataSchema();
-    return "SELECT table_name, column_name FROM " + schema + ".encryption_metadata WHERE key_id = ?";
+    return "SELECT table_name, column_name FROM " + schema + ".encryption_metadata WHERE key_id " + eq() + " ?";
   }
 
   private String getDeleteEncryptionMetadataSql() {
     SchemaName schema = config.getEncryptionMetadataSchema();
-    return "DELETE FROM " + schema + ".encryption_metadata WHERE table_name = ? AND column_name = ?";
+    return "DELETE FROM " + schema + ".encryption_metadata WHERE table_name " + eq() + " ? AND column_name "
+        + eq() + " ?";
   }
 
   private String getSelectCurrentKeySql() {
@@ -168,29 +250,42 @@ public class KeyManagementUtility {
     return "SELECT em.key_id, em.encryption_algorithm, em.table_name, em.column_name, "
         + "ks.master_key_arn, ks.encrypted_data_key, ks.hmac_key "
         + "FROM " + schema + ".encryption_metadata em "
-        + "JOIN " + schema + ".key_storage ks ON em.key_id = ks.id "
-        + "WHERE em.table_name = ? AND em.column_name = ?";
+        + "JOIN " + schema + ".key_storage ks ON em.key_id " + eq() + " ks.id "
+        + "WHERE em.table_name " + eq() + " ? AND em.column_name " + eq() + " ?";
   }
 
   private String getSelectKeyByIdSql() {
     SchemaName schema = config.getEncryptionMetadataSchema();
-    return "SELECT id, master_key_arn, encrypted_data_key, hmac_key FROM " + schema + ".key_storage WHERE id = ?";
+    return "SELECT id, master_key_arn, encrypted_data_key, hmac_key FROM " + schema + ".key_storage WHERE id "
+        + eq() + " ?";
   }
 
   private String getSwitchEncryptionMetadataKeySql() {
     SchemaName schema = config.getEncryptionMetadataSchema();
     return "UPDATE " + schema + ".encryption_metadata SET key_id = ?, updated_at = ? "
-        + "WHERE table_name = ? AND column_name = ? AND key_id = ?";
+        + "WHERE table_name " + eq() + " ? AND column_name " + eq() + " ? AND key_id " + eq() + " ?";
   }
 
   private String getSelectColumnKeyIdSql() {
     SchemaName schema = config.getEncryptionMetadataSchema();
-    return "SELECT key_id FROM " + schema + ".encryption_metadata WHERE table_name = ? AND column_name = ?";
+    return "SELECT key_id FROM " + schema + ".encryption_metadata WHERE table_name " + eq()
+        + " ? AND column_name " + eq() + " ?";
   }
 
   private String getDeleteKeyByIdSql() {
     SchemaName schema = config.getEncryptionMetadataSchema();
-    return "DELETE FROM " + schema + ".key_storage WHERE id = ?";
+    return "DELETE FROM " + schema + ".key_storage WHERE id " + eq() + " ?";
+  }
+
+  // The equality operator for the plugin's SQL. Every comparison it makes is on a column of a
+  // built-in type: the metadata and key tables, the encrypted value column, and, on PostgreSQL,
+  // the primary key, whose type checkPrimaryKeyType requires to be built in.
+  private String eq() {
+    return EncryptionSql.equalsOperator(keyManager.isPostgreSQL());
+  }
+
+  private String greaterThan() {
+    return keyManager.isPostgreSQL() ? EncryptionSql.PG_GREATER_THAN : ">";
   }
 
   /** Keyset page of (pk, value) rows. The target's identifiers are validated. */
@@ -199,7 +294,7 @@ public class KeyManagementUtility {
     final String column = quoteIdentifier(target.column);
     return "SELECT " + pk + ", " + column + " FROM " + quoteTableName(target)
         + " WHERE " + column + " IS NOT NULL AND " + pk + " IS NOT NULL"
-        + (firstPage ? "" : " AND " + pk + " > ?")
+        + (firstPage ? "" : " AND " + pk + " " + greaterThan() + " ?")
         + " ORDER BY " + pk + " LIMIT ?"
         + (forUpdate ? " FOR UPDATE" : "");
   }
@@ -208,22 +303,20 @@ public class KeyManagementUtility {
   private String getUpdateEncryptedValueSql(ColumnTarget target) {
     final String column = quoteIdentifier(target.column);
     return "UPDATE " + quoteTableName(target) + " SET " + column + " = ?"
-        + " WHERE " + quoteIdentifier(target.primaryKeyColumn) + " = ? AND " + column + " = ?";
+        + " WHERE " + quoteIdentifier(target.primaryKeyColumn) + " " + eq() + " ?"
+        + " AND " + column + " " + eq() + " ?";
+  }
+
+  /** Finds out whether the column holds any value. The target's identifiers are validated. */
+  private String getSelectAnyValueSql(ColumnTarget target) {
+    return "SELECT 1 FROM " + quoteTableName(target)
+        + " WHERE " + quoteIdentifier(target.column) + " IS NOT NULL LIMIT 1";
   }
 
   /** Reads no rows; fails if the table, the column or the primary key column does not exist. */
   private String getProbeSql(ColumnTarget target) {
     return "SELECT " + quoteIdentifier(target.primaryKeyColumn) + ", " + quoteIdentifier(target.column)
-        + " FROM " + quoteTableName(target) + " WHERE 1=0";
-  }
-
-  private String getSetPostgresTriggerCacheSql() {
-    return "SELECT set_config(?, ?, false)";
-  }
-
-  /** The variable name is built from validated identifiers. */
-  private String getSetMysqlTriggerCacheSql(String variableName) {
-    return "SET @" + variableName + " = ?";
+        + " FROM " + quoteTableName(target) + " WHERE FALSE";
   }
 
   /**
@@ -263,13 +356,15 @@ public class KeyManagementUtility {
 
       kmsClient.createAlias(aliasRequest);
 
-      LOGGER.info(() -> Messages.get("KeyManagementUtility.masterKeyCreated", new Object[]{keyArn, aliasName}));
+      LOGGER.info(() -> Messages.get(
+          "KeyManagementUtility.masterKeyCreated", new Object[]{Sanitizer.arn(keyArn), aliasName}));
       return keyArn;
 
     } catch (Exception e) {
-      LOGGER.severe(() -> Messages.get("KeyManagementUtility.masterKeyFailed", new Object[]{e.getMessage()}));
+      LOGGER.severe(() -> Messages.get(
+          "KeyManagementUtility.masterKeyFailed", new Object[]{Sanitizer.errorSummary(e)}));
       throw new KeyManagementException(
-          Messages.get("KeyManagementUtility.createMasterKeyFailed", new Object[]{e.getMessage(), e}));
+          Messages.get("KeyManagementUtility.createMasterKeyFailed", new Object[]{Sanitizer.errorSummary(e)}));
     }
   }
 
@@ -291,22 +386,22 @@ public class KeyManagementUtility {
    * @param tableName Name of the table
    * @param columnName Name of the column
    * @param masterKeyArn ARN of the master key to use
-   * @param algorithm Encryption algorithm (defaults to AES-256-GCM if null)
+   * @param algorithm Encryption algorithm: AES-256-GCM, the default if null or blank, is the only
+   *     one accepted, because the data key created is always 256 bits
    * @throws KeyManagementException if key generation or storage fails
+   * @throws IllegalArgumentException if the algorithm is not AES-256-GCM
    */
   public void generateAndStoreDataKey(
-      String tableName, String columnName, String masterKeyArn, String algorithm)
+      String tableName, String columnName, String masterKeyArn, final @Nullable String algorithm)
       throws KeyManagementException {
     Objects.requireNonNull(tableName, "Table name cannot be null");
     Objects.requireNonNull(columnName, "Column name cannot be null");
     Objects.requireNonNull(masterKeyArn, "Master key ARN cannot be null");
 
-    if (algorithm == null || algorithm.trim().isEmpty()) {
-      algorithm = EncryptionAlgorithm.AES_256_GCM;
-    }
+    final String columnAlgorithm = requireCreatableAlgorithm(algorithm);
 
     LOGGER.info(() -> Messages.get(
-        "KeyManagementUtility.generatingDataKey", new Object[]{tableName, columnName, masterKeyArn}));
+        "KeyManagementUtility.generatingDataKey", new Object[]{tableName, columnName, Sanitizer.arn(masterKeyArn)}));
 
     try {
 
@@ -336,7 +431,7 @@ public class KeyManagementUtility {
       int generatedKeyId = keyManager.storeKeyMetadata(tableName, columnName, keyMetadata);
 
       // Store encryption metadata using the generated integer key ID
-      storeEncryptionMetadata(tableName, columnName, algorithm, generatedKeyId);
+      storeEncryptionMetadata(tableName, columnName, columnAlgorithm, generatedKeyId);
 
       // Refresh metadata cache
       metadataManager.refreshMetadata();
@@ -346,6 +441,7 @@ public class KeyManagementUtility {
 
 
     } catch (Exception e) {
+      rethrowIfRefused(e);
       LOGGER.severe(() -> Messages.get(
           "KeyManagementUtility.dataKeyStoreFailed", new Object[]{tableName, columnName, e.getMessage()}));
       throw new KeyManagementException(
@@ -372,22 +468,32 @@ public class KeyManagementUtility {
    *       holds data encrypted under it. Without them that data cannot be recovered.
    * </ul>
    *
-   * <p>This method is safe only for a column that holds no encrypted data. To rotate the data key
-   * of a column that holds data, use {@link #rotateDataKeyAndReencrypt(String, String, String,
-   * String, int)}. If this method was already called on a column with data, re-encrypt the
-   * remaining rows with {@link #reencryptRemainingRows(String, String, String, List, int)}, passing
-   * the previous key id. To rotate the KMS key instead, enable KMS automatic key rotation; it is
-   * transparent to the plugin.
+   * <p>This method is safe only for a column that holds no data, so it refuses to run on any other
+   * column: it throws before changing anything when the column has a non-null value. To rotate the
+   * data key of a column that holds data, use {@link #rotateDataKeyAndReencrypt(String, String, String,
+   * String, int)}. If a previous release's version of this method was already called on a column with
+   * data, re-encrypt the remaining rows with
+   * {@link #reencryptRemainingRows(String, String, String, List, int)}, passing the previous key id.
+   * To rotate the KMS key instead, enable KMS automatic key rotation; it is transparent to the
+   * plugin.
    *
    * @param tableName       Name of the table
    * @param columnName      Name of the column
-   * @param newMasterKeyArn Optional new master key ARN. If null, uses existing master key
-   * @throws KeyManagementException if key rotation fails
+   * @param newMasterKeyArn The master key to wrap the new data key with, or null to keep the
+   *     current one (requires {@code encryptionAllowedMasterKeyArns})
+   * @throws KeyManagementException if the column holds data, its encryption algorithm is not
+   *     AES-256-GCM, the master key is not allowed, or key rotation fails
+   * @throws IllegalArgumentException if no master key is given and no allow-list is configured, or
+   *     a table or column name is not a valid identifier
    */
   public void rotateDataKey(String tableName, String columnName, @Nullable String newMasterKeyArn)
       throws KeyManagementException {
     Objects.requireNonNull(tableName, "Table name cannot be null");
     Objects.requireNonNull(columnName, "Column name cannot be null");
+    validateTableAndColumn(tableName, columnName);
+    requireTargetMasterKey(newMasterKeyArn);
+
+    requireEmptyRotatableColumn(tableName, columnName);
 
     LOGGER.info(() -> Messages.get("KeyManagementUtility.rotatingKey", new Object[]{tableName, columnName}));
 
@@ -438,10 +544,12 @@ public class KeyManagementUtility {
           "KeyManagementUtility.keyRotated", new Object[]{tableName, columnName, currentConfig.getKeyId(), newKeyId}));
 
     } catch (Exception e) {
+      rethrowIfRefused(e);
       LOGGER.severe(() -> Messages.get(
-          "KeyManagementUtility.keyRotationFailed", new Object[]{tableName, columnName, e.getMessage()}));
+          "KeyManagementUtility.keyRotationFailed",
+          new Object[]{tableName, columnName, Sanitizer.errorSummary(e)}));
       throw new KeyManagementException(
-          Messages.get("KeyManagementUtility.rotateDataKeyFailed", new Object[]{e.getMessage(), e}));
+          Messages.get("KeyManagementUtility.rotateDataKeyFailed", new Object[]{Sanitizer.errorSummary(e)}));
     }
   }
 
@@ -476,10 +584,9 @@ public class KeyManagementUtility {
    * {@code key_storage} row it created; if that is not possible, the exception names the new key
    * id. After the switch, every exception names the previous key id.
    *
-   * <p>If the database has the HMAC trigger, the method sets the trigger's cached HMAC key for its
-   * own connection once, before the first batch: {@code hmac_key.<table>.<column>} with
-   * {@code set_config} on PostgreSQL, the user variable {@code @hmac_key_<table>_<column>} on
-   * MySQL.
+   * <p>If the database has the HMAC trigger, nothing needs priming: the trigger looks the column's
+   * HMAC key up from the metadata for every row, so it picks up the key this method stores on its
+   * own.
    *
    * @param tableName Name of the table, optionally schema-qualified ({@code schema.table}). Letters,
    *     digits and underscores only. The schema prefix is used only in the SQL against the data
@@ -488,16 +595,20 @@ public class KeyManagementUtility {
    * @param columnName Name of the encrypted column
    * @param primaryKeyColumn Name of a single, unique, NOT NULL column used to page through the
    *     table. Rows with a NULL value in this column are not processed.
-   * @param newMasterKeyArn Optional new master key ARN. If null, uses the current master key
+   * @param newMasterKeyArn The master key to wrap the new data key with, or null to keep the
+   *     current one (requires {@code encryptionAllowedMasterKeyArns})
    * @param batchSize Rows per transaction, 1 to {@link #MAX_REENCRYPTION_BATCH_SIZE}
    * @return the counts of re-encrypted, already-current and unmatched rows
-   * @throws KeyManagementException if the pre-check, the key creation, the switch or a batch fails
-   * @throws IllegalArgumentException if an identifier or the batch size is invalid
+   * @throws KeyManagementException if the column's encryption algorithm is not AES-256-GCM, the
+   *     master key is not allowed, or the pre-check, the key creation, the switch or a batch fails
+   * @throws IllegalArgumentException if an identifier or the batch size is invalid, or no master
+   *     key is given and no allow-list is configured
    */
   public DataKeyReencryptionResult rotateDataKeyAndReencrypt(
       String tableName, String columnName, String primaryKeyColumn,
       @Nullable String newMasterKeyArn, int batchSize) throws KeyManagementException {
     validateReencryptionArguments(tableName, columnName, primaryKeyColumn, batchSize);
+    requireTargetMasterKey(newMasterKeyArn);
 
     Connection conn = null;
     boolean originalAutoCommit = true;
@@ -516,10 +627,14 @@ public class KeyManagementUtility {
       final StoredKey oldKey = current.key;
       keysToClear.add(oldKey);
       oldKeyId = oldKey.id;
+      requireRotatableAlgorithm(tableName, columnName, current.algorithm);
+      // The batches decrypt the old data key, so refuse an unlisted master key before the switch.
+      keyManager.authorizeMasterKey(oldKey.masterKeyArn);
       final ColumnTarget column = new ColumnTarget(
           schemaPrefix(tableName), current.storedTable, current.storedColumn, primaryKeyColumn);
       target = column;
       checkColumnsExist(conn, column);
+      checkPrimaryKeyType(conn, column);
       LOGGER.info(() -> Messages.get("KeyManagementUtility.rotationStarting",
           new Object[]{tableName, columnName, String.valueOf(oldKey.id), String.valueOf(batchSize)}));
 
@@ -656,8 +771,8 @@ public class KeyManagementUtility {
    * {@link #rotateDataKey(String, String, String)} was called on it. Run it on a plain JDBC
    * connection without the KMS encryption plugin. Old key rows and KMS keys are never deleted.
    * Before any write, the method checks that the table, the column and the primary key column
-   * exist, and it sets the HMAC trigger's cached key for its own connection once, as
-   * {@link #rotateDataKeyAndReencrypt} does.
+   * exist. Nothing primes the HMAC trigger: like {@link #rotateDataKeyAndReencrypt}, it relies on
+   * the trigger looking the column's HMAC key up from the metadata for every row.
    *
    * @param tableName Name of the table, optionally schema-qualified ({@code schema.table}). The
    *     schema prefix is used only in the SQL against the data table. {@code encryption_metadata}
@@ -669,13 +784,21 @@ public class KeyManagementUtility {
    *     with. Must not contain the current key id.
    * @param batchSize Rows per transaction, 1 to {@link #MAX_REENCRYPTION_BATCH_SIZE}
    * @return the counts of re-encrypted, already-current and unmatched rows
-   * @throws KeyManagementException if a key cannot be loaded or a batch fails
-   * @throws IllegalArgumentException if an identifier, the key id list or the batch size is invalid
+   * @throws KeyManagementException if the master key of the current or an old key is not allowed,
+   *     a key cannot be loaded or a batch fails
+   * @throws IllegalArgumentException if an identifier, the key id list or the batch size is
+   *     invalid, or no {@code encryptionAllowedMasterKeyArns} allow-list is configured
    */
   public DataKeyReencryptionResult reencryptRemainingRows(
       String tableName, String columnName, String primaryKeyColumn,
       List<Integer> oldKeyIds, int batchSize) throws KeyManagementException {
     validateReencryptionArguments(tableName, columnName, primaryKeyColumn, batchSize);
+    // The values are re-encrypted into the column's current key, whose master key is read from
+    // key_storage. Without an allow-list to check it against, a repointed row would decide it.
+    if (!keyManager.getConfig().restrictsMasterKeys()) {
+      throw new IllegalArgumentException(Messages.get("KeyManagementUtility.reencryptAllowListRequired",
+          new Object[]{EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name}));
+    }
     Objects.requireNonNull(oldKeyIds, Messages.get("KeyManagementUtility.oldKeyIdsNull"));
     final Set<Integer> uniqueOldKeyIds = new LinkedHashSet<>();
     for (Integer oldKeyId : oldKeyIds) {
@@ -713,9 +836,15 @@ public class KeyManagementUtility {
         oldKeys.add(oldKey);
         keysToClear.add(oldKey);
       }
+      // Refuse an unlisted master key before any batch runs, rather than partway through.
+      keyManager.authorizeMasterKey(current.key.masterKeyArn);
+      for (StoredKey oldKey : oldKeys) {
+        keyManager.authorizeMasterKey(oldKey.masterKeyArn);
+      }
       final ColumnTarget target = new ColumnTarget(
           schemaPrefix(tableName), current.storedTable, current.storedColumn, primaryKeyColumn);
       checkColumnsExist(conn, target);
+      checkPrimaryKeyType(conn, target);
 
       conn.setAutoCommit(false);
       autoCommitChanged = true;
@@ -755,15 +884,6 @@ public class KeyManagementUtility {
     LOGGER.info(() -> Messages.get("KeyManagementUtility.reencryptStarting",
         new Object[]{tableName, columnName, String.valueOf(targetKey.id), sourceKeyIds.toString(),
             String.valueOf(batchSize)}));
-
-    try {
-      primeTriggerHmacCache(conn, target, tableName, columnName, targetKey.hmacKey);
-    } catch (SQLException | RuntimeException e) {
-      rollbackQuietly(conn);
-      throw new KeyManagementException(Messages.get("KeyManagementUtility.reencryptFailed",
-          new Object[]{tableName, columnName, "1", "0", e.getMessage(), String.valueOf(targetKey.id),
-              sourceKeyIds.toString()}), e);
-    }
 
     long reencryptedCount = 0;
     long alreadyCurrentCount = 0;
@@ -934,6 +1054,37 @@ public class KeyManagementUtility {
   }
 
   /**
+   * Throws if the column holds a non-null value, before anything is changed. Switching the data
+   * key does not re-encrypt rows, so it would make every existing value unreadable.
+   */
+  // The algorithm is checked first: a column that cannot be rotated at all is reported as such,
+  // rather than pointing the caller at rotateDataKeyAndReencrypt, which refuses it too.
+  private void requireEmptyRotatableColumn(String tableName, String columnName) throws KeyManagementException {
+    Connection conn = null;
+    try {
+      conn = getConnection();
+      final CurrentColumnKey current = loadCurrentKey(conn, tableName, columnName);
+      requireRotatableAlgorithm(tableName, columnName, current.algorithm);
+      final ColumnTarget target =
+          new ColumnTarget(schemaPrefix(tableName), current.storedTable, current.storedColumn, "");
+      try (PreparedStatement stmt = conn.prepareStatement(getSelectAnyValueSql(target));
+           ResultSet rs = stmt.executeQuery()) {
+        if (rs.next()) {
+          throw new KeyManagementException(
+              Messages.get("KeyManagementUtility.rotateColumnHasData", new Object[]{tableName, columnName}));
+        }
+      }
+    } catch (KeyManagementException e) {
+      throw e;
+    } catch (SQLException e) {
+      throw new KeyManagementException(
+          Messages.get("KeyManagementUtility.rotateDataKeyFailed", new Object[]{e.getMessage(), e}));
+    } finally {
+      closeConnectionQuietly(conn);
+    }
+  }
+
+  /**
    * Reads the column's current key, algorithm and stored names from the database, bypassing the
    * metadata cache. The metadata is looked up with the bare table name, as the plugin stores it.
    */
@@ -984,11 +1135,42 @@ public class KeyManagementUtility {
   private void checkColumnsExist(Connection conn, ColumnTarget target) throws KeyManagementException {
     try (PreparedStatement stmt = conn.prepareStatement(getProbeSql(target));
          ResultSet ignored = stmt.executeQuery()) {
-      // WHERE 1=0: no rows to read.
+      // WHERE FALSE: no rows to read.
     } catch (SQLException e) {
       throw new KeyManagementException(Messages.get("KeyManagementUtility.relationCheckFailed",
           new Object[]{quoteTableName(target), quoteIdentifier(target.column),
               quoteIdentifier(target.primaryKeyColumn), e.getMessage()}), e);
+    }
+  }
+
+  /**
+   * On PostgreSQL, refuses a primary key whose type is not built in, before any change. Paging and
+   * the update compare the primary key with the built-in operators, which for a type such as
+   * citext would compare differently from the type's own ordering and could skip rows.
+   */
+  private void checkPrimaryKeyType(Connection conn, ColumnTarget target) throws KeyManagementException {
+    if (!keyManager.isPostgreSQL()) {
+      return;
+    }
+    @Nullable String typeName = null;
+    boolean builtIn = false;
+    try (PreparedStatement stmt = conn.prepareStatement(SELECT_PG_PRIMARY_KEY_TYPE_SQL)) {
+      stmt.setString(1, quoteTableName(target));
+      stmt.setString(2, target.primaryKeyColumn);
+      try (ResultSet rs = stmt.executeQuery()) {
+        if (rs.next()) {
+          typeName = rs.getString("type_name");
+          builtIn = rs.getBoolean("built_in");
+        }
+      }
+    } catch (SQLException e) {
+      throw new KeyManagementException(Messages.get("KeyManagementUtility.primaryKeyTypeCheckFailed",
+          new Object[]{quoteTableName(target), quoteIdentifier(target.primaryKeyColumn), e.getMessage()}), e);
+    }
+    if (!builtIn) {
+      throw new KeyManagementException(Messages.get("KeyManagementUtility.unsupportedPrimaryKeyType",
+          new Object[]{quoteTableName(target), quoteIdentifier(target.primaryKeyColumn),
+              typeName == null ? "unknown" : typeName}));
     }
   }
 
@@ -1015,47 +1197,6 @@ public class KeyManagementUtility {
     return new StoredKey(keyId, masterKeyArn, encryptedDataKey, hmacKey);
   }
 
-  /**
-   * Sets the HMAC trigger's cached key for this connection's session to the target HMAC key, once
-   * per run, before the first batch. Harmless when no trigger is installed. The value lasts for the
-   * whole session, so it stays set on a caller-supplied connection after the method returns; it
-   * then holds the column's current key.
-   *
-   * <p>PostgreSQL: {@code set_config('hmac_key.<table>.<column>', <hex>, false)}, the setting the
-   * trigger reads. The setting is session-scoped but transactional: a ROLLBACK of the transaction
-   * that made it restores the previous value. It is therefore committed on its own here, so that a
-   * later batch rollback cannot undo it. The connection must be in manual-commit mode.
-   *
-   * <p>MySQL: the user variable {@code @hmac_key_<table>_<column>} holding the raw key bytes, the
-   * name and encoding the example procedure caches. User variables are not transactional. A name
-   * longer than 64 characters cannot exist in MySQL and is skipped.
-   */
-  private void primeTriggerHmacCache(
-      Connection conn, ColumnTarget target, String tableName, String columnName, byte[] hmacKey)
-      throws SQLException {
-    if (keyManager.isPostgreSQL()) {
-      try (PreparedStatement stmt = conn.prepareStatement(getSetPostgresTriggerCacheSql())) {
-        stmt.setString(1, "hmac_key." + target.table + "." + target.column);
-        stmt.setString(2, toHex(hmacKey));
-        try (ResultSet ignored = stmt.executeQuery()) {
-          // set_config returns the new value; nothing to read.
-        }
-      }
-      conn.commit();
-      return;
-    }
-    final String variableName = "hmac_key_" + target.table + "_" + target.column;
-    if (variableName.length() > MAX_IDENTIFIER_LENGTH) {
-      LOGGER.fine(() -> Messages.get("KeyManagementUtility.triggerCacheVariableTooLong",
-          new Object[]{tableName, columnName, variableName}));
-      return;
-    }
-    try (PreparedStatement stmt = conn.prepareStatement(getSetMysqlTriggerCacheSql(variableName))) {
-      stmt.setBytes(1, hmacKey);
-      stmt.executeUpdate();
-    }
-  }
-
   private void ensurePlainConnection(Connection conn) throws SQLException {
     if (conn.isWrapperFor(KmsEncryptionConnectionPlugin.class)) {
       throw new KeyManagementException(Messages.get("KeyManagementUtility.pluginConnectionNotAllowed"));
@@ -1068,6 +1209,22 @@ public class KeyManagementUtility {
     Objects.requireNonNull(columnName, Messages.get("KeyManagementUtility.columnNameNull"));
     Objects.requireNonNull(primaryKeyColumn, Messages.get("KeyManagementUtility.primaryKeyColumnNull"));
 
+    validateTableAndColumn(tableName, columnName);
+    if (!isValidIdentifier(primaryKeyColumn)) {
+      throw new IllegalArgumentException(
+          Messages.get("KeyManagementUtility.invalidPrimaryKeyColumn", new Object[]{primaryKeyColumn}));
+    }
+    if (primaryKeyColumn.equalsIgnoreCase(columnName)) {
+      throw new IllegalArgumentException(
+          Messages.get("KeyManagementUtility.primaryKeySameAsColumn", new Object[]{primaryKeyColumn}));
+    }
+    if (batchSize < 1 || batchSize > MAX_REENCRYPTION_BATCH_SIZE) {
+      throw new IllegalArgumentException(Messages.get("KeyManagementUtility.invalidBatchSize",
+          new Object[]{String.valueOf(MAX_REENCRYPTION_BATCH_SIZE), String.valueOf(batchSize)}));
+    }
+  }
+
+  private static void validateTableAndColumn(String tableName, String columnName) {
     final String[] tableParts = tableName.split("\\.", -1);
     boolean validTable = tableParts.length <= 2;
     for (String part : tableParts) {
@@ -1080,18 +1237,6 @@ public class KeyManagementUtility {
     if (!isValidIdentifier(columnName)) {
       throw new IllegalArgumentException(
           Messages.get("KeyManagementUtility.invalidColumnName", new Object[]{columnName}));
-    }
-    if (!isValidIdentifier(primaryKeyColumn)) {
-      throw new IllegalArgumentException(
-          Messages.get("KeyManagementUtility.invalidPrimaryKeyColumn", new Object[]{primaryKeyColumn}));
-    }
-    if (primaryKeyColumn.equalsIgnoreCase(columnName)) {
-      throw new IllegalArgumentException(
-          Messages.get("KeyManagementUtility.primaryKeySameAsColumn", new Object[]{primaryKeyColumn}));
-    }
-    if (batchSize < 1 || batchSize > MAX_REENCRYPTION_BATCH_SIZE) {
-      throw new IllegalArgumentException(Messages.get("KeyManagementUtility.invalidBatchSize",
-          new Object[]{String.valueOf(MAX_REENCRYPTION_BATCH_SIZE), String.valueOf(batchSize)}));
     }
   }
 
@@ -1127,15 +1272,6 @@ public class KeyManagementUtility {
     } catch (SQLException e) {
       LOGGER.fine(() -> Messages.get("KeyManagementUtility.closeStatementFailed", new Object[]{e.getMessage()}));
     }
-  }
-
-  private static String toHex(byte[] bytes) {
-    final StringBuilder sb = new StringBuilder(bytes.length * 2);
-    for (byte b : bytes) {
-      sb.append(Character.forDigit((b >> 4) & 0xF, 16));
-      sb.append(Character.forDigit(b & 0xF, 16));
-    }
-    return sb.toString();
   }
 
   private void rollbackQuietly(@Nullable Connection conn) {
@@ -1300,12 +1436,15 @@ public class KeyManagementUtility {
    * @param tableName Name of the table
    * @param columnName Name of the column
    * @param masterKeyArn ARN of the master key to use
-   * @param algorithm Encryption algorithm to use
+   * @param algorithm Encryption algorithm to use. Only AES-256-GCM (the default if null or blank) is
+   *     accepted, because the data key created is always 256 bits.
    * @throws KeyManagementException if initialization fails
+   * @throws IllegalArgumentException if the algorithm is not AES-256-GCM
    */
   public void initializeEncryptionForColumn(
-      String tableName, String columnName, String masterKeyArn, String algorithm)
+      String tableName, String columnName, String masterKeyArn, final @Nullable String algorithm)
       throws KeyManagementException {
+    requireCreatableAlgorithm(algorithm);
     LOGGER.info(() -> Messages.get("KeyManagementUtility.initColumnEncryption", new Object[]{tableName, columnName}));
 
     // Check if column is already encrypted
@@ -1382,21 +1521,35 @@ public class KeyManagementUtility {
    * Lists all columns that use a specific key ID. Useful for understanding the impact of key
    * operations.
    *
-   * @param keyId The key ID to search for
+   * @param keyId The key ID to search for: the {@code key_storage.id} value, in decimal
+   * @return List of table.column identifiers using the key
+   * @throws KeyManagementException if query fails
+   * @throws IllegalArgumentException if the key ID is not an integer
+   * @deprecated Use {@link #getColumnsUsingKey(int)}.
+   */
+  @Deprecated
+  public List<String> getColumnsUsingKey(String keyId) throws KeyManagementException {
+    Objects.requireNonNull(keyId, "Key ID cannot be null");
+    return getColumnsUsingKey(KeyManager.parseKeyId(keyId));
+  }
+
+  /**
+   * Lists all columns that use a specific key ID. Useful for understanding the impact of key
+   * operations.
+   *
+   * @param keyId The key ID to search for: the {@code key_storage.id} value
    * @return List of table.column identifiers using the key
    * @throws KeyManagementException if query fails
    */
-  public List<String> getColumnsUsingKey(String keyId) throws KeyManagementException {
-    Objects.requireNonNull(keyId, "Key ID cannot be null");
-
-    LOGGER.finest(() -> Messages.get("KeyManagementUtility.findingColumns", new Object[]{keyId}));
+  public List<String> getColumnsUsingKey(int keyId) throws KeyManagementException {
+    LOGGER.finest(() -> Messages.get("KeyManagementUtility.findingColumns", new Object[]{String.valueOf(keyId)}));
 
     Connection conn = null;
     try {
       conn = getConnection();
       try (PreparedStatement stmt = conn.prepareStatement(getSelectColumnsWithKeySql())) {
 
-        stmt.setString(1, keyId);
+        stmt.setInt(1, keyId);
 
         try (ResultSet rs = stmt.executeQuery()) {
           List<String> columns = new ArrayList<>();
@@ -1410,7 +1563,8 @@ public class KeyManagementUtility {
       }
 
     } catch (SQLException e) {
-      LOGGER.severe(() -> Messages.get("KeyManagementUtility.findColumnsFailed", new Object[]{keyId, e.getMessage()}));
+      LOGGER.severe(() -> Messages.get("KeyManagementUtility.findColumnsFailed",
+          new Object[]{String.valueOf(keyId), e.getMessage()}));
       throw new KeyManagementException(
           Messages.get("KeyManagementUtility.findColumnsForKeyFailed", new Object[]{e.getMessage(), e}));
     } finally {
@@ -1432,7 +1586,8 @@ public class KeyManagementUtility {
   public boolean validateMasterKey(String masterKeyArn) throws KeyManagementException {
     Objects.requireNonNull(masterKeyArn, "Master key ARN cannot be null");
 
-    LOGGER.finest(() -> Messages.get("KeyManagementUtility.validatingMasterKey", new Object[]{masterKeyArn}));
+    LOGGER.finest(() -> Messages.get(
+        "KeyManagementUtility.validatingMasterKey", new Object[]{Sanitizer.arn(masterKeyArn)}));
 
     try {
       DescribeKeyRequest request = DescribeKeyRequest.builder().keyId(masterKeyArn).build();
@@ -1445,14 +1600,16 @@ public class KeyManagementUtility {
               && keyMetadata.keyState() == KeyState.ENABLED
               && keyMetadata.keyUsage() == KeyUsageType.ENCRYPT_DECRYPT;
 
-      LOGGER.finest(() -> Messages.get("KeyManagementUtility.masterKeyValidated", new Object[]{masterKeyArn, isValid}));
+      LOGGER.finest(() -> Messages.get(
+          "KeyManagementUtility.masterKeyValidated", new Object[]{Sanitizer.arn(masterKeyArn), isValid}));
       return isValid;
 
     } catch (Exception e) {
       LOGGER.severe(() -> Messages.get(
-          "KeyManagementUtility.masterKeyValidationFailed", new Object[]{masterKeyArn, e.getMessage()}));
+          "KeyManagementUtility.masterKeyValidationFailed",
+          new Object[]{Sanitizer.arn(masterKeyArn), Sanitizer.errorSummary(e)}));
       throw new KeyManagementException(
-          Messages.get("KeyManagementUtility.validateMasterKeyFailed", new Object[]{e.getMessage(), e}));
+          Messages.get("KeyManagementUtility.validateMasterKeyFailed", new Object[]{Sanitizer.errorSummary(e)}));
     }
   }
 

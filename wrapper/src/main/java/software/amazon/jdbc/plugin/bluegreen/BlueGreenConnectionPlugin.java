@@ -18,15 +18,19 @@ package software.amazon.jdbc.plugin.bluegreen;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -40,6 +44,7 @@ import software.amazon.jdbc.plugin.AbstractConnectionPlugin;
 import software.amazon.jdbc.plugin.bluegreen.routing.ConnectRouting;
 import software.amazon.jdbc.plugin.bluegreen.routing.ExecuteRouting;
 import software.amazon.jdbc.util.FullServicesContainer;
+import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.RdsUtils;
 import software.amazon.jdbc.util.storage.StorageService;
 import software.amazon.jdbc.util.telemetry.TelemetryFactory;
@@ -56,7 +61,7 @@ public class BlueGreenConnectionPlugin extends AbstractConnectionPlugin {
       "bgdId", "1",
       "Blue/Green Deployment identifier that helps the driver to distinguish different deployments.");
 
-  protected static Map<String, BlueGreenStatusProvider> provider = new ConcurrentHashMap<>();
+  protected static final Map<String, BlueGreenStatusProvider> provider = new ConcurrentHashMap<>();
 
   private static final Set<String> CLOSING_METHOD_NAMES = Collections.unmodifiableSet(
       new HashSet<>(Arrays.asList(
@@ -70,6 +75,9 @@ public class BlueGreenConnectionPlugin extends AbstractConnectionPlugin {
 
   static {
     PropertyDefinition.registerPluginProperties(BlueGreenConnectionPlugin.class);
+    // The provider's properties are part of this plugin's configuration; register them when the plugin
+    // loads, which is before the first connect strips wrapper properties from what the target driver sees.
+    PropertyDefinition.registerPluginProperties(BlueGreenStatusProvider.class);
   }
 
   protected static final String BG_SKIP_ROUTING_IN_FORCE_CONNECT = "3a864d24-568f-4b55-a227-6f649ae3021a";
@@ -345,6 +353,63 @@ public class BlueGreenConnectionPlugin extends AbstractConnectionPlugin {
       if (this.startTimeNano.get() > 0) {
         this.endTimeNano.compareAndSet(0, this.getNanoTime());
       }
+    }
+  }
+
+  /**
+   * Stops every Blue/Green status provider in this JVM and forgets it. Called from
+   * {@link software.amazon.jdbc.Driver#releaseResources()}. Any later connect or JDBC call through a
+   * connection with the plugin, including connections that are still open, creates a fresh provider.
+   */
+  public static void releaseResources() {
+    final Map<String, BlueGreenStatusProvider> providersToStop = new HashMap<>();
+    for (final String bgdId : provider.keySet()) {
+      final BlueGreenStatusProvider removedProvider = provider.remove(bgdId);
+      if (removedProvider != null) {
+        providersToStop.put(bgdId, removedProvider);
+      }
+    }
+
+    if (providersToStop.isEmpty()) {
+      return;
+    }
+
+    final long deadlineNano = System.nanoTime() + BlueGreenStatusMonitor.STOP_TIMEOUT_NANOS;
+    final List<ProviderStopContext> stopContexts = new ArrayList<>(providersToStop.size());
+
+    for (final Map.Entry<String, BlueGreenStatusProvider> entry : providersToStop.entrySet()) {
+      try {
+        final BlueGreenStatusProvider.MonitorStopContext monitorStopContext =
+            entry.getValue().requestStop();
+        stopContexts.add(new ProviderStopContext(entry.getKey(), entry.getValue(), monitorStopContext));
+      } catch (Throwable ex) {
+        LOGGER.log(Level.WARNING, ex,
+            () -> Messages.get("bgd.errorStoppingProvider", new Object[] {entry.getKey()}));
+      }
+    }
+
+    for (final ProviderStopContext stopContext : stopContexts) {
+      try {
+        stopContext.provider.awaitStop(stopContext.monitorStopContext, deadlineNano);
+      } catch (Throwable ex) {
+        LOGGER.log(Level.WARNING, ex,
+            () -> Messages.get("bgd.errorStoppingProvider", new Object[] {stopContext.bgdId}));
+      }
+    }
+  }
+
+  protected static class ProviderStopContext {
+    protected final String bgdId;
+    protected final BlueGreenStatusProvider provider;
+    protected final BlueGreenStatusProvider.MonitorStopContext monitorStopContext;
+
+    protected ProviderStopContext(
+        final String bgdId,
+        final BlueGreenStatusProvider provider,
+        final BlueGreenStatusProvider.MonitorStopContext monitorStopContext) {
+      this.bgdId = bgdId;
+      this.provider = provider;
+      this.monitorStopContext = monitorStopContext;
     }
   }
 

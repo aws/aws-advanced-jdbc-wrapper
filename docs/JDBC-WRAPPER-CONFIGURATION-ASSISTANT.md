@@ -1183,25 +1183,30 @@ Caches per-host response time and selects the fastest reader. Used in conjunctio
 | Name | Default | Description |
 |---|---|---|
 | `responseMeasurementIntervalMs` | `30000` | Measurement interval (ms). |
+| `responseMeasurementTimeoutMs` | `10000` | Measurement timeout (ms), converted to whole seconds for `Connection.isValid`. Positive values below `1000` use one second. `0` disables this timeout, but the monitoring connection's `socketTimeout` may still apply. |
 
 ### 5.20 `kmsEncryption` — KMS column-level encryption (universal)
 
 Encrypts/decrypts database column values transparently using AWS KMS. Universally compatible.
 
-- **Required SDK deps:** AWS KMS SDK.
+- **Required SDK deps:** AWS KMS SDK, and JSqlParser 4.9 (`com.github.jsqlparser:jsqlparser:4.9`).
+- **Requires the `sqlParser` plugin**, loaded before `kmsEncryption` (e.g. `wrapperPlugins=sqlParser,kmsEncryption`). Without it, preparing a statement, or running SQL through a `Statement`, fails with `SQL parse results not found in call context`.
+- **Requires an HMAC validation trigger on every encrypted column.** The plugin alone cannot guarantee an encrypted column never holds plaintext. See the [KMS Encryption Plugin](./using-the-jdbc-driver/using-plugins/UsingTheKmsEncryptionPlugin.md#7-add-hmac-validation-triggers) doc.
 
 **Parameters:**
 
 | Name | Default | Description |
 |---|---|---|
-| `kms.region` | (none) | AWS KMS region. **Required.** |
-| `metadataCacheEnabled` | `true` | Enable metadata caching. |
+| `kms.region` | (region of the key ARNs) | AWS KMS region. If unset, taken from the key ARNs in `encryptionAllowedMasterKeyArns`; the plugin refuses to start if no key ARN names a region (alias names such as `alias/payments` and bare key ids do not) or they name more than one. The AWS SDK default region is not used. |
+| `encryptionFailOnUnmappedParameter` | `true` | Available since version 4.6.0. Reject, at prepare time, a statement on a table with encrypted columns whose parameters cannot be reliably mapped to columns. `false` only logs a WARNING, and values bound to encrypted columns may then be written unencrypted. Writing an encrypted column with a literal or a constant expression in an `INSERT` with a column list or an `UPDATE` is refused either way while the encryption metadata can be read, in prepared and directly executed SQL. |
+| `encryptionAllowedMasterKeyArns` | (none) | Comma-separated KMS master keys the plugin may use, matching `key_storage.master_key_arn` exactly (ARN, alias, or key id). Other keys are refused with SQL state `KEY07`. **Required.** |
+| `metadataCacheEnabled` | `true` | Enable metadata caching. Do not set to `false` in production: a metadata connection is opened per statement touching an encrypted column. |
 | `metadataCacheExpirationMinutes` | `60` | Metadata cache TTL (min). |
 | `metadataCacheRefreshIntervalMs` | `300000` | Metadata refresh interval (5 min). |
 | `keyManagementMaxRetries` | `3` | Retries for key ops. |
 | `keyManagementRetryBackoffBaseMs` | `100` | Backoff base (ms). |
 | `auditLoggingEnabled` | `false` | Audit logging. |
-| `dataKeyCacheEnabled` | `true` | Data key caching. |
+| `dataKeyCacheEnabled` | `true` | Data key caching. Do not set to `false` in production: a KMS `Decrypt` call is made per statement touching an encrypted column. |
 | `dataKeyCacheMaxSize` | `1000` | Cache size. |
 | `dataKeyCacheExpirationMs` | `3600000` | Data key TTL (1 h). |
 | `encryptionMetadataSchema` | `encrypt` | DB schema name for encryption metadata tables. |
@@ -1464,7 +1469,7 @@ Used by `readerHostSelectorStrategy`, `failoverReaderHostSelectorStrategy`, `ini
 | `roundRobin` | Cycle through hosts. | Tunable via `roundRobinHostWeightPairs` (e.g., `instance-1:1,instance-2:4`) and `roundRobinDefaultWeight` (default `1`). |
 | `leastConnections` | Pick the host with the fewest currently-active connections. | **Only available with the wrapper internal connection pool.** Throws if used without it. v4 randomly breaks ties to spread load. |
 | `weightedRandom` | Weighted random selection. | Tunable via `weightedRandomHostWeightPairs`. v4 uses weighted reservoir sampling internally. |
-| `fastestResponse` | Pick the host with the fastest measured response. | **Requires the `fastestResponseStrategy` plugin.** Uses `responseMeasurementIntervalMs` (default 30000 ms). |
+| `fastestResponse` | Pick the host with the fastest measured response. | **Requires the `fastestResponseStrategy` plugin.** Uses `responseMeasurementIntervalMs` (default 30000 ms) and `responseMeasurementTimeoutMs` (default 10000 ms). |
 | `highestWeight` | Pick the host with the highest weight (deterministic). | Used in some routing scenarios. |
 
 These strategies apply to the following plugins: `initialConnection`, `readWriteSplitting`, `gdbReadWriteSplitting`, `gdbFailover`, `failover2`.
@@ -2044,9 +2049,9 @@ Then point the JVM at it:
 -Djava.util.logging.config.file=/absolute/path/to/logging.properties
 ```
 
-**The `wrapperLoggerLevel` connection parameter is best-effort.** It sets the level on the wrapper's parent JUL logger (`software.amazon.jdbc`) and adjusts existing JUL `ConsoleHandler` levels if any are attached, but it cannot guarantee output. Whether you actually see anything depends on:
+**The `wrapperLoggerLevel` connection parameter is best-effort.** It controls the wrapper logger level on the parent JUL logger (`software.amazon.jdbc`), but it does not configure JUL handlers and cannot guarantee output. Applications must separately configure their JUL handlers to accept detailed levels. Whether you actually see anything depends on:
 
-- Whether JUL has any handlers attached at all (some app frameworks remove or replace them).
+- Whether JUL has any handlers attached at all and whether their levels accept the requested records (some app frameworks remove, replace, or reconfigure them).
 - Whether your app's main logger (SLF4J, Log4j, Logback) is bridging from JUL — if it is, the bridge controls output, not JUL handlers.
 - Whether Spring Boot or another framework has reconfigured JUL.
 

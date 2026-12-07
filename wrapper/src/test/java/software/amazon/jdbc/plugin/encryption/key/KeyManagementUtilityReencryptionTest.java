@@ -39,6 +39,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -55,6 +56,7 @@ import software.amazon.awssdk.services.kms.model.DecryptResponse;
 import software.amazon.awssdk.services.kms.model.GenerateDataKeyRequest;
 import software.amazon.awssdk.services.kms.model.GenerateDataKeyResponse;
 import software.amazon.awssdk.services.kms.model.KmsException;
+import software.amazon.jdbc.plugin.encryption.EncryptionSql;
 import software.amazon.jdbc.plugin.encryption.metadata.MetadataManager;
 import software.amazon.jdbc.plugin.encryption.model.ColumnEncryptionConfig;
 import software.amazon.jdbc.plugin.encryption.model.EncryptionConfig;
@@ -66,6 +68,7 @@ public class KeyManagementUtilityReencryptionTest {
 
   private static final String ALGORITHM = EncryptionAlgorithm.AES_256_GCM;
   private static final String MASTER_KEY_ARN = "arn:aws:kms:us-east-1:123456789012:key/test-master-key";
+  private static final String NEW_MASTER_KEY_ARN = "arn:aws:kms:us-east-1:123456789012:key/new-master-key";
   private static final String TABLE = "users";
   private static final String COLUMN = "ssn";
   private static final String PK = "id";
@@ -130,11 +133,17 @@ public class KeyManagementUtilityReencryptionTest {
   }
 
   private void init(boolean postgres, String tableName, String columnName) {
+    init(postgres, tableName, columnName, MASTER_KEY_ARN + "," + NEW_MASTER_KEY_ARN);
+  }
+
+  private void init(
+      boolean postgres, String tableName, String columnName, String allowedMasterKeyArns) {
     db = new FakeReencryptionDatabase(postgres, tableName, columnName);
     final EncryptionConfig config = EncryptionConfig.builder()
         .kmsRegion("us-east-1")
         .maxRetries(0)
         .dataKeyCacheEnabled(false)
+        .allowedMasterKeyArns(allowedMasterKeyArns)
         .build();
     keyManager = new KeyManager(kmsClient, db.getConnection(), postgres, config);
     utility = new KeyManagementUtility(keyManager, metadataManager, db.getConnection(), kmsClient, config);
@@ -175,7 +184,6 @@ public class KeyManagementUtilityReencryptionTest {
     verify(metadataManager).refreshMetadata();
     assertEquals(4, db.getCommitCount(), "1 switch commit and 3 batch commits");
     assertTrue(db.isAutoCommit(), "auto-commit must be restored");
-    assertTrue(db.getSetConfigCalls().isEmpty());
     assertTrue(db.getExecutedSql().stream().anyMatch(sql -> sql.contains("FROM `users`")
         && sql.contains("`ssn` IS NOT NULL") && sql.contains("ORDER BY `id`") && sql.endsWith("FOR UPDATE")));
     assertTrue(db.getExecutedSql().stream().anyMatch(
@@ -183,14 +191,14 @@ public class KeyManagementUtilityReencryptionTest {
   }
 
   @Test
-  void rotate_postgres_setsTriggerCacheOnceAndQuotes() throws Exception {
+  void rotate_postgres_reencryptsAndQuotesIdentifiers() throws Exception {
     init(true, "app.users");
     final TestKey oldKey = createKey("key-users-ssn-1");
     db.setMetadataKeyId(oldKey.id);
     for (long pk = 1; pk <= 4; pk++) {
       db.putRow(pk, encrypt("value-" + pk, oldKey));
     }
-    final String newMasterKeyArn = "arn:aws:kms:us-east-1:123456789012:key/new-master-key";
+    final String newMasterKeyArn = NEW_MASTER_KEY_ARN;
 
     final DataKeyReencryptionResult result =
         utility.rotateDataKeyAndReencrypt("app.users", COLUMN, PK, newMasterKeyArn, 2);
@@ -202,16 +210,58 @@ public class KeyManagementUtilityReencryptionTest {
     for (long pk = 1; pk <= 4; pk++) {
       assertDecryptsTo("value-" + pk, db.getRow(pk), newKey);
     }
-    // Three batch transactions (two full pages, one empty page); the trigger cache is set once.
-    assertEquals(1, db.getSetConfigCalls().size());
-    assertEquals("hmac_key.users.ssn", db.getSetConfigCalls().get(0)[0]);
-    assertEquals(hex(newKey.hmacKey), db.getSetConfigCalls().get(0)[1]);
-    assertEquals(hex(newKey.hmacKey), db.getSessionSetting("hmac_key.users.ssn"));
     assertTrue(db.getKey(newKey.id).name.startsWith("key-users-ssn-"), db.getKey(newKey.id).name);
     assertTrue(db.getExecutedSql().stream().anyMatch(sql -> sql.contains("FROM \"app\".\"users\"")
         && sql.contains("\"ssn\" IS NOT NULL") && sql.contains("ORDER BY \"id\"")));
     assertTrue(db.getExecutedSql().stream().anyMatch(
-        sql -> sql.equals("UPDATE \"app\".\"users\" SET \"ssn\" = ? WHERE \"id\" = ? AND \"ssn\" = ?")));
+        sql -> sql.equals("UPDATE \"app\".\"users\" SET \"ssn\" = ? WHERE \"id\" " + EncryptionSql.PG_EQUALS
+            + " ? AND \"ssn\" "
+            + EncryptionSql.PG_EQUALS + " ?")));
+  }
+
+  @Test
+  void rotate_postgres_metadataSqlUsesTheBuiltInOperator() throws Exception {
+    init(true, TABLE);
+    final TestKey oldKey = createKey("key-users-ssn-1");
+    db.setMetadataKeyId(oldKey.id);
+    for (long pk = 1; pk <= 3; pk++) {
+      db.putRow(pk, encrypt("value-" + pk, oldKey));
+    }
+
+    utility.rotateDataKeyAndReencrypt(TABLE, COLUMN, PK, NEW_MASTER_KEY_ARN, 2);
+
+    // The fake also fails on any metadata SQL that compares with a plain =.
+    final List<String> metadataSql = db.getExecutedSql().stream()
+        .filter(FakeReencryptionDatabase::isMetadataSql)
+        .filter(sql -> !sql.startsWith("INSERT"))
+        .collect(Collectors.toList());
+    assertFalse(metadataSql.isEmpty());
+    for (String sql : metadataSql) {
+      assertTrue(sql.contains(EncryptionSql.PG_EQUALS), sql);
+    }
+    // The application's table is compared with the built-in operators too, on the primary key
+    // as well as the encrypted value column, once the primary key's type was checked.
+    assertEquals(1, db.getPrimaryKeyTypeQueries());
+    assertTrue(db.getExecutedSql().stream().anyMatch(sql -> sql.equals(
+        "UPDATE \"users\" SET \"ssn\" = ? WHERE \"id\" " + EncryptionSql.PG_EQUALS + " ? AND \"ssn\" "
+            + EncryptionSql.PG_EQUALS + " ?")));
+    assertTrue(db.getExecutedSql().stream().anyMatch(
+        sql -> sql.contains(" AND \"id\" " + EncryptionSql.PG_GREATER_THAN + " ? ORDER BY \"id\" LIMIT ?")));
+  }
+
+  @Test
+  void rotate_mysql_sqlHasNoQualifiedOperators() throws Exception {
+    init(false, TABLE);
+    final TestKey oldKey = createKey("key-users-ssn-1");
+    db.setMetadataKeyId(oldKey.id);
+    db.putRow(1, encrypt("value-1", oldKey));
+
+    utility.rotateDataKeyAndReencrypt(TABLE, COLUMN, PK, NEW_MASTER_KEY_ARN, 10);
+
+    assertTrue(db.getExecutedSql().stream().noneMatch(sql -> sql.contains("OPERATOR(")));
+    assertTrue(db.getExecutedSql().stream().anyMatch(sql -> sql.equals(
+        "UPDATE encrypt.encryption_metadata SET key_id = ?, updated_at = ? "
+            + "WHERE table_name = ? AND column_name = ? AND key_id = ?")));
   }
 
   // ---- 2. resume after a mid-run failure -----------------------------------------------------
@@ -347,38 +397,272 @@ public class KeyManagementUtilityReencryptionTest {
     assertRowsEqual(before, db.getRows());
   }
 
-  // ---- 5. repair after the switch and after the legacy rotateDataKey -------------------------
+  // ---- master key allow-list ------------------------------------------------------------------
 
   @Test
-  void repair_afterLegacyRotateDataKey_and_staleWriter() throws Exception {
-    init(false, TABLE);
-    final TestKey keyA = createKey("key-users-ssn-1");
-    db.setMetadataKeyId(keyA.id);
-    for (long pk = 1; pk <= 4; pk++) {
-      db.putRow(pk, encrypt("v" + pk, keyA));
-    }
+  void rotate_withoutAllowList_requiresTheTargetMasterKey() throws Exception {
+    init(false, TABLE, COLUMN, null);
+    final TestKey oldKey = createKey("key-users-ssn-1");
+    db.setMetadataKeyId(oldKey.id);
+    db.putRow(1, encrypt("a", oldKey));
     final Map<Long, byte[]> before = db.getRows();
+
+    assertThrows(IllegalArgumentException.class,
+        () -> utility.rotateDataKeyAndReencrypt(TABLE, COLUMN, PK, null, 10));
+    assertThrows(IllegalArgumentException.class, () -> utility.rotateDataKey(TABLE, COLUMN, null));
+
+    verifyNoInteractions(kmsClient);
+    assertEquals(oldKey.id, db.getMetadataKeyId());
+    assertRowsEqual(before, db.getRows());
+  }
+
+  @Test
+  void rotate_withoutAllowList_usesTheGivenMasterKey() throws Exception {
+    init(false, TABLE, COLUMN, null);
+    final TestKey oldKey = createKey("key-users-ssn-1");
+    db.setMetadataKeyId(oldKey.id);
+    db.putRow(1, encrypt("a", oldKey));
+
+    final DataKeyReencryptionResult result =
+        utility.rotateDataKeyAndReencrypt(TABLE, COLUMN, PK, NEW_MASTER_KEY_ARN, 10);
+
+    assertTrue(result.isComplete());
+    assertEquals(NEW_MASTER_KEY_ARN, db.getKey(result.getCurrentKeyId()).masterKeyArn);
+  }
+
+  @Test
+  void rotate_refusesAnUnlistedTargetMasterKey() throws Exception {
+    init(false, TABLE, COLUMN, MASTER_KEY_ARN);
+    final TestKey oldKey = createKey("key-users-ssn-1");
+    db.setMetadataKeyId(oldKey.id);
+    db.putRow(1, encrypt("a", oldKey));
+
+    final KeyManagementException exception = assertThrows(KeyManagementException.class,
+        () -> utility.rotateDataKeyAndReencrypt(TABLE, COLUMN, PK, NEW_MASTER_KEY_ARN, 10));
+
+    assertEquals(KeyManagementException.UNAUTHORIZED_MASTER_KEY_STATE, exception.getSQLState());
+    verify(kmsClient, never()).generateDataKey(any(GenerateDataKeyRequest.class));
+    assertEquals(oldKey.id, db.getMetadataKeyId());
+    assertEquals(1, db.getKeyCount());
+  }
+
+  @Test
+  void rotate_refusesTheCurrentMasterKey_whenItIsNotListed() throws Exception {
+    init(false, TABLE, COLUMN, NEW_MASTER_KEY_ARN);
+    final TestKey oldKey = createKey("key-users-ssn-1");
+    db.setMetadataKeyId(oldKey.id);
+    db.putRow(1, encrypt("a", oldKey));
+
+    final KeyManagementException exception = assertThrows(KeyManagementException.class,
+        () -> utility.rotateDataKeyAndReencrypt(TABLE, COLUMN, PK, null, 10));
+
+    assertEquals(KeyManagementException.UNAUTHORIZED_MASTER_KEY_STATE, exception.getSQLState());
+    verify(kmsClient, never()).generateDataKey(any(GenerateDataKeyRequest.class));
+    verify(kmsClient, never()).decrypt(any(DecryptRequest.class));
+    assertEquals(oldKey.id, db.getMetadataKeyId());
+  }
+
+  @Test
+  void rotate_refusesAnUnlistedOldMasterKey_beforeTheSwitch() throws Exception {
+    // Only the target is listed: the batches could not decrypt the old data key.
+    init(false, TABLE, COLUMN, NEW_MASTER_KEY_ARN);
+    final TestKey oldKey = createKey("key-users-ssn-1");
+    db.setMetadataKeyId(oldKey.id);
+    db.putRow(1, encrypt("a", oldKey));
+    final Map<Long, byte[]> before = db.getRows();
+
+    final KeyManagementException exception = assertThrows(KeyManagementException.class,
+        () -> utility.rotateDataKeyAndReencrypt(TABLE, COLUMN, PK, NEW_MASTER_KEY_ARN, 10));
+
+    assertEquals(KeyManagementException.UNAUTHORIZED_MASTER_KEY_STATE, exception.getSQLState());
+    verifyNoInteractions(kmsClient);
+    assertEquals(oldKey.id, db.getMetadataKeyId());
+    assertEquals(1, db.getKeyCount());
+    assertRowsEqual(before, db.getRows());
+  }
+
+  @Test
+  void repair_refusesAnUnlistedMasterKey_beforeAnyBatch() throws Exception {
+    init(false, TABLE, COLUMN, NEW_MASTER_KEY_ARN);
+    final TestKey oldKey = createKey("old");
+    final TestKey currentKey = createKey("current");
+    db.setMetadataKeyId(currentKey.id);
+    db.putRow(1, encrypt("a", oldKey));
+    final Map<Long, byte[]> before = db.getRows();
+
+    final KeyManagementException exception = assertThrows(KeyManagementException.class,
+        () -> utility.reencryptRemainingRows(TABLE, COLUMN, PK, Collections.singletonList(oldKey.id), 10));
+
+    assertEquals(KeyManagementException.UNAUTHORIZED_MASTER_KEY_STATE, exception.getSQLState());
+    verifyNoInteractions(kmsClient);
+    assertRowsEqual(before, db.getRows());
+  }
+
+  @Test
+  void repair_withoutAllowList_isRefused() throws Exception {
+    init(false, TABLE, COLUMN, null);
+    final TestKey oldKey = createKey("old");
+    final TestKey currentKey = createKey("current");
+    db.setMetadataKeyId(currentKey.id);
+    db.putRow(1, encrypt("a", oldKey));
+    final Map<Long, byte[]> before = db.getRows();
+
+    assertThrows(IllegalArgumentException.class,
+        () -> utility.reencryptRemainingRows(TABLE, COLUMN, PK, Collections.singletonList(oldKey.id), 10));
+
+    verifyNoInteractions(kmsClient);
+    assertTrue(db.getExecutedSql().isEmpty(), db.getExecutedSql().toString());
+    assertRowsEqual(before, db.getRows());
+  }
+
+  @Test
+  void legacyRotateDataKey_reportsAnUnlistedMasterKey() throws Exception {
+    init(false, TABLE, COLUMN, MASTER_KEY_ARN);
+    final TestKey key = createKey("key-users-ssn-1");
+    db.setMetadataKeyId(key.id);
     when(metadataManager.getColumnConfig(TABLE, COLUMN)).thenReturn(ColumnEncryptionConfig.builder()
         .tableName(TABLE)
         .columnName(COLUMN)
         .algorithm(ALGORITHM)
-        .keyId(keyA.id)
+        .keyId(key.id)
         .keyMetadata(KeyMetadata.builder()
-            .keyId(keyA.id)
+            .keyId(key.id)
             .keyName("key-users-ssn-1")
             .masterKeyArn(MASTER_KEY_ARN)
-            .encryptedDataKey(keyA.encryptedDataKey)
-            .hmacKey(keyA.hmacKey)
+            .encryptedDataKey(key.encryptedDataKey)
+            .hmacKey(key.hmacKey)
             .keySpec("AES_256")
             .createdAt(Instant.now())
             .lastUsedAt(Instant.now())
             .build())
         .build());
 
-    // Legacy behavior (unchanged): new key row, metadata repointed, rows not touched.
+    final KeyManagementException exception = assertThrows(KeyManagementException.class,
+        () -> utility.rotateDataKey(TABLE, COLUMN, NEW_MASTER_KEY_ARN));
+
+    assertEquals(KeyManagementException.UNAUTHORIZED_MASTER_KEY_STATE, exception.getSQLState());
+    verifyNoInteractions(kmsClient);
+    assertEquals(key.id, db.getMetadataKeyId());
+  }
+
+  @Test
+  void generateAndStoreDataKey_reportsAnUnlistedMasterKey() {
+    init(false, TABLE, COLUMN, MASTER_KEY_ARN);
+
+    final KeyManagementException exception = assertThrows(KeyManagementException.class,
+        () -> utility.generateAndStoreDataKey(TABLE, COLUMN, NEW_MASTER_KEY_ARN, null));
+
+    assertEquals(KeyManagementException.UNAUTHORIZED_MASTER_KEY_STATE, exception.getSQLState());
+    verifyNoInteractions(kmsClient);
+  }
+
+  @Test
+  void rotateDataKey_postgres_switchesTheKeyWithTheBuiltInOperator() throws Exception {
+    init(true, TABLE);
+    final TestKey keyA = createKey("key-users-ssn-1");
+    db.setMetadataKeyId(keyA.id);
+    when(metadataManager.getColumnConfig(TABLE, COLUMN)).thenReturn(columnConfig(keyA));
+
+    // The fake fails on any PostgreSQL metadata SQL that compares with a plain =.
     utility.rotateDataKey(TABLE, COLUMN, null);
 
-    final int keyBId = db.getMetadataKeyId();
+    assertNotEquals(keyA.id, db.getMetadataKeyId());
+    assertTrue(db.getExecutedSql().stream().anyMatch(sql -> sql.equals(
+        "UPDATE encrypt.encryption_metadata SET key_id = ?, updated_at = ? WHERE table_name "
+            + EncryptionSql.PG_EQUALS + " ? AND column_name " + EncryptionSql.PG_EQUALS + " ?")));
+  }
+
+  @Test
+  void removeEncryptionForColumn_postgres_deletesOnlyThatColumn() throws Exception {
+    init(true, TABLE);
+    final TestKey keyA = createKey("key-users-ssn-1");
+    db.setMetadataKeyId(keyA.id);
+
+    utility.removeEncryptionForColumn("orders", COLUMN);
+    assertEquals(keyA.id, db.getMetadataKeyId(), "another column's configuration must be kept");
+
+    utility.removeEncryptionForColumn(TABLE, COLUMN);
+    assertEquals(-1, db.getMetadataKeyId());
+    assertTrue(db.getExecutedSql().stream().anyMatch(sql -> sql.equals(
+        "DELETE FROM encrypt.encryption_metadata WHERE table_name " + EncryptionSql.PG_EQUALS
+            + " ? AND column_name " + EncryptionSql.PG_EQUALS + " ?")));
+    verify(metadataManager, times(2)).refreshMetadata();
+  }
+
+  private static ColumnEncryptionConfig columnConfig(TestKey key) {
+    return columnConfig(key, ALGORITHM);
+  }
+
+  private static ColumnEncryptionConfig columnConfig(TestKey key, String algorithm) {
+    return ColumnEncryptionConfig.builder()
+        .tableName(TABLE)
+        .columnName(COLUMN)
+        .algorithm(algorithm)
+        .keyId(key.id)
+        .keyMetadata(KeyMetadata.builder()
+            .keyId(key.id)
+            .keyName("key-users-ssn-1")
+            .masterKeyArn(MASTER_KEY_ARN)
+            .encryptedDataKey(key.encryptedDataKey)
+            .hmacKey(key.hmacKey)
+            .keySpec("AES_256")
+            .createdAt(Instant.now())
+            .lastUsedAt(Instant.now())
+            .build())
+        .build();
+  }
+
+  // ---- 5. repair after the switch and after the legacy rotateDataKey -------------------------
+
+  @Test
+  void rotateDataKey_refusesAColumnWithData_andChangesNothing() throws Exception {
+    init(false, TABLE);
+    final TestKey keyA = createKey("key-users-ssn-1");
+    db.setMetadataKeyId(keyA.id);
+    db.putRow(1, encrypt("v1", keyA));
+    final Map<Long, byte[]> before = db.getRows();
+
+    final KeyManagementException exception =
+        assertThrows(KeyManagementException.class, () -> utility.rotateDataKey(TABLE, COLUMN, null));
+
+    assertTrue(exception.getMessage().contains("rotateDataKeyAndReencrypt"), exception.getMessage());
+    assertTrue(db.getExecutedSql().contains(
+        "SELECT 1 FROM `users` WHERE `ssn` IS NOT NULL LIMIT 1"), db.getExecutedSql().toString());
+    assertEquals(keyA.id, db.getMetadataKeyId());
+    assertEquals(1, db.getKeyCount());
+    assertRowsEqual(before, db.getRows());
+    verifyNoInteractions(kmsClient);
+  }
+
+  @Test
+  void rotateDataKey_worksOnAnEmptyColumn() throws Exception {
+    init(false, TABLE);
+    final TestKey keyA = createKey("key-users-ssn-1");
+    db.setMetadataKeyId(keyA.id);
+    when(metadataManager.getColumnConfig(TABLE, COLUMN)).thenReturn(columnConfig(keyA));
+
+    utility.rotateDataKey(TABLE, COLUMN, null);
+
+    assertNotEquals(keyA.id, db.getMetadataKeyId());
+    assertEquals(2, db.getKeyCount());
+  }
+
+  // ---- 5. repair after the switch and after the legacy rotateDataKey -------------------------
+
+  @Test
+  void repair_afterLegacyRotateDataKey_and_staleWriter() throws Exception {
+    init(false, TABLE);
+    final TestKey keyA = createKey("key-users-ssn-1");
+    for (long pk = 1; pk <= 4; pk++) {
+      db.putRow(pk, encrypt("v" + pk, keyA));
+    }
+    final Map<Long, byte[]> before = db.getRows();
+
+    // The state a release that rotated a column with data left behind: a new key row, the metadata
+    // repointed at it, and the rows not touched.
+    final TestKey keyB = createKey("key-users-ssn-2");
+    db.setMetadataKeyId(keyB.id);
+    final int keyBId = keyB.id;
     assertNotEquals(keyA.id, keyBId);
     assertEquals(2, db.getKeyCount());
     assertRowsEqual(before, db.getRows());
@@ -395,7 +679,6 @@ public class KeyManagementUtilityReencryptionTest {
     assertEquals(6, result.getReencryptedCount());
     assertEquals(0, result.getUnmatchedCount());
     assertEquals(keyBId, result.getCurrentKeyId());
-    final TestKey keyB = keyFromDb(keyBId);
     for (long pk = 1; pk <= 6; pk++) {
       assertDecryptsTo("v" + pk, db.getRow(pk), keyB);
     }
@@ -422,6 +705,85 @@ public class KeyManagementUtilityReencryptionTest {
     assertDecryptsTo("one", db.getRow(1), keyC);
     assertDecryptsTo("two", db.getRow(2), keyC);
     assertDecryptsTo("three", db.getRow(3), keyC);
+  }
+
+  // ---- AES-128-GCM columns: rotation refuses them, re-encryption into a user-created key works --
+
+  @Test
+  void rotate_refusesAnAes128GcmColumn_beforeCallingKms_andChangesNothing() throws Exception {
+    init(false, TABLE);
+    db.setAlgorithm(EncryptionAlgorithm.AES_128_GCM);
+    final TestKey key = createKey("key-users-ssn-1", 16);
+    db.setMetadataKeyId(key.id);
+    db.putRow(1, encryptionService.encrypt("v1", key.dataKey, key.hmacKey, EncryptionAlgorithm.AES_128_GCM));
+    final Map<Long, byte[]> before = db.getRows();
+
+    final KeyManagementException exception = assertThrows(KeyManagementException.class,
+        () -> utility.rotateDataKeyAndReencrypt(TABLE, COLUMN, PK, null, 10));
+
+    assertEquals(KeyManagementException.INVALID_KEY_METADATA_STATE, exception.getSQLState());
+    assertTrue(exception.getMessage().contains(EncryptionAlgorithm.AES_128_GCM), exception.getMessage());
+    assertTrue(exception.getMessage().contains("Nothing was changed"), exception.getMessage());
+    verifyNoInteractions(kmsClient);
+    assertEquals(key.id, db.getMetadataKeyId());
+    assertEquals(1, db.getKeyCount());
+    assertRowsEqual(before, db.getRows());
+    assertEquals(0, db.getCommitCount());
+    assertTrue(db.isAutoCommit());
+  }
+
+  @Test
+  void legacyRotateDataKey_refusesAnAes128GcmColumn_beforeCallingKms() throws Exception {
+    init(false, TABLE);
+    db.setAlgorithm(EncryptionAlgorithm.AES_128_GCM);
+    final TestKey key = createKey("key-users-ssn-1", 16);
+    db.setMetadataKeyId(key.id);
+    when(metadataManager.getColumnConfig(TABLE, COLUMN)).thenReturn(columnConfig(key, EncryptionAlgorithm.AES_128_GCM));
+
+    final KeyManagementException exception = assertThrows(KeyManagementException.class,
+        () -> utility.rotateDataKey(TABLE, COLUMN, null));
+
+    assertEquals(KeyManagementException.INVALID_KEY_METADATA_STATE, exception.getSQLState());
+    assertTrue(exception.getMessage().startsWith("Cannot rotate the data key of users.ssn"), exception.getMessage());
+    assertTrue(exception.getMessage().contains(EncryptionAlgorithm.AES_128_GCM), exception.getMessage());
+    verifyNoInteractions(kmsClient);
+    assertEquals(key.id, db.getMetadataKeyId());
+    assertEquals(1, db.getKeyCount());
+  }
+
+  @Test
+  void legacyRotateDataKey_reportsTheAlgorithm_notTheData_forAnAes128GcmColumnWithData() throws Exception {
+    init(false, TABLE);
+    db.setAlgorithm(EncryptionAlgorithm.AES_128_GCM);
+    final TestKey key = createKey("key-users-ssn-1", 16);
+    db.setMetadataKeyId(key.id);
+    db.putRow(1, encryptionService.encrypt("v1", key.dataKey, key.hmacKey, EncryptionAlgorithm.AES_128_GCM));
+
+    final KeyManagementException exception = assertThrows(KeyManagementException.class,
+        () -> utility.rotateDataKey(TABLE, COLUMN, null));
+
+    assertTrue(exception.getMessage().contains(EncryptionAlgorithm.AES_128_GCM), exception.getMessage());
+    assertFalse(exception.getMessage().contains("rotateDataKeyAndReencrypt"), exception.getMessage());
+    verifyNoInteractions(kmsClient);
+    assertEquals(1, db.getKeyCount());
+  }
+
+  @Test
+  void repair_aes128GcmColumn_withA128BitKeyTheUserCreated_reencryptsIntoTheCurrentKey() throws Exception {
+    init(false, TABLE);
+    db.setAlgorithm(EncryptionAlgorithm.AES_128_GCM);
+    final TestKey oldKey = createKey("old", 16);
+    final TestKey currentKey = createKey("current", 16);
+    db.setMetadataKeyId(currentKey.id);
+    db.putRow(1, encryptionService.encrypt("v1", oldKey.dataKey, oldKey.hmacKey, EncryptionAlgorithm.AES_128_GCM));
+
+    final DataKeyReencryptionResult result =
+        utility.reencryptRemainingRows(TABLE, COLUMN, PK, Collections.singletonList(oldKey.id), 10);
+
+    assertEquals(1, result.getReencryptedCount());
+    assertEquals("v1", encryptionService.decrypt(
+        db.getRow(1), currentKey.dataKey, currentKey.hmacKey, EncryptionAlgorithm.AES_128_GCM, Object.class));
+    verify(kmsClient, never()).generateDataKey(any(GenerateDataKeyRequest.class));
   }
 
   // ---- 6. validation and rejection -----------------------------------------------------------
@@ -645,9 +1007,11 @@ public class KeyManagementUtilityReencryptionTest {
       assertArrayEquals(new String[] {"users", COLUMN}, lookup);
     }
     assertTrue(db.getExecutedSql().stream().anyMatch(
-        sql -> sql.equals("SELECT \"id\", \"ssn\" FROM \"app\".\"users\" WHERE 1=0")));
+        sql -> sql.equals("SELECT \"id\", \"ssn\" FROM \"app\".\"users\" WHERE FALSE")));
     assertTrue(db.getExecutedSql().stream().anyMatch(
-        sql -> sql.equals("UPDATE \"app\".\"users\" SET \"ssn\" = ? WHERE \"id\" = ? AND \"ssn\" = ?")));
+        sql -> sql.equals("UPDATE \"app\".\"users\" SET \"ssn\" = ? WHERE \"id\" " + EncryptionSql.PG_EQUALS
+            + " ? AND \"ssn\" "
+            + EncryptionSql.PG_EQUALS + " ?")));
   }
 
   @Test
@@ -666,7 +1030,6 @@ public class KeyManagementUtilityReencryptionTest {
     assertArrayEquals(new String[] {"users", COLUMN}, db.getMetadataLookups().get(0));
     assertTrue(db.getExecutedSql().stream().anyMatch(
         sql -> sql.equals("UPDATE `app`.`users` SET `ssn` = ? WHERE `id` = ? AND `ssn` = ?")));
-    assertArrayEquals(currentKey.hmacKey, db.getUserVariable("@hmac_key_users_ssn"));
   }
 
   @Test
@@ -685,7 +1048,6 @@ public class KeyManagementUtilityReencryptionTest {
     assertTrue(db.getExecutedSql().stream().anyMatch(
         sql -> sql.equals("UPDATE `users` SET `ssn` = ? WHERE `id` = ? AND `ssn` = ?")));
     assertFalse(db.getExecutedSql().stream().anyMatch(sql -> sql.contains("`USERS`") || sql.contains("`SSN`")));
-    assertEquals(Collections.singletonList("@hmac_key_users_ssn"), db.getUserVariableCalls());
   }
 
   @Test
@@ -704,6 +1066,73 @@ public class KeyManagementUtilityReencryptionTest {
     assertEquals(oldKey.id, db.getMetadataKeyId());
     assertFalse(db.getExecutedSql().stream().anyMatch(sql -> sql.startsWith("INSERT") || sql.startsWith("UPDATE")));
     assertRowsEqual(before, db.getRows());
+  }
+
+  @Test
+  void rotate_postgres_primaryKeyOfNonBuiltInType_refusedBeforeAnyChange() throws Exception {
+    init(true, TABLE);
+    db.setPrimaryKeyType("citext", false);
+    final TestKey oldKey = createKey("old");
+    db.setMetadataKeyId(oldKey.id);
+    db.putRow(1, encrypt("a", oldKey));
+    final Map<Long, byte[]> before = db.getRows();
+
+    final KeyManagementException exception = assertThrows(KeyManagementException.class,
+        () -> utility.rotateDataKeyAndReencrypt(TABLE, COLUMN, PK, null, 10));
+
+    assertTrue(exception.getMessage().contains("primary key column \"id\" must have a built-in type"),
+        exception.getMessage());
+    assertTrue(exception.getMessage().contains("citext"), exception.getMessage());
+    verify(kmsClient, never()).generateDataKey(any(GenerateDataKeyRequest.class));
+    assertEquals(1, db.getKeyCount());
+    assertEquals(oldKey.id, db.getMetadataKeyId());
+    assertFalse(db.getExecutedSql().stream().anyMatch(sql -> sql.startsWith("INSERT") || sql.startsWith("UPDATE")));
+    assertRowsEqual(before, db.getRows());
+  }
+
+  @Test
+  void reencryptRemaining_postgres_primaryKeyOfNonBuiltInType_refusedBeforeAnyChange() throws Exception {
+    init(true, TABLE);
+    db.setPrimaryKeyType("app.order_code", false);
+    final TestKey oldKey = createKey("old");
+    final TestKey currentKey = createKey("current");
+    db.setMetadataKeyId(currentKey.id);
+    db.putRow(1, encrypt("a", oldKey));
+    final Map<Long, byte[]> before = db.getRows();
+
+    final KeyManagementException exception = assertThrows(KeyManagementException.class,
+        () -> utility.reencryptRemainingRows(TABLE, COLUMN, PK, Collections.singletonList(oldKey.id), 10));
+
+    assertTrue(exception.getMessage().contains("app.order_code"), exception.getMessage());
+    assertFalse(db.getExecutedSql().stream().anyMatch(sql -> sql.startsWith("UPDATE")));
+    assertRowsEqual(before, db.getRows());
+  }
+
+  @Test
+  void rotate_postgres_domainOverBuiltInPrimaryKey_isAccepted() throws Exception {
+    init(true, TABLE);
+    // The type query reports a domain as built in when its base type is.
+    db.setPrimaryKeyType("app.user_id", true);
+    final TestKey oldKey = createKey("old");
+    db.setMetadataKeyId(oldKey.id);
+    db.putRow(1, encrypt("a", oldKey));
+
+    final DataKeyReencryptionResult result = utility.rotateDataKeyAndReencrypt(TABLE, COLUMN, PK, null, 10);
+
+    assertEquals(1, result.getReencryptedCount());
+  }
+
+  @Test
+  void rotate_mysql_doesNotCheckThePrimaryKeyType() throws Exception {
+    init(false, TABLE);
+    final TestKey oldKey = createKey("old");
+    db.setMetadataKeyId(oldKey.id);
+    db.putRow(1, encrypt("a", oldKey));
+
+    utility.rotateDataKeyAndReencrypt(TABLE, COLUMN, PK, null, 10);
+
+    assertEquals(0, db.getPrimaryKeyTypeQueries());
+    assertTrue(db.getExecutedSql().stream().noneMatch(sql -> sql.contains("pg_catalog")));
   }
 
   @Test
@@ -743,7 +1172,6 @@ public class KeyManagementUtilityReencryptionTest {
         () -> utility.reencryptRemainingRows("other.users", COLUMN, PK, Collections.singletonList(oldKey.id), 10));
 
     assertEquals(0, db.getCommitCount());
-    assertTrue(db.getUserVariableCalls().isEmpty());
     assertTrue(db.getRowUpdatePks().isEmpty());
     assertRowsEqual(before, db.getRows());
     assertTrue(db.isAutoCommit());
@@ -784,7 +1212,6 @@ public class KeyManagementUtilityReencryptionTest {
     assertTrue(exception.getMessage().contains("new key id " + newKeyId), exception.getMessage());
     assertTrue(exception.getMessage().contains("was deleted"), exception.getMessage());
     assertTrue(exception.getMessage().contains("still uses key id " + oldKey.id), exception.getMessage());
-    assertTrue(db.getSetConfigCalls().isEmpty());
     assertTrue(db.isAutoCommit());
   }
 
@@ -833,13 +1260,13 @@ public class KeyManagementUtilityReencryptionTest {
     final TestKey oldKey = createKey("old");
     db.setMetadataKeyId(oldKey.id);
     db.putRow(1, encrypt("a", oldKey));
-    db.failOnSetConfig();
+    db.failOnExecuteBatchNumber(1);
 
     final KeyManagementException exception = assertThrows(KeyManagementException.class,
         () -> utility.rotateDataKeyAndReencrypt(TABLE, COLUMN, PK, null, 10));
 
     final int newKeyId = db.getMetadataKeyId();
-    assertNotEquals(oldKey.id, newKeyId, "the switch is committed before the trigger cache is set");
+    assertNotEquals(oldKey.id, newKeyId, "the switch is committed before the first batch runs");
     assertEquals(2, db.getKeyCount());
     assertTrue(exception.getMessage().contains("old key id(s) [" + oldKey.id + "]"), exception.getMessage());
     assertTrue(exception.getMessage().contains("failed in batch 1"), exception.getMessage());
@@ -847,79 +1274,7 @@ public class KeyManagementUtilityReencryptionTest {
     assertTrue(db.isAutoCommit());
   }
 
-  // ---- 9. trigger cache and statement reuse --------------------------------------------------
-
-  @Test
-  void rotate_postgres_triggerCacheSurvivesBatchRollback() throws Exception {
-    init(true, TABLE);
-    final TestKey oldKey = createKey("old");
-    db.setMetadataKeyId(oldKey.id);
-    for (long pk = 1; pk <= 4; pk++) {
-      db.putRow(pk, encrypt("v" + pk, oldKey));
-    }
-    // The first batch fails and is rolled back; the trigger cache was committed before it.
-    db.failOnExecuteBatchNumber(1);
-
-    assertThrows(KeyManagementException.class,
-        () -> utility.rotateDataKeyAndReencrypt(TABLE, COLUMN, PK, null, 2));
-
-    final TestKey newKey = keyFromDb(db.getMetadataKeyId());
-    assertTrue(db.getRollbackCount() >= 1);
-    assertEquals(1, db.getSetConfigCalls().size());
-    assertEquals(hex(newKey.hmacKey), db.getSessionSetting("hmac_key.users.ssn"));
-  }
-
-  @Test
-  void repair_postgres_setsTriggerCacheToCurrentKey() throws Exception {
-    init(true, TABLE);
-    final TestKey oldKey = createKey("old");
-    final TestKey currentKey = createKey("current");
-    db.setMetadataKeyId(currentKey.id);
-    for (long pk = 1; pk <= 5; pk++) {
-      db.putRow(pk, encrypt("v" + pk, oldKey));
-    }
-
-    final DataKeyReencryptionResult result =
-        utility.reencryptRemainingRows(TABLE, COLUMN, PK, Collections.singletonList(oldKey.id), 2);
-
-    assertEquals(5, result.getReencryptedCount());
-    assertEquals(1, db.getSetConfigCalls().size());
-    assertEquals("hmac_key.users.ssn", db.getSetConfigCalls().get(0)[0]);
-    assertEquals(hex(currentKey.hmacKey), db.getSessionSetting("hmac_key.users.ssn"));
-  }
-
-  @Test
-  void rotate_mysql_setsTriggerUserVariableOnce() throws Exception {
-    init(false, TABLE);
-    final TestKey oldKey = createKey("old");
-    db.setMetadataKeyId(oldKey.id);
-    for (long pk = 1; pk <= 7; pk++) {
-      db.putRow(pk, encrypt("v" + pk, oldKey));
-    }
-
-    final DataKeyReencryptionResult result = utility.rotateDataKeyAndReencrypt(TABLE, COLUMN, PK, null, 3);
-
-    final TestKey newKey = keyFromDb(result.getCurrentKeyId());
-    assertEquals(1, db.countPrepared(sql -> sql.equals("SET @hmac_key_users_ssn = ?")));
-    assertArrayEquals(newKey.hmacKey, db.getUserVariable("@hmac_key_users_ssn"));
-    assertTrue(db.getSetConfigCalls().isEmpty());
-    assertEquals(4, db.getCommitCount(), "1 switch commit and 3 batch commits");
-  }
-
-  @Test
-  void rotate_mysql_longNames_skipTriggerVariable() throws Exception {
-    final String longTable = repeat('t', 60);
-    init(false, longTable);
-    final TestKey oldKey = createKey("old");
-    db.setMetadataKeyId(oldKey.id);
-    db.putRow(1, encrypt("a", oldKey));
-
-    final DataKeyReencryptionResult result = utility.rotateDataKeyAndReencrypt(longTable, COLUMN, PK, null, 10);
-
-    assertEquals(1, result.getReencryptedCount());
-    assertFalse(db.getExecutedSql().stream().anyMatch(sql -> sql.startsWith("SET @")));
-    assertTrue(db.getUserVariableCalls().isEmpty());
-  }
+  // ---- 9. statement reuse --------------------------------------------------------------------
 
   @Test
   void rotate_preparesStatementsOnce() throws Exception {
@@ -956,8 +1311,12 @@ public class KeyManagementUtilityReencryptionTest {
   }
 
   private TestKey createKey(String name) {
+    return createKey(name, 32);
+  }
+
+  private TestKey createKey(String name, int dataKeyLength) {
     final byte[] blob = randomBytes(16);
-    final byte[] dataKey = randomBytes(32);
+    final byte[] dataKey = randomBytes(dataKeyLength);
     final byte[] hmacKey = randomBytes(32);
     kmsPlaintexts.put(base64(blob), dataKey);
     final int id = db.addKey(name, MASTER_KEY_ARN, base64(blob), hmacKey);
@@ -1001,13 +1360,5 @@ public class KeyManagementUtilityReencryptionTest {
 
   private static String base64(byte[] bytes) {
     return Base64.getEncoder().encodeToString(bytes);
-  }
-
-  private static String hex(byte[] bytes) {
-    final StringBuilder sb = new StringBuilder();
-    for (byte b : bytes) {
-      sb.append(String.format("%02x", b));
-    }
-    return sb.toString();
   }
 }

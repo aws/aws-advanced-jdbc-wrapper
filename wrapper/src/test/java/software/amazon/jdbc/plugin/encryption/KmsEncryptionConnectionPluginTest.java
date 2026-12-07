@@ -28,16 +28,29 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import java.io.ByteArrayInputStream;
 import java.io.StringReader;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.sql.Array;
+import java.sql.Blob;
+import java.sql.Clob;
 import java.sql.Connection;
+import java.sql.NClob;
 import java.sql.PreparedStatement;
+import java.sql.Ref;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
+import java.sql.RowId;
 import java.sql.SQLException;
+import java.sql.SQLXML;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -58,6 +71,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import org.postgresql.PGResultSetMetaData;
 import software.amazon.jdbc.JdbcCallable;
 import software.amazon.jdbc.PluginCallContext;
 import software.amazon.jdbc.PluginService;
@@ -67,6 +81,7 @@ import software.amazon.jdbc.plugin.encryption.metadata.MetadataException;
 import software.amazon.jdbc.plugin.encryption.metadata.MetadataManager;
 import software.amazon.jdbc.plugin.encryption.model.ColumnEncryptionConfig;
 import software.amazon.jdbc.plugin.encryption.model.KeyMetadata;
+import software.amazon.jdbc.plugin.encryption.service.EncryptionException;
 import software.amazon.jdbc.plugin.encryption.service.EncryptionService;
 import software.amazon.jdbc.plugin.sqlparser.SqlParserConnectionPlugin;
 import software.amazon.jdbc.targetdriverdialect.GenericTargetDriverDialect;
@@ -86,7 +101,9 @@ public class KmsEncryptionConnectionPluginTest {
   @Mock PreparedStatement mockPreparedStatement;
   @Mock ResultSet mockResultSet;
   @Mock ResultSetMetaData mockResultSetMetaData;
+  @Mock PGResultSetMetaData mockPgResultSetMetaData;
   @Mock Connection mockConnection;
+  @Mock Statement mockStatement;
 
   private final byte[] testDataKey = new byte[32];
   private final byte[] testHmacKey = new byte[32];
@@ -160,7 +177,7 @@ public class KmsEncryptionConnectionPluginTest {
     // Set up statement context by calling prepareStatement first
     when(mockPreparedStatement.getConnection()).thenReturn(mockConnection);
 
-    populateContext("users", java.util.Collections.singletonMap(2, "ssn"));
+    populateContext("users", java.util.Collections.singletonMap(2, "users.ssn"));
     plugin.execute(
         PreparedStatement.class, SQLException.class, mockConnection,
         "Connection.prepareStatement", () -> mockPreparedStatement,
@@ -250,11 +267,10 @@ public class KmsEncryptionConnectionPluginTest {
   }
 
   /**
-   * A bare column name keeps using the statement's parsed table, so the positional mapping path is
-   * unchanged by the qualified-identifier handling.
+   * A bare column name is an annotation whose table is not certain, so its value is not encrypted.
    */
   @Test
-  void test_setString_bareColumnStillUsesParsedTable() throws Exception {
+  void test_setString_bareColumnIsNotEncrypted() throws Exception {
     when(mockPreparedStatement.getConnection()).thenReturn(mockConnection);
 
     populateContext("users", java.util.Collections.singletonMap(1, "ssn"));
@@ -263,21 +279,24 @@ public class KmsEncryptionConnectionPluginTest {
         "Connection.prepareStatement", () -> mockPreparedStatement,
         "INSERT INTO users (ssn) VALUES (?)");
 
-    when(mockMetadataManager.isColumnEncrypted("users", "ssn")).thenReturn(false);
-
+    boolean[] called = {false};
     plugin.execute(
         Void.class, SQLException.class, mockPreparedStatement,
-        "PreparedStatement.setString", () -> null,
+        "PreparedStatement.setString", () -> {
+          called[0] = true;
+          return null;
+        },
         1, "123-45-6789");
 
-    verify(mockMetadataManager).isColumnEncrypted("users", "ssn");
+    assertTrue(called[0]);
+    verify(mockMetadataManager, never()).isColumnEncrypted(anyString(), anyString());
   }
 
   @Test
   void test_setString_passesThrough_forNonEncryptedColumn() throws Exception {
     when(mockPreparedStatement.getConnection()).thenReturn(mockConnection);
 
-    populateContext("users", java.util.Collections.singletonMap(1, "name"));
+    populateContext("users", java.util.Collections.singletonMap(1, "users.name"));
     plugin.execute(
         PreparedStatement.class, SQLException.class, mockConnection,
         "Connection.prepareStatement", () -> mockPreparedStatement,
@@ -345,6 +364,87 @@ public class KmsEncryptionConnectionPluginTest {
   }
 
   @Test
+  void test_setString_zeroizesDataKey_whenEncryptionFails() throws Exception {
+    when(mockPreparedStatement.getConnection()).thenReturn(mockConnection);
+    populateContext("users", java.util.Collections.singletonMap(2, "users.ssn"));
+    plugin.execute(
+        PreparedStatement.class, SQLException.class, mockConnection,
+        "Connection.prepareStatement", () -> mockPreparedStatement,
+        "INSERT INTO users (name, ssn) VALUES (?, ?)");
+
+    final byte[] dataKey = nonZeroKey();
+    when(mockMetadataManager.isColumnEncrypted("users", "ssn")).thenReturn(true);
+    when(mockMetadataManager.getColumnConfig("users", "ssn")).thenReturn(createTestConfig());
+    when(mockKeyManager.decryptDataKey(anyString(), anyString())).thenReturn(dataKey);
+    final EncryptionException failure = new EncryptionException("encrypt failed");
+    when(mockEncryptionService.encrypt(any(), any(), any(), anyString())).thenThrow(failure);
+
+    final SQLException thrown = assertThrows(SQLException.class, () -> plugin.execute(
+        Void.class, SQLException.class, mockPreparedStatement,
+        "PreparedStatement.setString", () -> null,
+        2, "123-45-6789"));
+
+    assertSame(failure, thrown);
+    assertArrayEquals(new byte[dataKey.length], dataKey);
+    verify(mockPreparedStatement, never()).setBytes(anyInt(), any());
+  }
+
+  @Test
+  void test_getString_zeroizesDataKey_whenDecryptionFails() throws Exception {
+    when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetaData);
+    when(mockResultSetMetaData.getColumnName(1)).thenReturn("ssn");
+    when(mockResultSetMetaData.getTableName(1)).thenReturn("users");
+
+    final byte[] dataKey = nonZeroKey();
+    when(mockMetadataManager.isColumnEncrypted("users", "ssn")).thenReturn(true);
+    when(mockMetadataManager.getColumnConfig("users", "ssn")).thenReturn(createTestConfig());
+    when(mockKeyManager.decryptDataKey(anyString(), anyString())).thenReturn(dataKey);
+    when(mockResultSet.getObject(1)).thenReturn(testEncrypted);
+    when(mockResultSet.getBytes(1)).thenReturn(testEncrypted);
+    final EncryptionException failure = new EncryptionException("decrypt failed");
+    when(mockEncryptionService.decrypt(any(), any(), any(), anyString(), eq(String.class)))
+        .thenThrow(failure);
+
+    final SQLException thrown = assertThrows(SQLException.class, () -> plugin.execute(
+        String.class, SQLException.class, mockResultSet,
+        "ResultSet.getString", () -> "raw-value",
+        1));
+
+    assertSame(failure, thrown);
+    assertArrayEquals(new byte[dataKey.length], dataKey);
+  }
+
+  @Test
+  void test_getString_zeroizesDataKey_afterDecryption() throws Exception {
+    when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetaData);
+    when(mockResultSetMetaData.getColumnName(1)).thenReturn("ssn");
+    when(mockResultSetMetaData.getTableName(1)).thenReturn("users");
+
+    final byte[] dataKey = nonZeroKey();
+    when(mockMetadataManager.isColumnEncrypted("users", "ssn")).thenReturn(true);
+    when(mockMetadataManager.getColumnConfig("users", "ssn")).thenReturn(createTestConfig());
+    when(mockKeyManager.decryptDataKey(anyString(), anyString())).thenReturn(dataKey);
+    when(mockResultSet.getObject(1)).thenReturn(testEncrypted);
+    when(mockResultSet.getBytes(1)).thenReturn(testEncrypted);
+    when(mockEncryptionService.decrypt(any(), any(), any(), anyString(), eq(String.class)))
+        .thenReturn("123-45-6789");
+
+    final String result = plugin.execute(
+        String.class, SQLException.class, mockResultSet,
+        "ResultSet.getString", () -> "raw-value",
+        1);
+
+    assertEquals("123-45-6789", result);
+    assertArrayEquals(new byte[dataKey.length], dataKey);
+  }
+
+  private static byte[] nonZeroKey() {
+    final byte[] key = new byte[32];
+    Arrays.fill(key, (byte) 7);
+    return key;
+  }
+
+  @Test
   void test_getString_passesThrough_forNonEncryptedColumn() throws Exception {
     when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetaData);
     when(mockResultSetMetaData.getColumnName(1)).thenReturn("name");
@@ -370,6 +470,7 @@ public class KmsEncryptionConnectionPluginTest {
   void test_getString_byLabel_resolvesTablePerColumn() throws Exception {
     when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetaData);
     when(mockResultSet.findColumn("ssn")).thenReturn(2);
+    when(mockResultSetMetaData.getColumnName(2)).thenReturn("ssn");
     when(mockResultSetMetaData.getTableName(2)).thenReturn("users");
 
     ColumnEncryptionConfig config = createTestConfig(); //
@@ -387,6 +488,195 @@ public class KmsEncryptionConnectionPluginTest {
         "ResultSet.getString", () -> "raw", "ssn");
 
     assertEquals("123-45-6789", result);
+  }
+
+  @Test
+  void test_getString_byAliasLabel_decryptsBaseColumn() throws Exception {
+    // SELECT ssn AS s FROM users, read as getString("s")
+    when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetaData);
+    when(mockResultSet.findColumn("s")).thenReturn(2);
+    when(mockResultSetMetaData.getColumnName(2)).thenReturn("ssn");
+    when(mockResultSetMetaData.getTableName(2)).thenReturn("users");
+    stubEncryptedSsnDecryption();
+    when(mockResultSet.getBytes("s")).thenReturn(testEncrypted);
+
+    final String result = plugin.execute(
+        String.class, SQLException.class, mockResultSet,
+        "ResultSet.getString", () -> "raw", "s");
+
+    assertEquals("123-45-6789", result);
+    verify(mockResultSet).getBytes("s");
+    verify(mockMetadataManager, never()).isColumnEncrypted("users", "s");
+  }
+
+  @Test
+  void test_getString_pg_byAliasIndex_decryptsBaseColumn() throws Exception {
+    // pgjdbc returns the label from getColumnName, so only the base column name identifies ssn.
+    usePgDialectWithAliasedSsnAt(1);
+    when(mockResultSet.getObject(1)).thenReturn(testEncrypted);
+    when(mockResultSet.getBytes(1)).thenReturn(testEncrypted);
+
+    final String result = plugin.execute(
+        String.class, SQLException.class, mockResultSet,
+        "ResultSet.getString", () -> "raw", 1);
+
+    assertEquals("123-45-6789", result);
+  }
+
+  @Test
+  void test_getString_pg_byAliasLabel_decryptsBaseColumn() throws Exception {
+    usePgDialectWithAliasedSsnAt(1);
+    when(mockResultSet.findColumn("s")).thenReturn(1);
+    when(mockResultSet.getObject("s")).thenReturn(testEncrypted);
+    when(mockResultSet.getBytes("s")).thenReturn(testEncrypted);
+
+    final String result = plugin.execute(
+        String.class, SQLException.class, mockResultSet,
+        "ResultSet.getString", () -> "raw", "s");
+
+    assertEquals("123-45-6789", result);
+  }
+
+  @Test
+  void test_getString_pg_expressionLabelledAsEncryptedColumn_passesThrough() throws Exception {
+    // SELECT upper(name) AS ssn FROM users: an expression has no table and no base column.
+    when(mockPluginService.getTargetDriverDialect()).thenReturn(new PgTargetDriverDialect());
+    when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetaData);
+    when(mockResultSet.findColumn("ssn")).thenReturn(1);
+    when(mockResultSetMetaData.isWrapperFor(PGResultSetMetaData.class)).thenReturn(true);
+    when(mockResultSetMetaData.unwrap(PGResultSetMetaData.class)).thenReturn(mockPgResultSetMetaData);
+    when(mockResultSetMetaData.getColumnName(1)).thenReturn("ssn");
+    when(mockResultSetMetaData.getTableName(1)).thenReturn("");
+    when(mockPgResultSetMetaData.getBaseColumnName(1)).thenReturn("");
+
+    final String byLabel = plugin.execute(
+        String.class, SQLException.class, mockResultSet,
+        "ResultSet.getString", () -> "ALICE", "ssn");
+    final String byIndex = plugin.execute(
+        String.class, SQLException.class, mockResultSet,
+        "ResultSet.getString", () -> "ALICE", 1);
+
+    assertEquals("ALICE", byLabel);
+    assertEquals("ALICE", byIndex);
+    verifyNoInteractions(mockMetadataManager, mockEncryptionService);
+  }
+
+  @Test
+  void test_getString_pg_plainColumnLabelledAsEncryptedColumn_passesThrough() throws Exception {
+    // SELECT name AS ssn FROM users: the label names an encrypted column, the base column does not.
+    when(mockPluginService.getTargetDriverDialect()).thenReturn(new PgTargetDriverDialect());
+    when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetaData);
+    when(mockResultSet.findColumn("ssn")).thenReturn(1);
+    when(mockResultSetMetaData.isWrapperFor(PGResultSetMetaData.class)).thenReturn(true);
+    when(mockResultSetMetaData.unwrap(PGResultSetMetaData.class)).thenReturn(mockPgResultSetMetaData);
+    when(mockResultSetMetaData.getColumnName(1)).thenReturn("ssn");
+    when(mockResultSetMetaData.getTableName(1)).thenReturn("users");
+    when(mockPgResultSetMetaData.getBaseColumnName(1)).thenReturn("name");
+    when(mockMetadataManager.isColumnEncrypted("users", "ssn")).thenReturn(true);
+
+    final String byLabel = plugin.execute(
+        String.class, SQLException.class, mockResultSet,
+        "ResultSet.getString", () -> "Alice", "ssn");
+    final String byIndex = plugin.execute(
+        String.class, SQLException.class, mockResultSet,
+        "ResultSet.getString", () -> "Alice", 1);
+
+    assertEquals("Alice", byLabel);
+    assertEquals("Alice", byIndex);
+    verify(mockMetadataManager, never()).isColumnEncrypted("users", "ssn");
+    verifyNoInteractions(mockEncryptionService);
+  }
+
+  @Test
+  void test_getString_expressionWithLabelAsColumnName_passesThrough() throws Exception {
+    // MariaDB Connector/J returns the label from getColumnName for an expression, but no table.
+    when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetaData);
+    when(mockResultSet.findColumn("ssn")).thenReturn(1);
+    when(mockResultSetMetaData.getColumnName(1)).thenReturn("ssn");
+    when(mockResultSetMetaData.getTableName(1)).thenReturn("");
+
+    final String byLabel = plugin.execute(
+        String.class, SQLException.class, mockResultSet,
+        "ResultSet.getString", () -> "ALICE", "ssn");
+    final String byIndex = plugin.execute(
+        String.class, SQLException.class, mockResultSet,
+        "ResultSet.getString", () -> "ALICE", 1);
+
+    assertEquals("ALICE", byLabel);
+    assertEquals("ALICE", byIndex);
+    verifyNoInteractions(mockMetadataManager, mockEncryptionService);
+  }
+
+  @Test
+  void test_getString_pg_metadataNotFromPgjdbc_usesColumnName() throws Exception {
+    when(mockPluginService.getTargetDriverDialect()).thenReturn(new PgTargetDriverDialect());
+    when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetaData);
+    when(mockResultSetMetaData.isWrapperFor(PGResultSetMetaData.class)).thenReturn(false);
+    when(mockResultSetMetaData.getColumnName(1)).thenReturn("ssn");
+    when(mockResultSetMetaData.getTableName(1)).thenReturn("users");
+    stubEncryptedSsnDecryption();
+    when(mockResultSet.getObject(1)).thenReturn(testEncrypted);
+    when(mockResultSet.getBytes(1)).thenReturn(testEncrypted);
+
+    final String result = plugin.execute(
+        String.class, SQLException.class, mockResultSet,
+        "ResultSet.getString", () -> "raw", 1);
+
+    assertEquals("123-45-6789", result);
+    verify(mockResultSetMetaData, never()).unwrap(any());
+  }
+
+  @Test
+  void test_getString_unknownLabel_passesThroughToDriver() throws Exception {
+    final SQLException driverError = new SQLException("The column name nope was not found");
+    when(mockResultSet.findColumn("nope")).thenThrow(driverError);
+
+    final SQLException thrown = assertThrows(SQLException.class, () -> plugin.execute(
+        String.class, SQLException.class, mockResultSet,
+        "ResultSet.getString", () -> {
+          throw driverError;
+        }, "nope"));
+
+    assertSame(driverError, thrown);
+    verifyNoInteractions(mockMetadataManager);
+  }
+
+  @Test
+  void test_getString_metadataFailure_propagates() throws Exception {
+    final SQLException failure = new SQLException("metadata unavailable");
+    when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetaData);
+    when(mockResultSetMetaData.getTableName(1)).thenThrow(failure);
+    final boolean[] called = {false};
+
+    final SQLException thrown = assertThrows(SQLException.class, () -> plugin.execute(
+        String.class, SQLException.class, mockResultSet,
+        "ResultSet.getString", () -> {
+          called[0] = true;
+          return "raw";
+        }, 1));
+
+    assertSame(failure, thrown);
+    assertFalse(called[0], "A column that cannot be checked must not be returned as-is");
+  }
+
+  /** Stubs a PostgreSQL result set whose column {@code index} is {@code users.ssn AS s}. */
+  private void usePgDialectWithAliasedSsnAt(final int index) throws Exception {
+    when(mockPluginService.getTargetDriverDialect()).thenReturn(new PgTargetDriverDialect());
+    when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetaData);
+    when(mockResultSetMetaData.isWrapperFor(PGResultSetMetaData.class)).thenReturn(true);
+    when(mockResultSetMetaData.unwrap(PGResultSetMetaData.class)).thenReturn(mockPgResultSetMetaData);
+    when(mockResultSetMetaData.getColumnName(index)).thenReturn("s");
+    when(mockResultSetMetaData.getTableName(index)).thenReturn("users");
+    when(mockPgResultSetMetaData.getBaseColumnName(index)).thenReturn("ssn");
+    stubEncryptedSsnDecryption();
+  }
+
+  private void stubEncryptedSsnDecryption() throws Exception {
+    when(mockMetadataManager.isColumnEncrypted("users", "ssn")).thenReturn(true);
+    when(mockMetadataManager.getColumnConfig("users", "ssn")).thenReturn(createTestConfig());
+    when(mockKeyManager.decryptDataKey(anyString(), anyString())).thenReturn(testDataKey);
+    when(mockEncryptionService.decrypt(eq(testEncrypted), any(), any(), anyString(), eq(String.class)))
+        .thenReturn("123-45-6789");
   }
 
   @Test
@@ -843,29 +1133,338 @@ public class KmsEncryptionConnectionPluginTest {
     assertEquals(indexes(2), boundEncrypted(2, "PreparedStatement.setNString"));
   }
 
-  @Test
-  void test_chained_streamSetter_onEncryptedColumn_throws_elsePassesThrough() throws Exception {
+  private static final String SECRET = "123-45-6789";
+
+  static Stream<Arguments> refusedSetters() throws Exception {
+    byte[] secretBytes = SECRET.getBytes(StandardCharsets.UTF_8);
+    return Stream.of(
+        Arguments.of("PreparedStatement.setCharacterStream", new StringReader(SECRET)),
+        Arguments.of("PreparedStatement.setNCharacterStream", new StringReader(SECRET)),
+        Arguments.of("PreparedStatement.setAsciiStream", new ByteArrayInputStream(secretBytes)),
+        Arguments.of("PreparedStatement.setBinaryStream", new ByteArrayInputStream(secretBytes)),
+        Arguments.of("PreparedStatement.setUnicodeStream", new ByteArrayInputStream(secretBytes)),
+        Arguments.of("PreparedStatement.setClob", mock(Clob.class)),
+        Arguments.of("PreparedStatement.setNClob", mock(NClob.class)),
+        Arguments.of("PreparedStatement.setBlob", mock(Blob.class)),
+        Arguments.of("PreparedStatement.setURL", new URL("https://example.com/" + SECRET)),
+        Arguments.of("PreparedStatement.setArray", mock(Array.class)),
+        Arguments.of("PreparedStatement.setRef", mock(Ref.class)),
+        Arguments.of("PreparedStatement.setRowId", mock(RowId.class)),
+        Arguments.of("PreparedStatement.setSQLXML", mock(SQLXML.class)));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("refusedSetters")
+  void test_chained_refusedSetter_onEncryptedColumn_throws_elsePassesThrough(
+      String setter, Object value) throws Exception {
     stubEncryptedUsersSsn();
     prepareChained("INSERT INTO users (name, ssn) VALUES (?, ?)");
 
     SQLException e = assertThrows(SQLException.class, () -> plugin.execute(
-        Void.class, SQLException.class, mockPreparedStatement,
-        "PreparedStatement.setCharacterStream", () -> null,
-        2, new StringReader("123-45-6789")));
+        Void.class, SQLException.class, mockPreparedStatement, setter, () -> null, 2, value));
     assertTrue(e.getMessage().contains("users.ssn"), e.getMessage());
-    assertTrue(e.getMessage().contains("PreparedStatement.setCharacterStream"), e.getMessage());
-    assertFalse(e.getMessage().contains("123-45-6789"), e.getMessage());
+    assertTrue(e.getMessage().contains(setter), e.getMessage());
+    assertFalse(e.getMessage().contains(SECRET), e.getMessage());
 
     boolean[] called = {false};
     plugin.execute(
-        Void.class, SQLException.class, mockPreparedStatement,
-        "PreparedStatement.setCharacterStream", () -> {
+        Void.class, SQLException.class, mockPreparedStatement, setter, () -> {
           called[0] = true;
           return null;
         },
-        1, new StringReader("Alice"));
-    assertTrue(called[0], "Stream setter on a non-encrypted column must pass through");
+        1, value);
+    assertTrue(called[0], setter + " on a non-encrypted column must pass through");
     verify(mockPreparedStatement, never()).setBytes(anyInt(), any());
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Values that are not bind parameters, and SQL passed directly to execute* / addBatch
+  // ---------------------------------------------------------------------------------------------
+
+  /**
+   * Runs {@code sql} through sqlParser and kmsEncryption as {@code methodName} on a plain
+   * Statement, and reports whether the call reached the driver.
+   */
+  private boolean executeChained(String methodName, String sql) throws SQLException {
+    return executeChained(methodName, mockStatement, sql);
+  }
+
+  private boolean executeChained(String methodName, Object statement, String sql) throws SQLException {
+    when(mockStatement.getConnection()).thenReturn(mockConnection);
+    callContext.reset();
+    boolean[] called = {false};
+    SqlParserConnectionPlugin parserPlugin =
+        new SqlParserConnectionPlugin(mockPluginService, new Properties());
+    parserPlugin.execute(
+        Object.class, SQLException.class, statement, methodName,
+        () -> plugin.execute(
+            Object.class, SQLException.class, statement, methodName,
+            () -> {
+              called[0] = true;
+              return null;
+            },
+            sql),
+        new Object[] {sql});
+    return called[0];
+  }
+
+  static Stream<Arguments> sqlExecutionMethods() {
+    return Stream.of(
+        Arguments.of("Statement.execute"),
+        Arguments.of("Statement.executeQuery"),
+        Arguments.of("Statement.executeUpdate"),
+        Arguments.of("Statement.addBatch"));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("sqlExecutionMethods")
+  void test_statement_literalIntoEncryptedColumn_throwsBeforeReachingDriver(String methodName)
+      throws Exception {
+    stubEncryptedUsersSsn();
+    String sql = "INSERT INTO users (name, ssn) VALUES ('Alice', '123-45-6789')";
+
+    boolean[] reached = {false};
+    SQLException e = assertThrows(SQLException.class, () -> reached[0] = executeChained(methodName, sql));
+
+    assertFalse(reached[0]);
+    assertTrue(e.getMessage().contains("users"), e.getMessage());
+    assertTrue(e.getMessage().contains("column ssn is written with a literal"), e.getMessage());
+    assertFalse(e.getMessage().contains("123-45-6789"), e.getMessage());
+    assertFalse(e.getMessage().contains("encryptionFailOnUnmappedParameter"), e.getMessage());
+  }
+
+  static Stream<Arguments> statementUnencryptableWrites() {
+    return Stream.of(
+        Arguments.of("update", "UPDATE users SET ssn = '123' WHERE id = 1", "a literal"),
+        Arguments.of("expression", "UPDATE users SET ssn = concat('1', '2')", "an expression that reads no column"),
+        Arguments.of("multiRow", "INSERT INTO users (name, ssn) VALUES ('a', '1'), ('b', '2')", "a literal"),
+        Arguments.of("upsertLiteral",
+            "INSERT INTO users (name, ssn) VALUES ('a', NULL) ON CONFLICT (name) DO UPDATE SET ssn = 'x'",
+            "a literal"),
+        Arguments.of("insertSelectLiteral", "INSERT INTO users (name, ssn) SELECT 'a', '1'", "a literal"),
+        Arguments.of("insertSet", "INSERT INTO users SET name = 'a', ssn = '1'", "a literal"));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("statementUnencryptableWrites")
+  void test_statement_unencryptableValue_throws(String id, String sql, String kind) throws Exception {
+    stubEncryptedUsersSsn();
+
+    SQLException e = assertThrows(SQLException.class, () -> executeChained("Statement.executeUpdate", sql));
+
+    assertTrue(e.getMessage().contains("column ssn is written with " + kind), e.getMessage());
+  }
+
+  @Test
+  void test_statement_multiTableUpdateOfEncryptedColumn_throws() throws Exception {
+    stubEncryptedUsersSsn();
+    when(mockPluginService.getTargetDriverDialect())
+        .thenReturn(new software.amazon.jdbc.targetdriverdialect.MysqlConnectorJTargetDriverDialect());
+
+    SQLException e = assertThrows(SQLException.class, () -> executeChained("Statement.executeUpdate",
+        "UPDATE other o JOIN users u ON o.id = u.id SET u.ssn = 'x'"));
+
+    assertTrue(e.getMessage().contains("column ssn is written with a literal"), e.getMessage());
+  }
+
+  @Test
+  void test_otherStatementTypes_literalIntoEncryptedColumn_throws() throws Exception {
+    stubEncryptedUsersSsn();
+    String sql = "INSERT INTO users (name, ssn) VALUES ('a', '1')";
+
+    // Statement.addBatch on a prepared statement is addBatch(String), which some drivers, such as
+    // MySQL Connector/J, accept and send as-is.
+    for (String methodName : Arrays.asList(
+        "PreparedStatement.executeUpdate", "CallableStatement.execute", "CallableStatement.executeUpdate",
+        "Statement.addBatch")) {
+      SQLException e = assertThrows(SQLException.class,
+          () -> executeChained(methodName, mockPreparedStatement, sql), methodName);
+      assertTrue(e.getMessage().contains("column ssn is written with a literal"), methodName + ": " + e.getMessage());
+    }
+  }
+
+  @Test
+  void test_statement_unencryptableValue_throwsEvenWhenNotStrict() throws Exception {
+    stubEncryptedUsersSsn();
+    when(mockUtility.isFailOnUnmappedParameter()).thenReturn(false);
+
+    assertThrows(SQLException.class,
+        () -> executeChained("Statement.execute", "UPDATE users SET ssn = '123' WHERE id = 1"));
+  }
+
+  static Stream<Arguments> statementWritesThatPass() {
+    return Stream.of(
+        Arguments.of("plainColumnLiteral", "INSERT INTO users (name) VALUES ('Alice')"),
+        Arguments.of("plainColumnUpdate", "UPDATE users SET name = 'x' WHERE ssn IS NULL"),
+        Arguments.of("nullIntoEncryptedColumn", "UPDATE users SET ssn = NULL WHERE id = 1"),
+        Arguments.of("insertSelect", "INSERT INTO users (name, ssn) SELECT name, ssn FROM staging"),
+        Arguments.of("insertSelectFromCte",
+            "WITH s AS (SELECT 'a' AS name, ssn FROM staging) INSERT INTO users (name, ssn) SELECT name, ssn FROM s"),
+        Arguments.of("otherTable", "INSERT INTO other_table (ssn) VALUES ('123')"),
+        Arguments.of("select", "SELECT ssn FROM users WHERE name = 'Alice'"),
+        Arguments.of("delete", "DELETE FROM users WHERE name = 'Alice'"),
+        // Values that may be ciphertext, and writes the plugin cannot read that have no parameters,
+        // are left to the database's HMAC check.
+        Arguments.of("default", "INSERT INTO users (name, ssn) VALUES ('a', DEFAULT)"),
+        Arguments.of("expressionOfColumn", "UPDATE users SET ssn = upper(name)"),
+        Arguments.of("columnReference", "UPDATE users SET ssn = name"),
+        Arguments.of("subquery", "UPDATE users SET ssn = (SELECT ssn FROM staging LIMIT 1)"),
+        Arguments.of("upsertExcluded",
+            "INSERT INTO users (name, ssn) VALUES ('a', NULL) ON CONFLICT (name) DO UPDATE SET ssn = EXCLUDED.ssn"),
+        Arguments.of("dataModifyingCte",
+            "WITH w AS (INSERT INTO users (ssn) VALUES ('1') RETURNING id) SELECT * FROM w"),
+        Arguments.of("multiStatement", "SELECT 1; INSERT INTO users (ssn) VALUES ('1')"),
+        Arguments.of("copyFrom", "COPY users (ssn) FROM '/tmp/users.csv'"),
+        Arguments.of("defaultValues", "INSERT INTO users DEFAULT VALUES"),
+        Arguments.of("merge",
+            "MERGE INTO users u USING staging s ON (u.id = s.id) WHEN MATCHED THEN UPDATE SET ssn = s.ssn"),
+        Arguments.of("noColumnList", "INSERT INTO users VALUES (1, 'Alice', '123')"));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("statementWritesThatPass")
+  void test_statement_writeWithoutUnencryptableValue_reachesDriver(String id, String sql) throws Exception {
+    stubEncryptedUsersSsn();
+
+    List<LogRecord> warnings = captureWarnings(() -> assertTrue(executeChained("Statement.execute", sql)));
+
+    assertTrue(warnings.isEmpty(), id + ": " + warnings.size());
+  }
+
+  /**
+   * A ? in SQL passed directly to execute is not a parameter (PostgreSQL's JSONB operators use it),
+   * so the parameter-mapping checks do not apply.
+   */
+  static Stream<Arguments> statementSqlWithQuestionMarks() {
+    return Stream.of(
+        Arguments.of("jsonbOperator", "UPDATE users SET name = 'x' WHERE tags ? 'vip'"),
+        Arguments.of("noColumnList", "INSERT INTO users VALUES (?, ?, ?)"),
+        Arguments.of("multiStatement", "SELECT 1; INSERT INTO users (ssn) VALUES (?)"));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("statementSqlWithQuestionMarks")
+  void test_statement_questionMarks_reachDriverWithoutWarning(String id, String sql) throws Exception {
+    stubEncryptedUsersSsn();
+    when(mockPluginService.getTargetDriverDialect()).thenReturn(new PgTargetDriverDialect());
+
+    List<LogRecord> warnings = captureWarnings(() -> assertTrue(executeChained("Statement.execute", sql)));
+
+    assertTrue(warnings.isEmpty(), id + ": " + warnings.size());
+  }
+
+  @Test
+  void test_statement_withoutClientConstants_readsNoMetadata() throws Exception {
+    stubEncryptedUsersSsn();
+
+    assertTrue(executeChained("Statement.executeQuery", "SELECT ssn FROM users WHERE name = 'Alice'"));
+    assertTrue(executeChained("Statement.executeUpdate", "UPDATE users SET ssn = name"));
+
+    verify(mockMetadataManager, never()).isColumnEncrypted(anyString(), anyString());
+    verify(mockMetadataManager, never()).hasEncryptedColumns(anyString());
+  }
+
+  @Test
+  void test_statement_initializesWithStatementConnection() throws Exception {
+    stubEncryptedUsersSsn();
+
+    executeChained("Statement.executeQuery", "SELECT 1");
+
+    verify(mockUtility).ensureInitializedWithConnection(mockConnection);
+  }
+
+  @Test
+  void test_statement_withoutParseContext_throws() throws Exception {
+    SQLException e = assertThrows(SQLException.class, () -> plugin.execute(
+        Object.class, SQLException.class, mockStatement, "Statement.execute", () -> null,
+        "INSERT INTO users (ssn) VALUES ('1')"));
+
+    assertTrue(e.getMessage().contains("sqlParser"), e.getMessage());
+  }
+
+  @Test
+  void test_statement_executeBatchWithoutSql_reachesDriver() throws Exception {
+    boolean[] called = {false};
+    plugin.execute(Object.class, SQLException.class, mockStatement, "Statement.executeBatch", () -> {
+      called[0] = true;
+      return null;
+    });
+
+    assertTrue(called[0]);
+  }
+
+  @Test
+  void test_preparedStatementExecuteWithSql_checksThatSql() throws Exception {
+    stubEncryptedUsersSsn();
+    prepareChained("SELECT * FROM users WHERE id = ?");
+
+    assertThrows(SQLException.class, () -> executeChained(
+        "PreparedStatement.executeUpdate", mockPreparedStatement, "UPDATE users SET ssn = '1'"));
+  }
+
+  @Test
+  void test_prepare_literalIntoEncryptedColumn_throwsAndClosesEvenWhenNotStrict() throws Exception {
+    stubEncryptedUsersSsn();
+    when(mockUtility.isFailOnUnmappedParameter()).thenReturn(false);
+
+    SQLException e = assertThrows(SQLException.class,
+        () -> prepareChained("INSERT INTO users (name, ssn) VALUES (?, '123-45-6789')"));
+
+    verify(mockPreparedStatement).close();
+    assertTrue(e.getMessage().contains("column ssn is written with a literal"), e.getMessage());
+    assertFalse(e.getMessage().contains("123-45-6789"), e.getMessage());
+  }
+
+  @Test
+  void test_prepare_upsertExcluded_encryptsBoundValue() throws Exception {
+    stubEncryptedUsersSsn();
+
+    assertEquals(mockPreparedStatement, prepareChained(
+        "INSERT INTO users (name, ssn) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET ssn = EXCLUDED.ssn"));
+    assertEquals(indexes(2), boundEncrypted(2));
+    verify(mockPreparedStatement, never()).close();
+  }
+
+  static Stream<Arguments> preparedUnreadableWritesWithParameters() {
+    return Stream.of(
+        Arguments.of("dataModifyingCte",
+            "WITH w AS (INSERT INTO users (name, ssn) VALUES (?, ?) RETURNING id) SELECT * FROM w"),
+        Arguments.of("multiStatement", "SELECT 1; INSERT INTO users (name, ssn) VALUES (?, ?)"));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("preparedUnreadableWritesWithParameters")
+  void test_prepare_unreadableWriteWithParameters_strict_throws(String id, String sql) throws Exception {
+    stubEncryptedUsersSsn();
+
+    SQLException e = assertThrows(SQLException.class, () -> prepareChained(sql));
+
+    verify(mockPreparedStatement).close();
+    assertTrue(e.getMessage().contains("users"), e.getMessage());
+  }
+
+  @Test
+  void test_prepare_insertSelectFromEncryptedColumn_isPrepared() throws Exception {
+    stubEncryptedUsersSsn();
+
+    assertEquals(mockPreparedStatement,
+        prepareChained("INSERT INTO users (name, ssn) SELECT ?, ssn FROM users WHERE id = ?"));
+    verify(mockPreparedStatement, never()).close();
+  }
+
+  @Test
+  void test_subscribedMethods_containsSqlExecutionMethods() {
+    Set<String> methods = plugin.getSubscribedMethods();
+
+    for (String method : Arrays.asList(
+        "Statement.execute", "Statement.executeQuery", "Statement.executeUpdate", "Statement.addBatch",
+        "PreparedStatement.execute", "PreparedStatement.executeQuery", "PreparedStatement.executeUpdate",
+        "CallableStatement.execute", "CallableStatement.executeQuery", "CallableStatement.executeUpdate")) {
+      assertTrue(methods.contains(method), method);
+    }
+    // addBatch() of a prepared batch shares these names; keeping it out of the pipeline keeps batches fast.
+    assertFalse(methods.contains("PreparedStatement.addBatch"));
+    assertFalse(methods.contains("CallableStatement.addBatch"));
   }
 
   @Test
@@ -881,7 +1480,12 @@ public class KmsEncryptionConnectionPluginTest {
         "PreparedStatement.setClob",
         "PreparedStatement.setNClob",
         "PreparedStatement.setBlob",
-        "PreparedStatement.setUnicodeStream")) {
+        "PreparedStatement.setUnicodeStream",
+        "PreparedStatement.setURL",
+        "PreparedStatement.setArray",
+        "PreparedStatement.setRef",
+        "PreparedStatement.setRowId",
+        "PreparedStatement.setSQLXML")) {
       assertTrue(methods.contains(setter), setter);
     }
   }
@@ -898,5 +1502,177 @@ public class KmsEncryptionConnectionPluginTest {
     assertTrue(methods.contains("ResultSet.getString"));
     assertTrue(methods.contains("ResultSet.getInt"));
     assertTrue(methods.contains("ResultSet.getObject"));
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Multi-table statements, bare and aliased columns, and executable comments.
+  // ---------------------------------------------------------------------------------------------
+
+  private void useMysqlDialect() {
+    when(mockPluginService.getTargetDriverDialect())
+        .thenReturn(new software.amazon.jdbc.targetdriverdialect.MysqlConnectorJTargetDriverDialect());
+  }
+
+  static Stream<Arguments> chainedMultiTableCases() {
+    return Stream.of(
+        Arguments.of("joinSecondTable",
+            "UPDATE other o JOIN users u ON o.id = u.id SET o.note = ?, u.ssn = ? WHERE o.id = ?", 3,
+            indexes(2)),
+        Arguments.of("joinFirstTable",
+            "UPDATE users u JOIN other o ON o.id = u.id SET o.ssn = ?, u.ssn = ? WHERE o.id = ?", 3,
+            indexes(2)),
+        Arguments.of("comma", "UPDATE other o, users u SET u.ssn = ? WHERE o.id = u.id", 1,
+            indexes(1)),
+        Arguments.of("tableNames",
+            "UPDATE other JOIN users ON other.id = users.id SET users.ssn = ?", 1, indexes(1)),
+        Arguments.of("parenthesizedJoin",
+            "UPDATE other o JOIN (users u JOIN things t ON u.id = t.id) ON o.id = u.id SET u.ssn = ?",
+            1, indexes(1)),
+        Arguments.of("parenthesizedComma", "UPDATE other o, (users u) SET u.ssn = ? WHERE o.id = u.id",
+            1, indexes(1)),
+        Arguments.of("bareAnnotation",
+            "UPDATE other o JOIN users u ON o.id = u.id SET u.ssn = /*@encrypt:ssn*/ ? WHERE o.id = ?",
+            2, indexes(1)),
+        Arguments.of("aliasAnnotation",
+            "SELECT * FROM users u WHERE lower(u.ssn) = /*@encrypt:u.ssn*/ ?", 1, indexes(1)),
+        Arguments.of("selectJoinQualifier",
+            "SELECT * FROM other o JOIN users u ON o.id = u.id WHERE u.ssn = ?", 1, indexes(1)),
+        Arguments.of("selectJoinOtherQualifier",
+            "SELECT * FROM users u JOIN other o ON o.id = u.id WHERE o.ssn = ?", 1, indexes()),
+        // Columns whose table is not certain are not encrypted.
+        Arguments.of("selectJoinUnqualified",
+            "SELECT * FROM other o JOIN users u ON o.id = u.id WHERE ssn = ?", 1, indexes()),
+        Arguments.of("selectDerivedTable",
+            "SELECT * FROM (SELECT * FROM users) d WHERE d.ssn = ?", 1, indexes()),
+        Arguments.of("selectCommonTableExpression",
+            "WITH d AS (SELECT * FROM users) SELECT * FROM d WHERE ssn = ?", 1, indexes()),
+        Arguments.of("selectBareAnnotationSeveralTables",
+            "SELECT * FROM other o JOIN users u ON o.id = u.id WHERE lower(u.ssn) = /*@encrypt:ssn*/ ?",
+            1, indexes()));
+  }
+
+  static Stream<Arguments> chainedUncertainWriteCases() {
+    return Stream.of(
+        Arguments.of("unqualifiedSet",
+            "UPDATE other o JOIN users u ON o.id = u.id SET ssn = ? WHERE o.id = 1"),
+        Arguments.of("bareAnnotationInExpression",
+            "UPDATE other o JOIN users u ON o.id = u.id SET o.note = lower(/*@encrypt:ssn*/ ?)"),
+        Arguments.of("aliasesDifferingInCase",
+            "UPDATE users a JOIN other A ON a.id = A.id SET a.ssn = ?"),
+        Arguments.of("annotationOverridingEncryptedColumn",
+            "INSERT INTO users (ssn) SELECT /*@encrypt:o.ssn*/ ? FROM other o"));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("chainedUncertainWriteCases")
+  void test_chained_writeColumnWithUncertainTable_strict_throws(String id, String sql) throws Exception {
+    stubEncryptedUsersSsn();
+    useMysqlDialect();
+
+    SQLException e = assertThrows(SQLException.class, () -> prepareChained(sql), id);
+
+    verify(mockPreparedStatement).close();
+    assertTrue(e.getMessage().contains("users"), e.getMessage());
+    assertTrue(e.getMessage().contains("encryptionFailOnUnmappedParameter"), e.getMessage());
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("chainedUncertainWriteCases")
+  void test_chained_writeColumnWithUncertainTable_nonStrict_warnsAndDoesNotEncrypt(String id, String sql)
+      throws Exception {
+    stubEncryptedUsersSsn();
+    useMysqlDialect();
+    when(mockUtility.isFailOnUnmappedParameter()).thenReturn(false);
+
+    List<LogRecord> warnings = captureWarnings(() -> {
+      assertEquals(mockPreparedStatement, prepareChained(sql));
+      assertEquals(indexes(), boundEncrypted(1), id);
+    });
+
+    assertEquals(1, warnings.size(), id);
+  }
+
+
+  static Stream<Arguments> chainedExecutableCommentCases() {
+    return Stream.of(
+        Arguments.of("versioned", "UPDATE users SET /*!50000 name = ?, */ ssn = ? WHERE id = ?"),
+        Arguments.of("unversioned", "UPDATE users SET /*! name = ?, */ ssn = ? WHERE id = ?"),
+        Arguments.of("mariadb", "UPDATE users SET /*M!100100 name = ?, */ ssn = ? WHERE id = ?"),
+        Arguments.of("insert", "INSERT INTO users (id, ssn) VALUES (? /*!50000 + ? */, ?)"),
+        Arguments.of("encryptedSecondTable",
+            "UPDATE other o JOIN users u ON o.id = u.id SET /*!50000 o.note = ?, */ u.ssn = ?"),
+        Arguments.of("annotationOnly",
+            "UPDATE other SET /*!50000 a = ?, */ b = /*@encrypt:users.ssn*/ ? WHERE id = ?"),
+        Arguments.of("unparsed", "UPDATE users SET ssn = /*!50000 ? */ WHERE id = ?"),
+        Arguments.of("onlyPlaceholderInComment",
+            "UPDATE users SET ssn = COALESCE(/*!?,*/ ssn) WHERE id = 1"),
+        Arguments.of("selectWithAnnotation",
+            "SELECT * FROM users WHERE /*!50000 id = ? AND */ ssn = /*@encrypt:users.ssn*/ ?"),
+        Arguments.of("bareAnnotation",
+            "INSERT INTO other (a, b) SELECT /*!50000 ?, */ id, name FROM users"
+                + " WHERE ssn = /*@encrypt:ssn*/ ?"),
+        Arguments.of("structureOnly",
+            "UPDATE users SET nickname /*!12345 = nickname, ssn */ = ? WHERE id = 1"),
+        Arguments.of("columnListStructure", "INSERT INTO users (name /*!, ssn */) VALUES (?, ?)"),
+        Arguments.of("tableOnlyInComment", "UPDATE other SET a = ? /*!50000 , users.ssn = ? */"),
+        Arguments.of("tableInSubquery",
+            "SELECT * FROM other WHERE uid IN (SELECT id FROM users WHERE ssn = ?) /*! AND x = ? */"));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("chainedExecutableCommentCases")
+  void test_chained_executableComment_throwsAndClosesEvenWhenNotStrict(String id, String sql)
+      throws Exception {
+    stubEncryptedUsersSsn();
+    useMysqlDialect();
+    when(mockUtility.isFailOnUnmappedParameter()).thenReturn(false);
+
+    SQLException e = assertThrows(SQLException.class, () -> prepareChained(sql), id);
+
+    verify(mockPreparedStatement).close();
+    assertTrue(e.getMessage().contains("users"), e.getMessage());
+    assertTrue(e.getMessage().contains("executable comment"), e.getMessage());
+    assertFalse(e.getMessage().contains(sql), e.getMessage());
+  }
+
+  @Test
+  void test_chained_executableCommentOnTableWithoutEncryptedColumns_isPrepared() throws Exception {
+    stubEncryptedUsersSsn();
+    useMysqlDialect();
+
+    assertEquals(mockPreparedStatement,
+        prepareChained("UPDATE other SET /*!50000 name = ?, */ note = ? WHERE id = ?"));
+    assertEquals(indexes(), boundEncrypted(3));
+    verify(mockPreparedStatement, never()).close();
+  }
+
+  @Test
+  void test_chained_executableCommentWithoutPlaceholder_encrypts() throws Exception {
+    stubEncryptedUsersSsn();
+    useMysqlDialect();
+
+    assertEquals(mockPreparedStatement,
+        prepareChained("UPDATE /*!50000 LOW_PRIORITY */ users SET ssn = ? WHERE id = ?"));
+    assertEquals(indexes(1), boundEncrypted(2));
+  }
+
+  @Test
+  void test_chained_executableCommentForPostgres_isAnOrdinaryComment() throws Exception {
+    stubEncryptedUsersSsn();
+    when(mockPluginService.getTargetDriverDialect()).thenReturn(new PgTargetDriverDialect());
+
+    assertEquals(mockPreparedStatement,
+        prepareChained("UPDATE users SET /*! name = ?, */ ssn = ? WHERE id = ?"));
+    // The PostgreSQL dialect does not bind ciphertext with setBytes, so pass-through is checked.
+    Set<Integer> passedThrough = new TreeSet<>();
+    for (int i = 1; i <= 2; i++) {
+      final int index = i;
+      plugin.execute(Void.class, SQLException.class, mockPreparedStatement,
+          "PreparedStatement.setString", () -> {
+            passedThrough.add(index);
+            return null;
+          }, i, "v" + i);
+    }
+    assertEquals(indexes(2), passedThrough);
   }
 }

@@ -107,6 +107,10 @@ public class BlueGreenStatusProvider {
           + "the driver reports it as unreachable and reports the deployment as not ready for "
           + "switchover.");
 
+  static {
+    PropertyDefinition.registerPluginProperties(BlueGreenStatusProvider.class);
+  }
+
   private static final String MONITORING_PROPERTY_PREFIX = "blue-green-monitoring-";
   private static final String DEFAULT_CONNECT_TIMEOUT_MS = String.valueOf(TimeUnit.SECONDS.toMillis(10));
   private static final String DEFAULT_SOCKET_TIMEOUT_MS = String.valueOf(TimeUnit.SECONDS.toMillis(10));
@@ -161,6 +165,8 @@ public class BlueGreenStatusProvider {
   protected boolean targetDeploymentSeen = false;
 
   protected final ResourceLock processStatusLock = new ResourceLock();
+  // Guarded by processStatusLock. Once set, this provider never starts monitors again.
+  protected boolean stopped = false;
 
   // Status check interval time in millis for each BlueGreenIntervalRate.
   protected final Map<BlueGreenIntervalRate, Long> statusCheckIntervalMap = new HashMap<>();
@@ -219,6 +225,10 @@ public class BlueGreenStatusProvider {
   }
 
   protected void initMonitoring() {
+    if (this.stopped) {
+      return;
+    }
+
     final BlueGreenStatusMonitor sourceMonitor =
         new BlueGreenStatusMonitor(
             BlueGreenRole.SOURCE,
@@ -321,6 +331,10 @@ public class BlueGreenStatusProvider {
       final @NonNull BlueGreenInterimStatus interimStatus) {
 
     try (ResourceLock ignored = this.processStatusLock.obtain()) {
+
+      if (this.stopped) {
+        return;
+      }
 
       // The check has to happen under the lock, together with the work it guards. resetContext() runs
       // on one monitor's thread while the other monitor may already be inside this method, blocked on
@@ -1554,16 +1568,7 @@ public class BlueGreenStatusProvider {
    */
   protected void resetContext() {
     LOGGER.finest(() -> Messages.get("bgd.resetContext"));
-    final BlueGreenStatusMonitor sourceMonitor = this.monitors[BlueGreenRole.SOURCE.getValue()];
-    this.monitors[BlueGreenRole.SOURCE.getValue()] = null;
-    if (sourceMonitor != null) {
-      sourceMonitor.setStop(true);
-    }
-    final BlueGreenStatusMonitor targetMonitor = this.monitors[BlueGreenRole.TARGET.getValue()];
-    this.monitors[BlueGreenRole.TARGET.getValue()] = null;
-    if (targetMonitor != null) {
-      targetMonitor.setStop(true);
-    }
+    this.stopMonitors();
 
     this.rollback = false;
     this.summaryStatus = null;
@@ -1593,6 +1598,107 @@ public class BlueGreenStatusProvider {
     this.blueConnectionsDropped = false;
 
     this.initMonitoring();
+  }
+
+  /**
+   * Stops both status monitors and forgets them. Used when the context is reset (fresh monitors are
+   * started right after) and when the driver releases its resources (no replacement is started).
+   */
+  protected void stopMonitors() {
+    final MonitorStopContext stopContext = this.detachMonitors();
+    this.requestMonitorStop(stopContext.sourceMonitor, BlueGreenRole.SOURCE);
+    this.requestMonitorStop(stopContext.targetMonitor, BlueGreenRole.TARGET);
+
+    final long deadlineNano = System.nanoTime() + BlueGreenStatusMonitor.STOP_TIMEOUT_NANOS;
+    this.awaitStop(stopContext, deadlineNano);
+  }
+
+  protected MonitorStopContext requestStop() {
+    final MonitorStopContext stopContext;
+    try (ResourceLock ignored = this.processStatusLock.obtain()) {
+      if (this.stopped) {
+        return new MonitorStopContext(null, null);
+      }
+
+      this.stopped = true;
+      stopContext = this.detachMonitors();
+      try {
+        this.storageService.remove(BlueGreenStatus.class, this.bgdId);
+      } catch (Throwable ex) {
+        LOGGER.log(Level.WARNING, ex,
+            () -> Messages.get("bgd.errorRemovingStatus", new Object[] {this.bgdId}));
+      }
+    }
+
+    LOGGER.finest(() -> Messages.get("bgd.stopProvider", new Object[] {this.bgdId}));
+    this.requestMonitorStop(stopContext.sourceMonitor, BlueGreenRole.SOURCE);
+    this.requestMonitorStop(stopContext.targetMonitor, BlueGreenRole.TARGET);
+    return stopContext;
+  }
+
+  protected void awaitStop(final MonitorStopContext stopContext, final long deadlineNano) {
+    this.awaitMonitorStop(stopContext.sourceMonitor, BlueGreenRole.SOURCE, deadlineNano);
+    this.awaitMonitorStop(stopContext.targetMonitor, BlueGreenRole.TARGET, deadlineNano);
+  }
+
+  protected MonitorStopContext detachMonitors() {
+    final BlueGreenStatusMonitor sourceMonitor = this.monitors[BlueGreenRole.SOURCE.getValue()];
+    final BlueGreenStatusMonitor targetMonitor = this.monitors[BlueGreenRole.TARGET.getValue()];
+    this.monitors[BlueGreenRole.SOURCE.getValue()] = null;
+    this.monitors[BlueGreenRole.TARGET.getValue()] = null;
+    return new MonitorStopContext(sourceMonitor, targetMonitor);
+  }
+
+  private void requestMonitorStop(
+      final @Nullable BlueGreenStatusMonitor monitor,
+      final BlueGreenRole role) {
+    if (monitor == null) {
+      return;
+    }
+
+    try {
+      monitor.requestStop();
+    } catch (Throwable ex) {
+      LOGGER.log(Level.WARNING, ex,
+          () -> Messages.get("bgd.errorStoppingMonitor", new Object[] {this.bgdId, role}));
+    }
+  }
+
+  private void awaitMonitorStop(
+      final @Nullable BlueGreenStatusMonitor monitor,
+      final BlueGreenRole role,
+      final long deadlineNano) {
+    if (monitor == null) {
+      return;
+    }
+
+    try {
+      monitor.awaitStop(deadlineNano);
+    } catch (Throwable ex) {
+      LOGGER.log(Level.WARNING, ex,
+          () -> Messages.get("bgd.errorStoppingMonitor", new Object[] {this.bgdId, role}));
+    }
+  }
+
+  /**
+   * Stops the status monitors of this provider. Called from {@link software.amazon.jdbc.Driver#releaseResources()}
+   * through {@link BlueGreenConnectionPlugin#releaseResources()}; the provider is discarded afterwards.
+   */
+  public void stop() {
+    final MonitorStopContext stopContext = this.requestStop();
+    this.awaitStop(stopContext, System.nanoTime() + BlueGreenStatusMonitor.STOP_TIMEOUT_NANOS);
+  }
+
+  protected static class MonitorStopContext {
+    protected final @Nullable BlueGreenStatusMonitor sourceMonitor;
+    protected final @Nullable BlueGreenStatusMonitor targetMonitor;
+
+    protected MonitorStopContext(
+        final @Nullable BlueGreenStatusMonitor sourceMonitor,
+        final @Nullable BlueGreenStatusMonitor targetMonitor) {
+      this.sourceMonitor = sourceMonitor;
+      this.targetMonitor = targetMonitor;
+    }
   }
 
   protected void startSwitchoverTimer() {

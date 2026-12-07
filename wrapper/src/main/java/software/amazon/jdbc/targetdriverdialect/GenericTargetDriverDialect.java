@@ -22,6 +22,7 @@ import java.sql.Connection;
 import java.sql.Driver;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.util.Arrays;
 import java.util.Collections;
@@ -242,8 +243,13 @@ public class GenericTargetDriverDialect implements TargetDriverDialect {
 
   @Override
   public boolean ping(@NonNull Connection connection) {
+    return this.ping(connection, 10);
+  }
+
+  @Override
+  public boolean ping(@NonNull Connection connection, final int timeoutSec) {
     try {
-      return connection.isValid(10); // 10s
+      return connection.isValid(timeoutSec);
     } catch (SQLException e) {
       return false;
     }
@@ -299,6 +305,12 @@ public class GenericTargetDriverDialect implements TargetDriverDialect {
       return rs.getBytes((Integer) columnRef);
     }
     return rs.getBytes((String) columnRef);
+  }
+
+  @Override
+  public @Nullable String getBaseColumnName(@NonNull ResultSetMetaData metaData, int column)
+      throws SQLException {
+    return metaData.getColumnName(column);
   }
 
   @Override
