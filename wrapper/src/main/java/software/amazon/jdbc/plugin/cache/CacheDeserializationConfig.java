@@ -16,6 +16,8 @@
 
 package software.amazon.jdbc.plugin.cache;
 
+import software.amazon.jdbc.util.Messages;
+
 /**
  * Immutable per-connection configuration for reading cached values back from the cache.
  * Held by {@link RemoteQueryCachePlugin} and threaded through {@link CachedResultSet} and
@@ -43,7 +45,8 @@ public final class CacheDeserializationConfig {
       final boolean allowStreamSource,
       final int maxDepth) {
     if (maxDepth < 1) {
-      throw new IllegalArgumentException("maxDepth must be positive");
+      throw new IllegalArgumentException(
+          Messages.get("CacheDeserializationConfig.invalidMaxDepth", new Object[] {maxDepth}));
     }
     this.allowUrl = allowUrl;
     this.allowStreamSource = allowStreamSource;
