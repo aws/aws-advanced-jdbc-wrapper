@@ -18,7 +18,9 @@ package software.amazon.jdbc;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.Collections;
 import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -33,7 +35,45 @@ import software.amazon.jdbc.util.StateSnapshotProvider;
  */
 public interface ConnectionPlugin extends StateSnapshotProvider {
 
-  Set<String> getSubscribedMethods();
+  /**
+   * Returns the JDBC methods this plugin subscribes to by name.
+   *
+   * <p>This compatibility method remains for plugins compiled against earlier releases. New plugins
+   * should override {@link #getSubscribedJdbcMethods()} instead. Implementations must override one
+   * of these two subscription methods.
+   *
+   * @return the subscribed JDBC method names
+   * @deprecated override {@link #getSubscribedJdbcMethods()} to use the type-safe API
+   */
+  @Deprecated
+  default Set<String> getSubscribedMethods() {
+    final Set<String> methodNames = new HashSet<>();
+    for (final JdbcMethod method : getSubscribedJdbcMethods()) {
+      methodNames.add(method.methodName);
+    }
+    return Collections.unmodifiableSet(methodNames);
+  }
+
+  /**
+   * Returns the JDBC methods this plugin subscribes to.
+   *
+   * <p>The default implementation adapts plugins that implement the legacy
+   * {@link #getSubscribedMethods()} method. Unrecognized legacy method names are ignored, matching
+   * their previous behavior in the plugin pipeline. Implementations must override one of these two
+   * subscription methods.
+   *
+   * @return the subscribed JDBC methods
+   */
+  default Set<JdbcMethod> getSubscribedJdbcMethods() {
+    final Set<JdbcMethod> jdbcMethods = EnumSet.noneOf(JdbcMethod.class);
+    for (final String methodName : getSubscribedMethods()) {
+      final JdbcMethod jdbcMethod = JdbcMethod.fromMethodName(methodName);
+      if (jdbcMethod != null) {
+        jdbcMethods.add(jdbcMethod);
+      }
+    }
+    return Collections.unmodifiableSet(jdbcMethods);
+  }
 
   <T, E extends Exception> T execute(
       final Class<T> resultClass,

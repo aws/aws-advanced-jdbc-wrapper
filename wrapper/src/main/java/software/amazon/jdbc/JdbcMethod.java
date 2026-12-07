@@ -16,6 +16,11 @@
 
 package software.amazon.jdbc;
 
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
 @SuppressWarnings("SpellCheckingInspection")
 public enum JdbcMethod {
   ARRAY_GETBASETYPENAME(0, "Array.getBaseTypeName",
@@ -1377,6 +1382,16 @@ true, false, true, false),
 
 
 
+  private static final Map<String, JdbcMethod> METHODS_BY_NAME;
+
+  static {
+    final Map<String, JdbcMethod> methodsByName = new HashMap<>();
+    for (final JdbcMethod method : values()) {
+      methodsByName.put(method.methodName, method);
+    }
+    METHODS_BY_NAME = Collections.unmodifiableMap(methodsByName);
+  }
+
   public final int id;
   public final String methodName;
   public final boolean alwaysUsePipeline;
@@ -1392,6 +1407,10 @@ true, false, true, false),
    * {@code executeWithPlugins} variants have no bound object and therefore cannot check.
    */
   public final boolean checkBoundedConnection;
+
+  public static @Nullable JdbcMethod fromMethodName(final String methodName) {
+    return METHODS_BY_NAME.get(methodName);
+  }
 
   JdbcMethod(
       int id,

@@ -35,7 +35,11 @@ import software.amazon.jdbc.util.Pair;
 
 public abstract class AbstractConnectionPlugin implements ConnectionPlugin {
 
-  public abstract Set<String> getSubscribedMethods();
+  @Deprecated
+  @Override
+  public Set<String> getSubscribedMethods() {
+    return ConnectionPlugin.super.getSubscribedMethods();
+  }
 
   @Override
   public <T, E extends Exception> T execute(
