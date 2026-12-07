@@ -473,7 +473,8 @@ public class CachedResultSet implements ResultSet {
     try (ByteArrayInputStream bis = new ByteArrayInputStream(data);
          ObjectInputStream ois = new SafeObjectInputStream(bis, config)) {
       // The metadata holds an array of columns. Reject an array longer than the entry before the JVM allocates it.
-      ArrayLengthLimit.install(ois, data.length, config.getMaxDepth());
+      // Its depth is fixed by our own classes, so cacheDeserializationMaxDepth applies only to cell values.
+      ArrayLengthLimit.install(ois, data.length, CacheDeserializationConfig.DEFAULT_MAX_DEPTH);
       CachedResultSetMetaData metadata = (CachedResultSetMetaData) ois.readObject();
       int numRows = ois.readInt();
       int numColumns = metadata.getColumnCount();

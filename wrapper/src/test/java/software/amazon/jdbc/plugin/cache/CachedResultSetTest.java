@@ -492,6 +492,14 @@ public class CachedResultSetTest {
     assertThrows(SQLException.class, () -> readCell(serialize(new TreeSet<>(Arrays.asList("a")))));
   }
 
+  @Test
+  void test_small_max_depth_still_reads_entries() throws Exception {
+    final CacheDeserializationConfig shallow = new CacheDeserializationConfig(false, false, 1);
+    final ResultSet decoded = CachedResultSet.deserializeFromByteArray(entryWithCells(serialize("hi")), shallow);
+    assertTrue(decoded.next());
+    assertEquals("hi", decoded.getObject(1));
+  }
+
   // Writes a one-column cache entry with one row per serialized cell.
   private byte[] entryWithCells(final byte[]... cells) throws SQLException, IOException {
     final CachedResultSetMetaData metadata = new CachedResultSetMetaData(
