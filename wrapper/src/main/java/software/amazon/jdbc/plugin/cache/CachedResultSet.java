@@ -20,10 +20,12 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InvalidClassException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.io.ObjectStreamClass;
 import java.io.ObjectStreamConstants;
+import java.io.OutputStream;
 import java.io.Reader;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -134,7 +136,7 @@ public class CachedResultSet implements ResultSet {
           e);
     } catch (IOException e) {
       throw new SQLException(Messages.get("CachedResultSet.ioExceptionDeserialize", new Object[]{columnIndex}), e);
-    } catch (RuntimeException | StackOverflowError e) {
+    } catch (RuntimeException | StackOverflowError | LinkageError e) {
       // A value's own readObject or hashCode can fail, for example a set that contains itself.
       throw new SQLException(Messages.get("CachedResultSet.invalidCellValue", new Object[]{columnIndex}), e);
     }
@@ -228,15 +230,7 @@ public class CachedResultSet implements ResultSet {
       // constructed object in some implementations.
       if (className.startsWith("java.") || className.startsWith("javax.")) {
         Class<?> cls = super.resolveClass(desc);
-        // Supported data types for deserialization. To support additional JDBC types
-        // (e.g. CLOB, BLOB, Array), add the corresponding base class or interface here.
-        if (Number.class.isAssignableFrom(cls)
-            || java.util.Date.class.isAssignableFrom(cls)
-            || RowId.class.isAssignableFrom(cls)
-            || SQLXML.class.isAssignableFrom(cls)
-            || Temporal.class.isAssignableFrom(cls)
-            || TemporalAmount.class.isAssignableFrom(cls)
-            || ZoneId.class.isAssignableFrom(cls)) {
+        if (isSupportedJavaType(cls)) {
           return cls;
         }
       }
@@ -252,12 +246,43 @@ public class CachedResultSet implements ResultSet {
       }
       // Allow user-registered third-party classes and packages (via Driver.skipWrappingForType
       // or Driver.skipWrappingForPackage). See security note in UsingTheJdbcDriver.md.
-      if (WrapperUtils.skipWrappingForClasses.stream().anyMatch(c -> c.getName().equals(className))
-          || WrapperUtils.skipWrappingForPackages.stream().anyMatch(p -> className.startsWith(p + "."))) {
+      if (isRegisteredByUser(className)) {
         return super.resolveClass(desc);
       }
       throw new ClassNotFoundException(
           Messages.get("CachedResultSet.blockedDeserialization", new Object[]{className}));
+    }
+
+    // Supported data types for deserialization. To support additional JDBC types
+    // (e.g. CLOB, BLOB, Array), add the corresponding base class or interface here.
+    private static boolean isSupportedJavaType(final Class<?> cls) {
+      return Number.class.isAssignableFrom(cls)
+          || java.util.Date.class.isAssignableFrom(cls)
+          || RowId.class.isAssignableFrom(cls)
+          || SQLXML.class.isAssignableFrom(cls)
+          || Temporal.class.isAssignableFrom(cls)
+          || TemporalAmount.class.isAssignableFrom(cls)
+          || ZoneId.class.isAssignableFrom(cls);
+    }
+
+    private static boolean isRegisteredByUser(final String className) {
+      return WrapperUtils.skipWrappingForClasses.stream().anyMatch(c -> c.getName().equals(className))
+          || WrapperUtils.skipWrappingForPackages.stream().anyMatch(p -> className.startsWith(p + "."));
+    }
+
+    // The same decision as resolveClass, for a class the writer already holds.
+    static boolean accepts(final Class<?> cls, final CacheDeserializationConfig config) {
+      final String className = cls.getName();
+      if (ALLOWED_CLASSES.contains(className)) {
+        return true;
+      }
+      if ((className.startsWith("java.") || className.startsWith("javax.")) && isSupportedJavaType(cls)) {
+        return true;
+      }
+      if ("java.net.URL".equals(className)) {
+        return config.isAllowUrl();
+      }
+      return isRegisteredByUser(className);
     }
 
     // Dynamic proxies are not a data type produced by any driver's ResultSet.getObject(), so they
@@ -268,6 +293,28 @@ public class CachedResultSet implements ResultSet {
       throw new ClassNotFoundException(
           Messages.get("CachedResultSet.blockedDeserialization",
               new Object[]{"java.lang.reflect.Proxy"}));
+    }
+  }
+
+  // Writes one cell value and refuses any class the reader would reject, so such a result is not cached.
+  private static final class ReadableObjectOutputStream extends ObjectOutputStream {
+    private final CacheDeserializationConfig config;
+
+    ReadableObjectOutputStream(final OutputStream out, final CacheDeserializationConfig config) throws IOException {
+      super(out);
+      this.config = config;
+    }
+
+    @Override
+    protected void annotateClass(final Class<?> cl) throws IOException {
+      if (!SafeObjectInputStream.accepts(cl, this.config)) {
+        throw new InvalidClassException(cl.getName(), Messages.get("CachedResultSet.unreadableClass"));
+      }
+    }
+
+    @Override
+    protected void annotateProxyClass(final Class<?> cl) throws IOException {
+      throw new InvalidClassException(cl.getName(), Messages.get("CachedResultSet.unreadableClass"));
     }
   }
 
@@ -408,6 +455,15 @@ public class CachedResultSet implements ResultSet {
     return countedRows == 0 ? rows.size() : countedRows;
   }
 
+  // Text of a cell value; a value whose toString recurses without limit, such as a list that contains itself, fails.
+  private static String textOf(final Object value) throws SQLException {
+    try {
+      return value.toString();
+    } catch (StackOverflowError e) {
+      throw new SQLException(Messages.get("CachedResultSet.unprintableValue"), e);
+    }
+  }
+
   // Returns the value of a cell, deserializing it on first read.
   private @Nullable Object valueAt(final int row, final int columnIndex) throws SQLException {
     if (!readFromCache) {
@@ -433,7 +489,7 @@ public class CachedResultSet implements ResultSet {
         // serialize individual column fields in each row
         for (int i = 0; i < numColumns; i++) {
           try (ByteArrayOutputStream objBytes = new ByteArrayOutputStream();
-               ObjectOutputStream objStream = new ObjectOutputStream(objBytes)) {
+               ObjectOutputStream objStream = new ReadableObjectOutputStream(objBytes, this.config)) {
             objStream.writeObject(valueAt(row, i + 1));
             objStream.flush();
             byte[] dataByteArray = objBytes.toByteArray();
@@ -514,7 +570,7 @@ public class CachedResultSet implements ResultSet {
       throw new SQLException(Messages.get("CachedResultSet.classNotFoundDeserializeResultSet"), e);
     } catch (IOException e) {
       throw new SQLException(Messages.get("CachedResultSet.ioExceptionDeserializeResultSet"), e);
-    } catch (StackOverflowError e) {
+    } catch (StackOverflowError | LinkageError e) {
       // An allowed object's readObject or hashCode can recurse without limit, for example a set that contains itself.
       throw new SQLException(Messages.get("CachedResultSet.invalidEntry"), e);
     }
@@ -554,7 +610,7 @@ public class CachedResultSet implements ResultSet {
     if (value == null) {
       return null;
     }
-    return value.toString();
+    return textOf(value);
   }
 
   @Override
@@ -574,7 +630,7 @@ public class CachedResultSet implements ResultSet {
     if (val instanceof Number) {
       return ((Number) val).intValue() != 0;
     }
-    return Boolean.parseBoolean(val.toString());
+    return Boolean.parseBoolean(textOf(val));
   }
 
   @Override
@@ -594,7 +650,7 @@ public class CachedResultSet implements ResultSet {
     if (val instanceof Number) {
       return ((Number) val).byteValue();
     }
-    return Byte.parseByte(val.toString());
+    return Byte.parseByte(textOf(val));
   }
 
   @Override
@@ -614,7 +670,7 @@ public class CachedResultSet implements ResultSet {
     if (val instanceof Number) {
       return ((Number) val).shortValue();
     }
-    return Short.parseShort(val.toString());
+    return Short.parseShort(textOf(val));
   }
 
   @Override
@@ -639,7 +695,7 @@ public class CachedResultSet implements ResultSet {
     if (val instanceof Number) {
       return ((Number) val).intValue();
     }
-    return Integer.parseInt(val.toString());
+    return Integer.parseInt(textOf(val));
   }
 
   @Override
@@ -654,7 +710,7 @@ public class CachedResultSet implements ResultSet {
     if (val instanceof Number) {
       return ((Number) val).longValue();
     }
-    return Long.parseLong(val.toString());
+    return Long.parseLong(textOf(val));
   }
 
   @Override
@@ -674,7 +730,7 @@ public class CachedResultSet implements ResultSet {
     if (val instanceof Number) {
       return ((Number) val).floatValue();
     }
-    return Float.parseFloat(val.toString());
+    return Float.parseFloat(textOf(val));
   }
 
   @Override
@@ -694,7 +750,7 @@ public class CachedResultSet implements ResultSet {
     if (val instanceof Number) {
       return ((Number) val).doubleValue();
     }
-    return Double.parseDouble(val.toString());
+    return Double.parseDouble(textOf(val));
   }
 
   @Override
@@ -725,7 +781,7 @@ public class CachedResultSet implements ResultSet {
     if (val instanceof Number) {
       return new BigDecimal(((Number) val).doubleValue()).setScale(scale, RoundingMode.HALF_UP);
     }
-    return new BigDecimal(Double.parseDouble(val.toString())).setScale(scale, RoundingMode.HALF_UP);
+    return new BigDecimal(Double.parseDouble(textOf(val))).setScale(scale, RoundingMode.HALF_UP);
   }
 
   @Override
@@ -740,7 +796,7 @@ public class CachedResultSet implements ResultSet {
     if (val instanceof Number) {
       return BigDecimal.valueOf(((Number) val).doubleValue());
     }
-    return new BigDecimal(val.toString());
+    return new BigDecimal(textOf(val));
   }
 
   @Override
@@ -758,7 +814,7 @@ public class CachedResultSet implements ResultSet {
       return (byte[]) val;
     }
     // Convert non-byte data to string, then to bytes (standard JDBC behavior)
-    return val.toString().getBytes();
+    return textOf(val).getBytes();
   }
 
   @Override
@@ -806,7 +862,7 @@ public class CachedResultSet implements ResultSet {
     // stores a generic string in the DB column and wants to convert this into Date. We try to do a
     // best-effort string parsing into Date with standard format "YYYY-MM-DD". The user is then
     // expected to handle parsing failure and implement custom logic to fetch this as String.
-    return Date.valueOf(dateObj.toString());
+    return Date.valueOf(textOf(dateObj));
   }
 
   @Override
@@ -884,7 +940,7 @@ public class CachedResultSet implements ResultSet {
     // stores a generic string in the DB column and wants to convert this into Time. We try to do a
     // best-effort string parsing into Time with standard format "HH:MM:SS". The user is then
     // expected to handle parsing failure and implement custom logic to fetch this as String.
-    return Time.valueOf(timeObj.toString());
+    return Time.valueOf(textOf(timeObj));
   }
 
   @Override
@@ -908,7 +964,7 @@ public class CachedResultSet implements ResultSet {
   }
 
   private @Nullable Timestamp convertToTimestamp(final @Nullable Object timestampObj,
-      final @Nullable Calendar calendar) {
+      final @Nullable Calendar calendar) throws SQLException {
     if (timestampObj == null) {
       return null;
     }
@@ -943,7 +999,7 @@ public class CachedResultSet implements ResultSet {
     // stores a generic string in the DB column and wants to convert this into Timestamp. We try to do a
     // best-effort string parsing into Timestamp with standard format "YYYY-MM-DD HH:MM:SS". The user is
     // then expected to handle parsing failure and implement custom logic to fetch this as String.
-    return Timestamp.valueOf(timestampObj.toString());
+    return Timestamp.valueOf(textOf(timestampObj));
   }
 
   @Override
@@ -1604,7 +1660,7 @@ public class CachedResultSet implements ResultSet {
       return (URL) val;
     }
     try {
-      return new URL(val.toString());
+      return new URL(textOf(val));
     } catch (MalformedURLException e) {
       throw new SQLException(Messages.get("CachedResultSet.cannotExtractUrl", new Object[]{val}), e);
     }
@@ -1802,7 +1858,7 @@ public class CachedResultSet implements ResultSet {
     if (val instanceof SQLXML) {
       return (SQLXML) val;
     }
-    return new CachedSQLXML(val.toString());
+    return new CachedSQLXML(textOf(val));
   }
 
   @Override

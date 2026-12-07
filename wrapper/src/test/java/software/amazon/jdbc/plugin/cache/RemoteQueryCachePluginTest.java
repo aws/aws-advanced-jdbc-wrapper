@@ -401,6 +401,29 @@ public class RemoteQueryCachePluginTest {
   }
 
   @Test
+  void test_unreadableValueIsReturnedWithoutCaching() throws Exception {
+    plugin = new RemoteQueryCachePlugin(mockServicesContainer, props);
+    plugin.setCacheConnection(mockCacheConn);
+    when(mockConnection.getMetaData()).thenReturn(mockDbMetadata);
+    when(mockPluginService.getSessionStateService()).thenReturn(mockSessionStateService);
+    when(mockCallable.call()).thenReturn(mockResult1);
+    when(mockMetaData.getColumnCount()).thenReturn(1);
+    when(mockMetaData.getColumnLabel(1)).thenReturn("value");
+    final java.util.TreeMap<String, String> value = new java.util.TreeMap<>();
+    value.put("k", "v");
+    when(mockResult1.next()).thenReturn(true, false);
+    when(mockResult1.getObject(1)).thenReturn(value);
+    final String[] query = {"/*+CACHE_PARAM(ttl=50s)*/ SELECT value FROM A"};
+
+    final ResultSet result = plugin.execute(
+        ResultSet.class, SQLException.class, mockStatement, methodName, mockCallable, query);
+
+    assertTrue(result.next());
+    assertEquals(value, result.getObject(1));
+    verify(mockCacheConn, never()).writeToCache(anyString(), any(), anyInt());
+  }
+
+  @Test
   void test_zeroColumnResultIsServedFromCache() throws Exception {
     plugin = new RemoteQueryCachePlugin(mockServicesContainer, props);
     plugin.setCacheConnection(mockCacheConn);

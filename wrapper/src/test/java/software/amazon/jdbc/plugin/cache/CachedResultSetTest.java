@@ -566,6 +566,78 @@ public class CachedResultSetTest {
     assertEquals(maps, readCell(serialize(maps)));
   }
 
+  static class LinkageFailingValue implements Serializable {
+    private static final long serialVersionUID = 1L;
+
+    private void readObject(java.io.ObjectInputStream in) throws IOException, ClassNotFoundException {
+      in.defaultReadObject();
+      throw new NoClassDefFoundError("a class this value depends on is missing");
+    }
+  }
+
+  @Test
+  void test_linkage_error_while_rebuilding_throws_sql_exception() throws Exception {
+    WrapperUtils.skipWrappingForClasses.add(LinkageFailingValue.class);
+    try {
+      final byte[] value = serialize(new LinkageFailingValue());
+      final SQLException inCell = assertThrows(SQLException.class, () -> readCell(value));
+      assertTrue(inCell.getCause() instanceof NoClassDefFoundError);
+      final SQLException asEntry = assertThrows(
+          SQLException.class, () -> CachedResultSet.deserializeFromByteArray(value));
+      assertTrue(asEntry.getCause() instanceof NoClassDefFoundError);
+    } finally {
+      WrapperUtils.skipWrappingForClasses.remove(LinkageFailingValue.class);
+    }
+  }
+
+  @Test
+  void test_get_string_of_lists_that_contain_each_other_throws_sql_exception() throws Exception {
+    // ArrayList.toString prints a list that holds itself directly as "(this Collection)", but not a longer cycle.
+    final ArrayList<Object> first = new ArrayList<>();
+    final ArrayList<Object> second = new ArrayList<>();
+    first.add(second);
+    second.add(first);
+    final ResultSet decoded = CachedResultSet.deserializeFromByteArray(entryWithCells(serialize(first)));
+    assertTrue(decoded.next());
+    final SQLException error = assertThrows(SQLException.class, () -> decoded.getString(1));
+    assertTrue(error.getCause() instanceof StackOverflowError);
+  }
+
+  @Test
+  void test_writer_refuses_values_the_reader_rejects() throws Exception {
+    for (Object value : new Object[] {
+        new java.util.TreeMap<>(java.util.Collections.singletonMap("k", "v")),
+        new LinkedList<>(Arrays.asList("a")),
+        new URL("http://example.invalid/path")}) {
+      final SQLException error =
+          assertThrows(SQLException.class, () -> liveResultHolding(value).serializeIntoByteArray());
+      assertTrue(error.getCause() instanceof java.io.InvalidClassException, value.getClass() + ": " + error.getCause());
+    }
+    WrapperUtils.skipWrappingForClasses.add(ThirdPartyType.class);
+    try {
+      assertEquals("ok", ((ThirdPartyType) readCellFromWriter(new ThirdPartyType("ok"))).value);
+    } finally {
+      WrapperUtils.skipWrappingForClasses.remove(ThirdPartyType.class);
+    }
+  }
+
+  // A one-row, one-column result read from a live ResultSet.
+  private CachedResultSet liveResultHolding(final Object value) throws SQLException {
+    when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetadata);
+    when(mockResultSetMetadata.getColumnCount()).thenReturn(1);
+    when(mockResultSetMetadata.getColumnLabel(1)).thenReturn("value");
+    when(mockResultSet.next()).thenReturn(true, false);
+    when(mockResultSet.getObject(1)).thenReturn(value);
+    return new CachedResultSet(mockResultSet);
+  }
+
+  private Object readCellFromWriter(final Object value) throws SQLException {
+    final byte[] entry = liveResultHolding(value).serializeIntoByteArray();
+    final ResultSet decoded = CachedResultSet.deserializeFromByteArray(entry);
+    assertTrue(decoded.next());
+    return decoded.getObject(1);
+  }
+
   // Writes a one-column cache entry with one row per serialized cell.
   private byte[] entryWithCells(final byte[]... cells) throws SQLException, IOException {
     final CachedResultSetMetaData metadata = new CachedResultSetMetaData(
