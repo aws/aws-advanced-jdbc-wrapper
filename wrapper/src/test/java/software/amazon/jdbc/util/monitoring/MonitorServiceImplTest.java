@@ -33,7 +33,12 @@ import static org.mockito.Mockito.spy;
 import java.sql.SQLException;
 import java.util.EnumSet;
 import java.util.Properties;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -118,11 +123,10 @@ class MonitorServiceImplTest {
     monitor.state.set(MonitorState.ERROR);
     spyMonitorService.checkMonitors();
 
-    assertEquals(MonitorState.STOPPED, monitor.getState());
+    awaitMonitorState(monitor, MonitorState.STOPPED);
 
-    Monitor newMonitor = spyMonitorService.get(NoOpMonitor.class, key);
+    Monitor newMonitor = awaitReplacement(spyMonitorService, NoOpMonitor.class, key, monitor);
     assertNotNull(newMonitor);
-    assertNotEquals(monitor, newMonitor);
     // need to wait to give time for the monitor executor to start the monitor thread.
     TimeUnit.MILLISECONDS.sleep(250);
     assertEquals(MonitorState.RUNNING, newMonitor.getState());
@@ -217,11 +221,10 @@ class MonitorServiceImplTest {
     // checkMonitors() should detect the heartbeat/inactivity timeout, stop the monitor, and re-create a new one.
     spyMonitorService.checkMonitors();
 
-    assertEquals(MonitorState.STOPPED, monitor.getState());
+    awaitMonitorState(monitor, MonitorState.STOPPED);
 
-    Monitor newMonitor = spyMonitorService.get(NoOpMonitor.class, key);
+    Monitor newMonitor = awaitReplacement(spyMonitorService, NoOpMonitor.class, key, monitor);
     assertNotNull(newMonitor);
-    assertNotEquals(monitor, newMonitor);
     // need to wait to give time for the monitor executor to start the monitor thread.
     TimeUnit.MILLISECONDS.sleep(250);
     assertEquals(MonitorState.RUNNING, newMonitor.getState());
@@ -265,7 +268,7 @@ class MonitorServiceImplTest {
     // checkMonitors() should detect the expiration timeout and stop/remove the monitor.
     spyMonitorService.checkMonitors();
 
-    assertEquals(MonitorState.STOPPED, monitor.getState());
+    awaitMonitorState(monitor, MonitorState.STOPPED);
 
     Monitor newMonitor = spyMonitorService.get(NoOpMonitor.class, key);
     // monitor should have been removed when checkMonitors() was called.
@@ -364,7 +367,144 @@ class MonitorServiceImplTest {
     TimeUnit.MILLISECONDS.sleep(250);
     spyMonitorService.stopAndRemove(NoOpMonitor.class, key);
     assertNull(spyMonitorService.get(NoOpMonitor.class, key));
+    awaitMonitorState(monitor, MonitorState.STOPPED);
+  }
+
+  /** A stuck monitor must not block the one cleanup thread while stop waits for its termination timeout. */
+  @Test
+  void testStuckMonitorStopsOffTheCleanupThreadAndReplacementStartsImmediately() throws Exception {
+    final CountDownLatch stopStarted = new CountDownLatch(1);
+    final CountDownLatch releaseStop = new CountDownLatch(1);
+    final BlockingStopMonitor stuck = new BlockingStopMonitor(stopStarted, releaseStop);
+    final BlockingStopMonitor replacement =
+        new BlockingStopMonitor(new CountDownLatch(0), releaseStop);
+    final AtomicInteger supplierCalls = new AtomicInteger();
+    final MonitorSettings settings = new MonitorSettings(
+        TimeUnit.MINUTES.toNanos(1), 1, EnumSet.of(MonitorErrorResponse.RECREATE));
+    final MonitorServiceImpl.CacheContainer container = new MonitorServiceImpl.CacheContainer(settings, null);
+    container.getCache().put("stuck", new MonitorServiceImpl.MonitorItem(
+        () -> supplierCalls.getAndIncrement() == 0 ? stuck : replacement));
+    spyMonitorService.monitorCaches.put(BlockingStopMonitor.class, container);
+
+    final long startNanos = System.nanoTime();
+    spyMonitorService.checkMonitors();
+    final long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+
+    assertTrue(elapsedMs < 500, "cleanup blocked for " + elapsedMs + " ms");
+    assertTrue(stopStarted.await(1, TimeUnit.SECONDS));
+    assertNull(spyMonitorService.get(BlockingStopMonitor.class, "stuck"),
+        "the replacement must not start before the old monitor has finished closing");
+    releaseStop.countDown();
+    awaitMonitorState(stuck, MonitorState.STOPPED);
+    assertEquals(replacement,
+        awaitReplacement(spyMonitorService, BlockingStopMonitor.class, "stuck", stuck));
+  }
+
+  /** A bulk stop invalidates a pending recreate so the replacement cannot appear after the cache was emptied. */
+  @Test
+  void testStopAndRemoveMonitorsPreventsPendingRecreation() throws Exception {
+    final CountDownLatch stopStarted = new CountDownLatch(1);
+    final CountDownLatch releaseStop = new CountDownLatch(1);
+    final BlockingStopMonitor failed = new BlockingStopMonitor(stopStarted, releaseStop);
+    final BlockingStopMonitor replacement =
+        new BlockingStopMonitor(new CountDownLatch(0), new CountDownLatch(0));
+    final AtomicInteger supplierCalls = new AtomicInteger();
+    final MonitorSettings settings = new MonitorSettings(
+        TimeUnit.MINUTES.toNanos(1), 1, EnumSet.of(MonitorErrorResponse.RECREATE));
+    final MonitorServiceImpl.CacheContainer container = new MonitorServiceImpl.CacheContainer(settings, null);
+    container.getCache().put("failed", new MonitorServiceImpl.MonitorItem(
+        () -> supplierCalls.getAndIncrement() == 0 ? failed : replacement));
+    spyMonitorService.monitorCaches.put(BlockingStopMonitor.class, container);
+
+    spyMonitorService.checkMonitors();
+    assertTrue(stopStarted.await(1, TimeUnit.SECONDS));
+    spyMonitorService.stopAndRemoveMonitors(BlockingStopMonitor.class);
+    releaseStop.countDown();
+    awaitMonitorState(failed, MonitorState.STOPPED);
+    TimeUnit.MILLISECONDS.sleep(100);
+
+    assertNull(spyMonitorService.get(BlockingStopMonitor.class, "failed"));
+    assertEquals(1, supplierCalls.get(), "the replacement supplier must not run after the bulk stop");
+  }
+
+  /**
+   * Integration tests release resources between cases and may create monitors again; repeated release
+   * must still stop them.
+   */
+  @Test
+  void testRepeatedReleaseRecreatesTheStopPool() {
+    spyMonitorService.releaseResources();
+    assertTrue(spyMonitorService.monitorStopExecutor.isShutdown());
+
+    final CountDownLatch stopStarted = new CountDownLatch(1);
+    final BlockingStopMonitor monitor = new BlockingStopMonitor(stopStarted, new CountDownLatch(0));
+    final MonitorSettings settings = new MonitorSettings(
+        TimeUnit.MINUTES.toNanos(1), TimeUnit.MINUTES.toNanos(1),
+        EnumSet.noneOf(MonitorErrorResponse.class));
+    final MonitorServiceImpl.CacheContainer container = new MonitorServiceImpl.CacheContainer(settings, null);
+    container.getCache().put("after-release", new MonitorServiceImpl.MonitorItem(() -> monitor));
+    spyMonitorService.monitorCaches.put(BlockingStopMonitor.class, container);
+
+    assertDoesNotThrow(spyMonitorService::releaseResources);
+
+    assertEquals(0, stopStarted.getCount());
     assertEquals(MonitorState.STOPPED, monitor.getState());
+    assertTrue(spyMonitorService.monitorStopExecutor.isShutdown());
+  }
+
+  /** stopAndRemoveAll starts monitor stops together instead of spending one timeout per monitor. */
+  @Test
+  void testStopAndRemoveAllStopsMonitorsConcurrently() throws Exception {
+    final int monitorCount = 3;
+    final CountDownLatch allStopsStarted = new CountDownLatch(monitorCount);
+    final CountDownLatch releaseStops = new CountDownLatch(1);
+    final MonitorSettings settings = new MonitorSettings(
+        TimeUnit.MINUTES.toNanos(1), TimeUnit.MINUTES.toNanos(1),
+        EnumSet.noneOf(MonitorErrorResponse.class));
+    final MonitorServiceImpl.CacheContainer container = new MonitorServiceImpl.CacheContainer(settings, null);
+    for (int i = 0; i < monitorCount; i++) {
+      final BlockingStopMonitor monitor = new BlockingStopMonitor(allStopsStarted, releaseStops);
+      container.getCache().put("monitor-" + i, new MonitorServiceImpl.MonitorItem(() -> monitor));
+    }
+    spyMonitorService.monitorCaches.put(BlockingStopMonitor.class, container);
+    final ExecutorService caller = Executors.newSingleThreadExecutor();
+    try {
+      final Future<?> stopAll = caller.submit(spyMonitorService::stopAndRemoveAll);
+      assertTrue(allStopsStarted.await(1, TimeUnit.SECONDS),
+          "all monitor stops should start before any one stop completes");
+      releaseStops.countDown();
+      stopAll.get(2, TimeUnit.SECONDS);
+      assertTrue(container.getCache().getEntries().isEmpty());
+    } finally {
+      releaseStops.countDown();
+      caller.shutdownNow();
+    }
+  }
+
+  /** AbstractMonitor closes its socket/resource before waiting, so the close can unblock the monitor loop. */
+  @Test
+  void testStopClosesResourcesBeforeAwaitingTermination() throws Exception {
+    final CloseUnblocksMonitor monitor = new CloseUnblocksMonitor(5);
+    monitor.start();
+    assertTrue(monitor.started.await(1, TimeUnit.SECONDS));
+
+    final long startNanos = System.nanoTime();
+    monitor.stop();
+    final long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+
+    assertTrue(elapsedMs < 1000, "stop waited for the five-second timeout: " + elapsedMs + " ms");
+    assertEquals(1, monitor.closeCalls.get(), "the stop thread and monitor thread must not close concurrently");
+    assertEquals(MonitorState.STOPPED, monitor.getState());
+  }
+
+  @Test
+  void testStopContinuesWhenCloseThrows() {
+    final ThrowingCloseMonitor monitor = new ThrowingCloseMonitor();
+
+    assertDoesNotThrow(monitor::stop);
+
+    assertEquals(MonitorState.STOPPED, monitor.getState());
+    assertTrue(monitor.monitorExecutor.isShutdown());
   }
 
   @Test
@@ -402,6 +542,122 @@ class MonitorServiceImplTest {
 
     // A second pass must still run, proving supervision was not left in a broken state.
     assertDoesNotThrow(() -> spyMonitorService.checkMonitors());
+  }
+
+  private static <T extends Monitor> T awaitReplacement(
+      final MonitorServiceImpl service,
+      final Class<T> monitorClass,
+      final Object key,
+      final Monitor oldMonitor) throws InterruptedException {
+    final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+    T current = service.get(monitorClass, key);
+    while ((current == null || current == oldMonitor) && System.nanoTime() < deadline) {
+      TimeUnit.MILLISECONDS.sleep(10);
+      current = service.get(monitorClass, key);
+    }
+    assertNotNull(current);
+    assertNotEquals(oldMonitor, current);
+    return current;
+  }
+
+  private static void awaitMonitorState(final Monitor monitor, final MonitorState expected)
+      throws InterruptedException {
+    final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+    while (monitor.getState() != expected && System.nanoTime() < deadline) {
+      TimeUnit.MILLISECONDS.sleep(10);
+    }
+    assertEquals(expected, monitor.getState());
+  }
+
+  static class BlockingStopMonitor implements Monitor {
+    private final CountDownLatch stopStarted;
+    private final CountDownLatch releaseStop;
+    private volatile MonitorState state = MonitorState.RUNNING;
+
+    BlockingStopMonitor(final CountDownLatch stopStarted, final CountDownLatch releaseStop) {
+      this.stopStarted = stopStarted;
+      this.releaseStop = releaseStop;
+    }
+
+    @Override
+    public void start() {
+      this.state = MonitorState.RUNNING;
+    }
+
+    @Override
+    public void monitor() {
+      // Not used: this test monitor starts in RUNNING state.
+    }
+
+    @Override
+    public void stop() {
+      this.stopStarted.countDown();
+      try {
+        this.releaseStop.await();
+      } catch (InterruptedException ex) {
+        Thread.currentThread().interrupt();
+      } finally {
+        this.state = MonitorState.STOPPED;
+      }
+    }
+
+    @Override
+    public void close() {
+      // Nothing to close.
+    }
+
+    @Override
+    public long getLastActivityTimestampNanos() {
+      return 0;
+    }
+
+    @Override
+    public MonitorState getState() {
+      return this.state;
+    }
+
+    @Override
+    public boolean canDispose() {
+      return true;
+    }
+  }
+
+  static class CloseUnblocksMonitor extends AbstractMonitor {
+    final CountDownLatch started = new CountDownLatch(1);
+    final CountDownLatch closed = new CountDownLatch(1);
+    final AtomicInteger closeCalls = new AtomicInteger();
+
+    CloseUnblocksMonitor(final long terminationTimeoutSec) {
+      super(terminationTimeoutSec);
+    }
+
+    @Override
+    public void monitor() throws InterruptedException {
+      this.started.countDown();
+      this.closed.await();
+    }
+
+    @Override
+    public void close() {
+      this.closeCalls.incrementAndGet();
+      this.closed.countDown();
+    }
+  }
+
+  static class ThrowingCloseMonitor extends AbstractMonitor {
+    ThrowingCloseMonitor() {
+      super(1);
+    }
+
+    @Override
+    public void monitor() {
+      // Not started in this test.
+    }
+
+    @Override
+    public void close() {
+      throw new IllegalStateException("simulated close failure");
+    }
   }
 
   static class NoOpMonitor extends AbstractMonitor {
