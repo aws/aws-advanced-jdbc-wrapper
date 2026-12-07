@@ -19,7 +19,7 @@ plugins {
     id("com.google.osdetector") version "1.7.3"
 }
 val nativeClassifier: String = osdetector.classifier
-val awsSdkVersion = "2.46.10" // Keep aligned with wrapper/build.gradle.kts
+val awsSdkVersion = "2.59.16" // Keep aligned with wrapper/build.gradle.kts
 
 dependencies {
     jmhImplementation(project(":aws-advanced-jdbc-wrapper"))

@@ -16,8 +16,8 @@
 
 dependencies {
     implementation("org.postgresql:postgresql:42.7.15")
-    implementation("software.amazon.awssdk:rds:2.59.11")
-    implementation("software.amazon.awssdk:kms:2.59.11")
+    implementation("software.amazon.awssdk:rds:2.59.16")
+    implementation("software.amazon.awssdk:kms:2.59.16")
     implementation("com.github.jsqlparser:jsqlparser:4.9")
     implementation(project(":aws-advanced-jdbc-wrapper"))
 }

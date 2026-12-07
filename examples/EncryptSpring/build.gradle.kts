@@ -29,7 +29,7 @@ repositories {
 dependencies {
     implementation("org.springframework.boot:spring-boot-starter-data-jpa")
     implementation("org.springframework.boot:spring-boot-starter-web")
-    implementation("software.amazon.awssdk:kms:2.59.11")
+    implementation("software.amazon.awssdk:kms:2.59.16")
     implementation("com.github.jsqlparser:jsqlparser:4.9")
     implementation(project(":aws-advanced-jdbc-wrapper"))
     runtimeOnly("org.postgresql:postgresql")
