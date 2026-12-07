@@ -500,6 +500,34 @@ public class CachedResultSetTest {
     assertEquals("hi", decoded.getObject(1));
   }
 
+  @Test
+  void test_cell_that_fails_while_rebuilding_throws_sql_exception() throws Exception {
+    final ArrayList<Object> list = new ArrayList<>();
+    final HashSet<Object> set = new HashSet<>();
+    set.add(list); // added while empty, so writing never hashes the cycle
+    list.add(list);
+    final SQLException selfReference = assertThrows(SQLException.class, () -> readCell(serialize(set)));
+    assertTrue(selfReference.getCause() instanceof StackOverflowError);
+
+    final byte[] date = serialize(java.time.LocalDate.of(2024, 5, 17));
+    // java.time.Ser writes a LocalDate as type byte 3, int year, byte month, byte day, then the end-of-data marker.
+    date[date.length - 3] = 13;
+    final SQLException outOfRange = assertThrows(SQLException.class, () -> readCell(date));
+    assertTrue(outOfRange.getCause() instanceof java.time.DateTimeException);
+  }
+
+  @Test
+  void test_entry_that_fails_while_rebuilding_throws_sql_exception() throws Exception {
+    final ArrayList<Object> list = new ArrayList<>();
+    final HashSet<Object> set = new HashSet<>();
+    set.add(list); // added while empty, so writing never hashes the cycle
+    list.add(list);
+    // An entry that is a self-referencing set instead of a column description.
+    final SQLException error = assertThrows(
+        SQLException.class, () -> CachedResultSet.deserializeFromByteArray(serialize(set)));
+    assertTrue(error.getCause() instanceof StackOverflowError);
+  }
+
   // Writes a one-column cache entry with one row per serialized cell.
   private byte[] entryWithCells(final byte[]... cells) throws SQLException, IOException {
     final CachedResultSetMetaData metadata = new CachedResultSetMetaData(

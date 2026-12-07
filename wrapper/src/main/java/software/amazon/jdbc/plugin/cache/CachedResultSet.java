@@ -134,6 +134,9 @@ public class CachedResultSet implements ResultSet {
           e);
     } catch (IOException e) {
       throw new SQLException(Messages.get("CachedResultSet.ioExceptionDeserialize", new Object[]{columnIndex}), e);
+    } catch (RuntimeException | StackOverflowError e) {
+      // A value's own readObject or hashCode can fail, for example a set that contains itself.
+      throw new SQLException(Messages.get("CachedResultSet.invalidCellValue", new Object[]{columnIndex}), e);
     }
   }
 
@@ -511,6 +514,9 @@ public class CachedResultSet implements ResultSet {
       throw new SQLException(Messages.get("CachedResultSet.classNotFoundDeserializeResultSet"), e);
     } catch (IOException e) {
       throw new SQLException(Messages.get("CachedResultSet.ioExceptionDeserializeResultSet"), e);
+    } catch (StackOverflowError e) {
+      // An allowed object's readObject or hashCode can recurse without limit, for example a set that contains itself.
+      throw new SQLException(Messages.get("CachedResultSet.invalidEntry"), e);
     }
   }
 
