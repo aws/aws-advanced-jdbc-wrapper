@@ -24,7 +24,7 @@ import java.io.ObjectInputStream;
  *
  * <p>This is the Java 9+ variant. It sets an {@link ObjectInputFilter} on the stream. The JVM calls
  * the filter before it allocates an array or descends into a nested object. The filter rejects
- * arrays with more elements than the entry has bytes, and object graphs deeper than the limit.
+ * arrays that together need more bytes than the entry has, and object graphs deeper than the limit.
  */
 final class ArrayLengthLimit {
   private ArrayLengthLimit() {
@@ -34,16 +34,40 @@ final class ArrayLengthLimit {
    * Limits the length of every array and the depth of the object graph that {@code in} reads.
    *
    * @param in the stream to protect
-   * @param maxLength the longest array to allow, in elements
+   * @param maxBytes the stream's size in bytes; every array it declares draws from this budget
    * @param maxDepth the maximum depth of the object graph
    */
-  static void install(final ObjectInputStream in, final int maxLength, final int maxDepth) {
+  static void install(final ObjectInputStream in, final int maxBytes, final int maxDepth) {
     final ObjectInputFilter jvmFilter = ObjectInputFilter.Config.getSerialFilter();
+    final long[] budget = {maxBytes};
     in.setObjectInputFilter(info -> {
-      if (info.arrayLength() > maxLength || info.depth() > maxDepth) {
+      if (info.depth() > maxDepth) {
         return ObjectInputFilter.Status.REJECTED;
+      }
+      final Class<?> type = info.serialClass();
+      final long length = info.arrayLength();
+      if (type != null && type.isArray() && length != -1) {
+        // Each element takes at least its own width in the stream, and a reference at least one byte.
+        final long cost = length * elementBytes(type.getComponentType());
+        if (length < 0 || cost > budget[0]) {
+          return ObjectInputFilter.Status.REJECTED;
+        }
+        budget[0] -= cost;
       }
       return jvmFilter == null ? ObjectInputFilter.Status.UNDECIDED : jvmFilter.checkInput(info);
     });
+  }
+
+  private static int elementBytes(final Class<?> component) {
+    if (component == long.class || component == double.class) {
+      return 8;
+    }
+    if (component == int.class || component == float.class) {
+      return 4;
+    }
+    if (component == short.class || component == char.class) {
+      return 2;
+    }
+    return 1;
   }
 }

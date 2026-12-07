@@ -528,6 +528,44 @@ public class CachedResultSetTest {
     assertTrue(error.getCause() instanceof StackOverflowError);
   }
 
+  @Test
+  void test_primitive_array_longer_than_its_bytes_is_rejected() throws Exception {
+    final byte[] cell = serialize(new long[] {1});
+    // A serialized long[] ends with its four-byte length and eight bytes per element.
+    final java.nio.ByteBuffer buffer = java.nio.ByteBuffer.wrap(cell);
+    assertEquals(1, buffer.getInt(cell.length - 12));
+    // As many elements as the cell has bytes, but each element needs eight.
+    buffer.putInt(cell.length - 12, cell.length);
+    final SQLException error = assertThrows(SQLException.class, () -> readCell(cell));
+    assertTrue(error.getCause() instanceof java.io.InvalidClassException, String.valueOf(error.getCause()));
+  }
+
+  @Test
+  void test_nested_arrays_share_one_budget() throws Exception {
+    final byte[] cell = serialize(new Object[] {new Object[0], new Object[0]});
+    // Each inner array is a new-array marker, a reference to the outer class, and a four-byte length.
+    assertEquals(0x75, cell[cell.length - 20]);
+    assertEquals(0x75, cell[cell.length - 10]);
+    final java.nio.ByteBuffer buffer = java.nio.ByteBuffer.wrap(cell);
+    // Each length alone fits in the cell; together they do not.
+    buffer.putInt(cell.length - 14, cell.length - 2);
+    buffer.putInt(cell.length - 4, cell.length - 2);
+    final SQLException error = assertThrows(SQLException.class, () -> readCell(cell));
+    assertTrue(error.getCause() instanceof java.io.InvalidClassException, String.valueOf(error.getCause()));
+  }
+
+  @Test
+  void test_small_collections_still_read() throws Exception {
+    final ArrayList<Object> maps = new ArrayList<>();
+    for (int i = 0; i < 100; i++) {
+      final HashMap<String, String> map = new HashMap<>();
+      map.put("k" + i, null);
+      maps.add(map);
+    }
+    maps.add(new HashSet<>(Arrays.asList("only")));
+    assertEquals(maps, readCell(serialize(maps)));
+  }
+
   // Writes a one-column cache entry with one row per serialized cell.
   private byte[] entryWithCells(final byte[]... cells) throws SQLException, IOException {
     final CachedResultSetMetaData metadata = new CachedResultSetMetaData(
