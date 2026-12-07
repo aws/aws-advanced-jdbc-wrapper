@@ -50,9 +50,20 @@ public abstract class AbstractPgExceptionHandler implements ExceptionHandler {
     return false;
   }
 
+  /**
+   * A SQLSTATE listed as an access error is never a network error, even when it also matches a network
+   * prefix: {@code 08004} ("server requested SCRAM authentication, but no password was provided") sits in
+   * class 08. Deciding the precedence here, rather than by the order callers check the two, gives the
+   * failover plugins, the topology monitor and the initial connection plugin the same answer: a login
+   * problem fails fast instead of being retried as a network outage.
+   */
   @Override
   public boolean isNetworkException(final @Nullable String sqlState) {
     if (sqlState == null) {
+      return false;
+    }
+
+    if (isLoginException(sqlState)) {
       return false;
     }
 
