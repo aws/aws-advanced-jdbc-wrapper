@@ -208,7 +208,7 @@ public class CustomEndpointPlugin extends AbstractConnectionPlugin implements St
       throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR,
           Messages.get(
               "CustomEndpointPlugin.errorParsingEndpointIdentifier",
-              new Object[] {customEndpointHostSpec.getHost()}));
+              new Object[] {host}));
     }
     this.customEndpointId = endpointId.toLowerCase(Locale.ROOT);
 

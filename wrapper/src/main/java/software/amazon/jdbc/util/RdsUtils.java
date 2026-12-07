@@ -313,7 +313,7 @@ public class RdsUtils {
       return false;
     }
 
-    // The instance group is required in every proxy endpoint pattern, so a DNS group means a full match.
+    // "proxy-" is optional in some of these patterns, so a match alone is not enough.
     return getRdsProxyEndpointMatch(preparedHost).dns != null;
   }
 
@@ -605,15 +605,13 @@ public class RdsUtils {
     // Match outside the map so the regular expressions don't run while holding a ConcurrentHashMap bin lock.
     // Matching is deterministic, so a concurrent caller computing the same result is harmless.
     final HostMatch match = findMatch(host, patterns);
-    if (match == HostMatch.NO_MATCH) {
+    if (match != HostMatch.NO_MATCH) {
+      matches.put(host, match);
+    } else if (misses.size() < MAX_CACHED_MISSES) {
       // The size check and the add are not atomic, so concurrent callers can overshoot the limit by a few entries.
-      if (misses.size() < MAX_CACHED_MISSES) {
-        misses.add(host);
-      }
-      return match;
+      misses.add(host);
     }
-    final @Nullable HostMatch existing = matches.putIfAbsent(host, match);
-    return existing == null ? match : existing;
+    return match;
   }
 
   private static HostMatch findMatch(final String host, final Pattern[] patterns) {
@@ -700,7 +698,6 @@ public class RdsUtils {
     final @Nullable String dns;
     final @Nullable String domain;
     final @Nullable String region;
-    // A data group writer endpoint has no DNS prefix, so the groups alone cannot tell it from an instance endpoint.
     final boolean dataGroup;
 
     HostMatch(
