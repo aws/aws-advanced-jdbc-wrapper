@@ -2049,9 +2049,9 @@ Then point the JVM at it:
 -Djava.util.logging.config.file=/absolute/path/to/logging.properties
 ```
 
-**The `wrapperLoggerLevel` connection parameter is best-effort.** It sets the level on the wrapper's parent JUL logger (`software.amazon.jdbc`) and adjusts existing JUL `ConsoleHandler` levels if any are attached, but it cannot guarantee output. Whether you actually see anything depends on:
+**The `wrapperLoggerLevel` connection parameter is best-effort.** It controls the wrapper logger level on the parent JUL logger (`software.amazon.jdbc`), but it does not configure JUL handlers and cannot guarantee output. Applications must separately configure their JUL handlers to accept detailed levels. Whether you actually see anything depends on:
 
-- Whether JUL has any handlers attached at all (some app frameworks remove or replace them).
+- Whether JUL has any handlers attached at all and whether their levels accept the requested records (some app frameworks remove, replace, or reconfigure them).
 - Whether your app's main logger (SLF4J, Log4j, Logback) is bridging from JUL — if it is, the bridge controls output, not JUL handlers.
 - Whether Spring Boot or another framework has reconfigured JUL.
 
