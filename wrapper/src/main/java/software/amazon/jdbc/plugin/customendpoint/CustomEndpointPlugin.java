@@ -44,6 +44,8 @@ import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.Pair;
 import software.amazon.jdbc.util.RdsUtils;
 import software.amazon.jdbc.util.RegionUtils;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StateSnapshotProvider;
 import software.amazon.jdbc.util.StringUtils;
 import software.amazon.jdbc.util.WrapperUtils;
@@ -198,7 +200,7 @@ public class CustomEndpointPlugin extends AbstractConnectionPlugin implements St
 
     final String endpointId = this.rdsUtils.getRdsClusterId(customEndpointHostSpec.getHost());
     if (StringUtils.isNullOrEmpty(endpointId)) {
-      throw new SQLException(
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR,
           Messages.get(
               "CustomEndpointPlugin.errorParsingEndpointIdentifier",
               new Object[] {customEndpointHostSpec.getHost()}));
@@ -208,7 +210,7 @@ public class CustomEndpointPlugin extends AbstractConnectionPlugin implements St
     final Region resolvedRegion =
         regionUtils.getRegion(this.customEndpointHostSpec.getHost(), props, REGION_PROPERTY.name);
     if (resolvedRegion == null) {
-      throw new SQLException(
+      throw SqlExceptionFactory.create(SqlState.INVALID_ATTRIBUTE_VALUE,
           Messages.get(
               "CustomEndpointPlugin.unableToDetermineRegion",
               new Object[] {REGION_PROPERTY.name}));
@@ -286,14 +288,15 @@ public class CustomEndpointPlugin extends AbstractConnectionPlugin implements St
         }
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
-        throw new SQLException(
+        throw SqlExceptionFactory.create(SqlState.QUERY_INTERRUPTED,
             Messages.get(
                 "CustomEndpointPlugin.interruptedThread",
-                new Object[] {this.customEndpointHostSpec.getUrl()}));
+                new Object[] {this.customEndpointHostSpec.getUrl()}),
+            e);
       }
 
       if (!hasCustomEndpointInfo) {
-        throw new SQLException(
+        throw SqlExceptionFactory.create(SqlState.TIMEOUT_EXPIRED,
             Messages.get("CustomEndpointPlugin.timedOutWaitingForCustomEndpointInfo",
                 new Object[] {this.waitOnCachedInfoDurationMs, this.customEndpointHostSpec.getUrl()}));
       }

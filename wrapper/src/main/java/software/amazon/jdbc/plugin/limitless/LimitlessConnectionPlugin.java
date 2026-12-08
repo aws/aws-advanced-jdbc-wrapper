@@ -36,6 +36,8 @@ import software.amazon.jdbc.dialect.Dialect;
 import software.amazon.jdbc.plugin.AbstractConnectionPlugin;
 import software.amazon.jdbc.util.FullServicesContainer;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StringUtils;
 
 public class LimitlessConnectionPlugin extends AbstractConnectionPlugin {
@@ -114,7 +116,7 @@ public class LimitlessConnectionPlugin extends AbstractConnectionPlugin {
 
     final String weightPairs = WeightedRandomHostSelector.WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS.getString(props);
     if (!StringUtils.isNullOrEmpty(weightPairs)) {
-      throw new SQLException(Messages.get(
+      throw SqlExceptionFactory.create(SqlState.INVALID_ATTRIBUTE_VALUE, Messages.get(
           "LimitlessConnectionPlugin.incompatibleWeightedRandomHostWeightPairsProperty",
           new Object[] {WeightedRandomHostSelector.WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS.name}));
     }
@@ -155,7 +157,7 @@ public class LimitlessConnectionPlugin extends AbstractConnectionPlugin {
       }
       return resultConnection;
     }
-    throw new SQLException(Messages.get(
+    throw SqlExceptionFactory.create(SqlState.CONNECTION_UNABLE_TO_CONNECT, Messages.get(
         "LimitlessConnectionPlugin.failedToConnectToHost",
         new Object[] {hostSpec.getHost()}));
   }

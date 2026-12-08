@@ -57,6 +57,8 @@ import software.amazon.jdbc.PropertyDefinition;
 import software.amazon.jdbc.util.FullServicesContainer;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.ResourceLock;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StringUtils;
 import software.amazon.jdbc.util.telemetry.TelemetryFactory;
 
@@ -608,7 +610,7 @@ public class CacheConnection {
     CacheMonitor.HealthState state = getClusterHealthStateFromCacheMonitor();
     if (!shouldProceedWithOperation(state)) {
       if (failWhenCacheDown) {
-        throw new SQLException(Messages.get("CacheConnection.degradedState"));
+        throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("CacheConnection.degradedState"));
       }
       return null; // Treat as cache miss
     }

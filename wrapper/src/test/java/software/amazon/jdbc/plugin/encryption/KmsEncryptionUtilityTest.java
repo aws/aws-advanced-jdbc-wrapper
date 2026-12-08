@@ -56,6 +56,8 @@ public class KmsEncryptionUtilityTest {
 
     assertTrue(e.getMessage().contains(EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name + " is required"),
         e.getMessage());
+    assertEquals("HY024", e.getSQLState());
+    assertTrue(e.getCause() instanceof IllegalArgumentException);
   }
 
   @ParameterizedTest

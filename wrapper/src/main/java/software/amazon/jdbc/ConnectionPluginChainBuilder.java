@@ -68,6 +68,7 @@ import software.amazon.jdbc.plugin.strategy.fastestresponse.FastestResponseStrat
 import software.amazon.jdbc.profile.ConfigurationProfile;
 import software.amazon.jdbc.util.FullServicesContainer;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.SqlExceptionFactory;
 import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StringUtils;
 import software.amazon.jdbc.util.WrapperUtils;
@@ -257,11 +258,10 @@ public class ConnectionPluginChainBuilder {
                 ConnectionPluginFactory.class,
                 (Class<?>[]) null);
           } catch (final InstantiationException ex) {
-            throw new SQLException(
+            throw SqlExceptionFactory.create(SqlState.INVALID_ATTRIBUTE_VALUE,
                 Messages.get(
                     "ConnectionPluginManager.unableToLoadPlugin",
                     new Object[] {factoryClazz.getName()}),
-                SqlState.UNKNOWN_STATE.getState(),
                 ex);
           }
           pluginFactoriesByClass.put(factoryClazz, factory);
@@ -276,7 +276,7 @@ public class ConnectionPluginChainBuilder {
 
       for (final String pluginCode : pluginCodeList) {
         if (!pluginFactoriesByCode.containsKey(pluginCode)) {
-          throw new SQLException(
+          throw SqlExceptionFactory.create(SqlState.INVALID_ATTRIBUTE_VALUE,
               Messages.get(
                   "ConnectionPluginManager.unknownPluginCode",
                   new Object[] {pluginCode}));

@@ -19,6 +19,7 @@ package software.amazon.jdbc.plugin;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -42,10 +43,12 @@ import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
@@ -556,7 +559,30 @@ public class AwsSecretsManagerConnectionPlugin2Test {
     assertEquals(1, caught.size());
     assertTrue(caught.get(0) instanceof SQLException,
         "Exception should be SQLException, got: " + caught.get(0).getClass().getName());
+    final SQLException exception = (SQLException) caught.get(0);
+    assertEquals("70100", exception.getSQLState());
+    assertTrue(exception.getCause() instanceof InterruptedException);
     assertTrue(wasInterrupted[0], "Thread interrupt status should be restored");
+  }
+
+  @Test
+  public void testTimeoutDuringSynchronousFetch() {
+    final TimeoutException timeoutException = new TimeoutException("fetch timed out");
+    final CompletableFuture<Secret> timingOutFuture = new CompletableFuture<Secret>() {
+      @Override
+      public Secret get(final long timeout, final TimeUnit unit)
+          throws InterruptedException, ExecutionException, TimeoutException {
+        throw timeoutException;
+      }
+    };
+    AwsSecretsManagerConnectionPlugin2.pendingRefreshes.put(SECRET_CACHE_KEY, timingOutFuture);
+
+    final SQLException exception = assertThrows(
+        SQLException.class,
+        () -> plugin.connect(TEST_PROTOCOL, TEST_HOSTSPEC, copyProps(), true, connectFunc));
+
+    assertEquals("HYT00", exception.getSQLState());
+    assertSame(timeoutException, exception.getCause());
   }
 
   private Properties copyProps() {

@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -165,7 +166,8 @@ public class KeyManagerTest {
   @Test
   void generateDataKey_logsTheMaskedKeyAndTheErrorSummary_withoutTheKmsMessage() {
     final KmsClient kmsClient = mock(KmsClient.class);
-    when(kmsClient.generateDataKey(any(GenerateDataKeyRequest.class))).thenThrow(accessDenied());
+    final KmsException cause = accessDenied();
+    when(kmsClient.generateDataKey(any(GenerateDataKeyRequest.class))).thenThrow(cause);
     final KeyManager keyManager = newKeyManager(kmsClient, FULL_ARN);
 
     final List<LogRecord> records = new CopyOnWriteArrayList<>();
@@ -179,6 +181,7 @@ public class KeyManagerTest {
     assertTrue(severe.getMessage().contains("errorCode=AccessDeniedException"), severe.getMessage());
     assertNull(severe.getThrown());
     assertSummaryOnly(exception.getMessage());
+    assertSame(cause, exception.getCause());
   }
 
   @Test

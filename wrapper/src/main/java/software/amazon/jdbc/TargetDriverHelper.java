@@ -26,6 +26,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import software.amazon.jdbc.targetdriverdialect.TargetDriverDialectManager;
 import software.amazon.jdbc.util.ConnectionUrlParser;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 
 public class TargetDriverHelper {
 
@@ -80,7 +82,7 @@ public class TargetDriverHelper {
           .stream()
           .map(x -> x.getClass().getName())
           .collect(Collectors.toList());
-      throw new SQLException(
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR,
           Messages.get("Driver.missingDriver", new Object[] {driverUrl, registeredDrivers}), lastException);
     }
 

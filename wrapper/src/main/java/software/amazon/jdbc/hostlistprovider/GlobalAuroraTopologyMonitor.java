@@ -34,6 +34,8 @@ import software.amazon.jdbc.util.FullServicesContainer;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.Pair;
 import software.amazon.jdbc.util.RdsUtils;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StringUtils;
 
 
@@ -78,7 +80,7 @@ public class GlobalAuroraTopologyMonitor extends ClusterTopologyMonitorImpl {
     if (!StringUtils.isNullOrEmpty(region)) {
       final @Nullable HostSpec instanceTemplate = this.instanceTemplatesByRegion.get(region);
       if (instanceTemplate == null) {
-        throw new SQLException(
+        throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR,
             Messages.get("GlobalAuroraTopologyMonitor.cannotFindRegionTemplate", new Object[] {region}));
       }
 

@@ -46,6 +46,7 @@ import software.amazon.jdbc.util.LogUtils;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.PropertyUtils;
 import software.amazon.jdbc.util.ServiceUtility;
+import software.amazon.jdbc.util.SqlExceptionFactory;
 import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StringUtils;
 import software.amazon.jdbc.util.WrapperUtils;
@@ -209,20 +210,18 @@ public class AwsWrapperXADataSource implements XADataSource, Serializable {
     // transaction manager / application server.
     final Properties rawProps = PropertyUtils.copyProperties(this.targetDataSourceProperties);
     if (PropertyDefinition.CONNECTION_POOL_TYPE.getString(rawProps) != null) {
-      throw new SQLException(
+      throw SqlExceptionFactory.create(SqlState.FEATURE_NOT_SUPPORTED,
           Messages.get(
               "AwsWrapperXADataSource.internalConnectionPoolNotSupportedWithXa",
-              new Object[] {PropertyDefinition.CONNECTION_POOL_TYPE.getString(rawProps)}),
-          SqlState.UNKNOWN_STATE.getState());
+              new Object[] {PropertyDefinition.CONNECTION_POOL_TYPE.getString(rawProps)}));
     }
 
     // A globally-set custom connection provider (e.g. an internal pooled provider) would be used by
     // the connect pipeline instead of the XA provider, silently opening a non-XA connection. That is
     // not compatible with the XA path, so reject it.
     if (Driver.getCustomConnectionProvider() != null) {
-      throw new SQLException(
-          Messages.get("AwsWrapperXADataSource.customConnectionProviderNotSupportedWithXa"),
-          SqlState.UNKNOWN_STATE.getState());
+      throw SqlExceptionFactory.create(SqlState.FEATURE_NOT_SUPPORTED,
+          Messages.get("AwsWrapperXADataSource.customConnectionProviderNotSupportedWithXa"));
     }
 
     final XADataSource targetXaDataSource = createTargetXADataSource();
@@ -297,8 +296,8 @@ public class AwsWrapperXADataSource implements XADataSource, Serializable {
 
   XADataSource createTargetXADataSource() throws SQLException {
     if (StringUtils.isNullOrEmpty(this.targetDataSourceClassName)) {
-      throw new SQLException(
-          Messages.get("AwsWrapperXADataSource.missingTarget"), SqlState.UNKNOWN_STATE.getState());
+      throw SqlExceptionFactory.create(SqlState.INVALID_ATTRIBUTE_VALUE,
+          Messages.get("AwsWrapperXADataSource.missingTarget"));
     }
     final String className = this.targetDataSourceClassName;
     final Class<?> loaded;
@@ -306,18 +305,17 @@ public class AwsWrapperXADataSource implements XADataSource, Serializable {
       // initialize=false so a rejected class's static initializer never runs.
       loaded = Class.forName(className, false, AwsWrapperXADataSource.class.getClassLoader());
     } catch (final ClassNotFoundException e) {
-      throw new SQLException(
-          Messages.get("AwsWrapperXADataSource.missingTarget"), SqlState.UNKNOWN_STATE.getState(), e);
+      throw SqlExceptionFactory.create(SqlState.INVALID_ATTRIBUTE_VALUE,
+          Messages.get("AwsWrapperXADataSource.missingTarget"), e);
     }
     if (!XADataSource.class.isAssignableFrom(loaded)) {
-      throw new SQLException(
-          Messages.get("AwsWrapperXADataSource.targetNotXaDataSource", new Object[] {className}),
-          SqlState.UNKNOWN_STATE.getState());
+      throw SqlExceptionFactory.create(SqlState.INVALID_ATTRIBUTE_VALUE,
+          Messages.get("AwsWrapperXADataSource.targetNotXaDataSource", new Object[] {className}));
     }
     try {
       return WrapperUtils.createInstance(className, XADataSource.class);
     } catch (final InstantiationException instEx) {
-      throw new SQLException(instEx.getMessage(), SqlState.UNKNOWN_STATE.getState(), instEx);
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, instEx.getMessage(), instEx);
     }
   }
 
@@ -392,7 +390,7 @@ public class AwsWrapperXADataSource implements XADataSource, Serializable {
           AwsCredentialsManager.setCustomHandler(configurationProfile.getAwsCredentialsProviderHandler());
         }
       } else {
-        throw new SQLException(
+        throw SqlExceptionFactory.create(SqlState.INVALID_ATTRIBUTE_VALUE,
             Messages.get("AwsWrapperDataSource.configurationProfileNotFound", new Object[] {profileName}));
       }
     }
@@ -463,7 +461,9 @@ public class AwsWrapperXADataSource implements XADataSource, Serializable {
   @Override
   public void setLoginTimeout(final int seconds) throws SQLException {
     if (seconds < 0) {
-      throw new SQLException(Messages.get("AwsWrapperXADataSource.negativeLoginTimeout"));
+      throw SqlExceptionFactory.create(
+          SqlState.INVALID_ATTRIBUTE_VALUE,
+          Messages.get("AwsWrapperXADataSource.negativeLoginTimeout"));
     }
     this.loginTimeout = seconds;
   }

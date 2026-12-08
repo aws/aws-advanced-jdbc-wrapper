@@ -19,6 +19,7 @@ package software.amazon.jdbc.plugin.encryption.service;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.io.PrintWriter;
@@ -87,6 +88,7 @@ public class EncryptionServiceTest {
         () -> service.decrypt(encrypted, dataKey, hmacKey, ALGORITHM, targetType));
 
     assertEquals(EncryptionException.TYPE_CONVERSION_FAILED_STATE, e.getSQLState());
+    assertNull(e.getCause());
     assertDecryptContext(e, "DECRYPT", targetType);
     assertNoPlaintext(e, SECRET);
   }

@@ -237,7 +237,9 @@ class AwsWrapperDataSourceTest {
   public void testSetLoginTimeout() throws SQLException {
     ds.setLoginTimeout(30);
     assertEquals(30, ds.getLoginTimeout());
-    assertThrows(SQLException.class, () -> ds.setLoginTimeout(-100));
+    final SQLException exception =
+        assertThrows(SQLException.class, () -> ds.setLoginTimeout(-100));
+    assertEquals("HY024", exception.getSQLState());
   }
 
   @Test
@@ -249,12 +251,15 @@ class AwsWrapperDataSourceTest {
 
   @Test
   public void testUnwrapUnsupportedType() {
-    assertThrows(SQLException.class, () -> ds.unwrap(String.class));
+    final SQLException exception =
+        assertThrows(SQLException.class, () -> ds.unwrap(String.class));
+    assertEquals("HY000", exception.getSQLState());
   }
 
   @Test
   public void testUnwrapNull() {
-    assertThrows(SQLException.class, () -> ds.unwrap(null));
+    final SQLException exception = assertThrows(SQLException.class, () -> ds.unwrap(null));
+    assertEquals("HY000", exception.getSQLState());
   }
 
   @Test

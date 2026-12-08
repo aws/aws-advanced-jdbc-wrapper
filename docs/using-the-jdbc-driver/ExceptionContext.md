@@ -6,6 +6,31 @@ Troubleshooting issues in modern JDBC drivers presents significant challenges du
 To address these challenges, the AWS Advanced JDBC Wrapper embeds connection and driver state snapshots directly into exceptions, includes a short history of critical events leading up to the error, leverages suppressed exceptions to attach additional diagnostic details, and operates independently of the application's logging configuration—ensuring that essential troubleshooting context is always available when exceptions occur.
 ## How to read exception context
 
+### SQLSTATE classification
+
+Exceptions created by the AWS Advanced JDBC Wrapper include a non-empty, five-character SQLSTATE.
+This contract covers wrapper-originated `SQLException` instances and subclasses constructed in the
+wrapper's Java and Java 17 production sources. Exceptions produced by a target JDBC driver retain
+their original SQLSTATE, vendor code, cause, and exception chain. The wrapper uses the following
+standard categories when a more specific existing SQLSTATE does not apply:
+
+| SQLSTATE | Category |
+|----------|----------|
+| `HY000` | General wrapper error |
+| `HY024` | Invalid wrapper attribute or configuration value |
+| `0A000` | Unsupported feature |
+| `28000` | Authentication failure |
+| `HYT00` | Timeout |
+| `70100` | Interrupted operation |
+
+Connection failures continue to use the wrapper's existing `08xxx` states, and transaction errors
+retain their existing specialized states. When the wrapper translates another failure into a
+`SQLException`, the original failure is retained as the exception cause. The sole exception is a
+failure while parsing a decrypted value: parser exception messages can contain plaintext, so that
+path retains its safe type-marker message and SQLSTATE but deliberately omits the parser cause.
+Applications can therefore use `SQLException.getSQLState()` for broad handling and inspect
+`Throwable.getCause()` for underlying diagnostic details when the cause is safe to expose.
+
 An exception context is injected as a suppressed exception `SnapshotStateException`. It includes a connection's internal service state snapshot and the latest events:
 
 ```

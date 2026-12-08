@@ -40,6 +40,8 @@ import software.amazon.jdbc.HostSpec;
 import software.amazon.jdbc.util.ExecutorFactory;
 import software.amazon.jdbc.util.FullServicesContainer;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.telemetry.TelemetryContext;
 import software.amazon.jdbc.util.telemetry.TelemetryFactory;
 import software.amazon.jdbc.util.telemetry.TelemetryTraceLevel;
@@ -188,10 +190,10 @@ public class AwsSecretsManagerConnectionPlugin2 extends AwsSecretsManagerConnect
           .get(SYNC_FETCH_CREDENTIALS_TIMEOUT_SECONDS, TimeUnit.SECONDS);
     } catch (final InterruptedException exception) {
       Thread.currentThread().interrupt();
-      throw new SQLException(
+      throw SqlExceptionFactory.create(SqlState.QUERY_INTERRUPTED,
           Messages.get("AwsSecretsManagerConnectionPlugin2.interruptedWhileFetching"), exception);
     } catch (final TimeoutException exception) {
-      throw new SQLException(
+      throw SqlExceptionFactory.create(SqlState.TIMEOUT_EXPIRED,
           Messages.get(
               "AwsSecretsManagerConnectionPlugin2.fetchTimeout",
               new Object[] {SYNC_FETCH_CREDENTIALS_TIMEOUT_SECONDS}),
@@ -205,7 +207,7 @@ public class AwsSecretsManagerConnectionPlugin2 extends AwsSecretsManagerConnect
         // Preserves the superclass behavior of throwing RuntimeException for a misconfigured endpoint.
         throw (RuntimeException) cause;
       }
-      throw new SQLException(cause != null ? cause : exception);
+      throw SqlExceptionFactory.create(SqlState.INVALID_AUTHORIZATION_SPECIFICATION, cause != null ? cause : exception);
     }
   }
 

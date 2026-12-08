@@ -34,6 +34,8 @@ import software.amazon.jdbc.HostSpecBuilder;
 import software.amazon.jdbc.dialect.MultiAzClusterDialect;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.Pair;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StringUtils;
 
 public class MultiAzTopologyUtils extends TopologyUtils {
@@ -115,7 +117,7 @@ public class MultiAzTopologyUtils extends TopologyUtils {
 
     final String endpoint = rs.getString("endpoint"); // "instance-name.XYZ.us-west-2.rds.amazonaws.com"
     if (endpoint == null) {
-      throw new SQLException(Messages.get("MultiAzTopologyUtils.missingEndpoint"));
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("MultiAzTopologyUtils.missingEndpoint"));
     }
     final String instanceName = endpoint.substring(0, endpoint.indexOf(".")); // "instance-name"
     final String hostId = rs.getString("id"); // "1034958454"

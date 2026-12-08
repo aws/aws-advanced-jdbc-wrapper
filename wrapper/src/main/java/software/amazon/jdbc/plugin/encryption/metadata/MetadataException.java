@@ -31,11 +31,11 @@ public class MetadataException extends SQLException {
   private static final long serialVersionUID = 1L;
 
   // SQL State codes for different metadata error types
-  public static final String METADATA_LOAD_FAILED_STATE = "META01";
-  public static final String METADATA_CACHE_FAILED_STATE = "META02";
-  public static final String METADATA_REFRESH_FAILED_STATE = "META03";
-  public static final String METADATA_LOOKUP_FAILED_STATE = "META04";
-  public static final String METADATA_VALIDATION_FAILED_STATE = "META05";
+  public static final String METADATA_LOAD_FAILED_STATE = "MTA01";
+  public static final String METADATA_CACHE_FAILED_STATE = "MTA02";
+  public static final String METADATA_REFRESH_FAILED_STATE = "MTA03";
+  public static final String METADATA_LOOKUP_FAILED_STATE = "MTA04";
+  public static final String METADATA_VALIDATION_FAILED_STATE = "MTA05";
 
   // Context values are nullable: the sanitizing helpers below map a null input to a null entry.
   private final Map<String, @Nullable Object> errorContext = new HashMap<>();

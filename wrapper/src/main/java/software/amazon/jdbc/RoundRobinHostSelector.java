@@ -31,6 +31,8 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import software.amazon.jdbc.hostavailability.HostAvailability;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.ResourceLock;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StringUtils;
 import software.amazon.jdbc.util.storage.CacheMap;
 
@@ -212,11 +214,16 @@ public class RoundRobinHostSelector implements HostSelector {
         try {
           final int parsedWeight = Integer.parseInt(defaultWeightString);
           if (parsedWeight < DEFAULT_WEIGHT) {
-            throw new SQLException(Messages.get("HostSelector.roundRobinInvalidDefaultWeight"));
+            throw SqlExceptionFactory.create(
+                SqlState.INVALID_ATTRIBUTE_VALUE,
+                Messages.get("HostSelector.roundRobinInvalidDefaultWeight"));
           }
           defaultWeight = parsedWeight;
         } catch (NumberFormatException e) {
-          throw new SQLException(Messages.get("HostSelector.roundRobinInvalidDefaultWeight"));
+          throw SqlExceptionFactory.create(
+              SqlState.INVALID_ATTRIBUTE_VALUE,
+              Messages.get("HostSelector.roundRobinInvalidDefaultWeight"),
+              e);
         }
         roundRobinClusterInfo.lastClusterDefaultWeightPropertyValue = defaultWeightString;
       }
@@ -234,7 +241,9 @@ public class RoundRobinHostSelector implements HostSelector {
         for (final String pair : hostWeightPairs) {
           final Matcher matcher = HOST_WEIGHT_PAIRS_PATTERN.matcher(pair);
           if (!matcher.matches()) {
-            throw new SQLException(Messages.get("HostSelector.roundRobinInvalidHostWeightPairs"));
+            throw SqlExceptionFactory.create(
+                SqlState.INVALID_ATTRIBUTE_VALUE,
+                Messages.get("HostSelector.roundRobinInvalidHostWeightPairs"));
           }
 
           // Named groups "host" and "weight" are always present when matches() is true.
@@ -243,17 +252,24 @@ public class RoundRobinHostSelector implements HostSelector {
           final String hostName = hostGroup == null ? "" : hostGroup.trim();
           final String hostWeight = weightGroup == null ? "" : weightGroup.trim();
           if (hostName.isEmpty() || hostWeight.isEmpty()) {
-            throw new SQLException(Messages.get("HostSelector.roundRobinInvalidHostWeightPairs"));
+            throw SqlExceptionFactory.create(
+                SqlState.INVALID_ATTRIBUTE_VALUE,
+                Messages.get("HostSelector.roundRobinInvalidHostWeightPairs"));
           }
 
           try {
             final int weight = Integer.parseInt(hostWeight);
             if (weight < DEFAULT_WEIGHT) {
-              throw new SQLException(Messages.get("HostSelector.roundRobinInvalidHostWeightPairs"));
+              throw SqlExceptionFactory.create(
+                  SqlState.INVALID_ATTRIBUTE_VALUE,
+                  Messages.get("HostSelector.roundRobinInvalidHostWeightPairs"));
             }
             roundRobinClusterInfo.clusterWeightsMap.put(hostName, weight);
           } catch (NumberFormatException e) {
-            throw new SQLException(Messages.get("HostSelector.roundRobinInvalidHostWeightPairs"));
+            throw SqlExceptionFactory.create(
+                SqlState.INVALID_ATTRIBUTE_VALUE,
+                Messages.get("HostSelector.roundRobinInvalidHostWeightPairs"),
+                e);
           }
         }
         roundRobinClusterInfo.lastClusterHostWeightPairPropertyValue = hostWeights;

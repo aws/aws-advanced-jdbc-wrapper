@@ -18,7 +18,11 @@ package software.amazon.jdbc.util;
 
 public class SqlState {
 
-  public static final SqlState UNKNOWN_STATE = new SqlState("");
+  public static final SqlState GENERAL_ERROR = new SqlState("HY000");
+  public static final SqlState INVALID_ATTRIBUTE_VALUE = new SqlState("HY024");
+  public static final SqlState FEATURE_NOT_SUPPORTED = new SqlState("0A000");
+  public static final SqlState INVALID_AUTHORIZATION_SPECIFICATION = new SqlState("28000");
+  public static final SqlState UNKNOWN_STATE = GENERAL_ERROR;
   public static final SqlState CONNECTION_EXCEPTION = new SqlState("08000");
   public static final SqlState CONNECTION_UNABLE_TO_CONNECT = new SqlState("08001");
   public static final SqlState CONNECTION_NOT_OPEN = new SqlState("08003");
@@ -26,6 +30,8 @@ public class SqlState {
   public static final SqlState CONNECTION_FAILURE_DURING_TRANSACTION = new SqlState("08007");
   public static final SqlState COMMUNICATION_ERROR = new SqlState("08S01");
   public static final SqlState COMMUNICATION_LINK_CHANGED = new SqlState("08S02");
+  public static final SqlState TIMEOUT_EXPIRED = new SqlState("HYT00");
+  public static final SqlState QUERY_INTERRUPTED = new SqlState("70100");
   public static final SqlState ACTIVE_SQL_TRANSACTION = new SqlState("25001");
 
   private final String sqlState;

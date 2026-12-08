@@ -42,6 +42,8 @@ import software.amazon.jdbc.util.LogUtils;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.PropertyUtils;
 import software.amazon.jdbc.util.ServiceUtility;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.Utils;
 
 /**
@@ -241,7 +243,7 @@ public class ClusterAwareWriterFailoverHandler implements WriterFailoverHandler 
 
   private SQLException createInterruptedException(final InterruptedException e) {
     // "Thread was interrupted"
-    return new SQLException(
+    return SqlExceptionFactory.create(SqlState.GENERAL_ERROR,
         Messages.get("ClusterAwareWriterFailoverHandler.interruptedThread"),
         "70100",
         e);

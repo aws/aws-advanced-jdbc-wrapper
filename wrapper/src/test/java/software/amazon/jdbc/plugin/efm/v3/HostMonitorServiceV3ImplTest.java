@@ -127,7 +127,8 @@ class HostMonitorServiceV3ImplTest {
     when(coreMonitorService.runIfAbsent(eq(HostMonitorV3Impl.class), eq(EXPECTED_KEY), any(), any(), any()))
         .thenReturn(stoppedMonitor);
 
-    assertThrows(SQLException.class, () -> service.register(slot));
+    final SQLException exception = assertThrows(SQLException.class, () -> service.register(slot));
+    assertEquals("HY000", exception.getSQLState());
     verify(coreMonitorService, times(1)).stopAndRemove(HostMonitorV3Impl.class, EXPECTED_KEY, stoppedMonitor);
   }
 
