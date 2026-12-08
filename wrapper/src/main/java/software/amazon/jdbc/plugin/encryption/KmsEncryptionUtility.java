@@ -143,7 +143,11 @@ public class KmsEncryptionUtility {
       // Load and validate configuration
       this.config = loadConfiguration(properties);
       config.validate();
-      requireMasterKeyAllowList(config);
+
+      if (!config.restrictsMasterKeys()) {
+        LOGGER.warning(() -> Messages.get("KmsEncryptionUtility.noAllowList",
+            new Object[]{EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name}));
+      }
 
       // Initialize AWS KMS client
       this.kmsClient = createKmsClient(config);
@@ -163,15 +167,6 @@ public class KmsEncryptionUtility {
           SqlState.INVALID_ATTRIBUTE_VALUE,
           Messages.get("KmsEncryptionUtility.pluginInitFailed", new Object[]{e.getMessage(), e}),
           e);
-    }
-  }
-
-  // The plugin always reads the master key from key_storage, so without an allow-list anyone who
-  // can write that table would choose the KMS key. The key management utility does not require it.
-  private static void requireMasterKeyAllowList(EncryptionConfig config) {
-    if (!config.restrictsMasterKeys()) {
-      throw new IllegalArgumentException(Messages.get("KmsEncryptionUtility.allowListRequired",
-          new Object[]{EncryptionConfig.ALLOWED_MASTER_KEY_ARNS.name}));
     }
   }
 
@@ -217,6 +212,7 @@ public class KmsEncryptionUtility {
           final KeyManager newKeyManager = new KeyManager(kmsClient, currentPluginService, config);
           newMetadataManager = new MetadataManager(currentPluginService, config);
           newMetadataManager.initialize();
+
           this.independentDataSource = newIndependentDataSource;
           this.keyManager = newKeyManager;
           this.metadataManager = newMetadataManager;
