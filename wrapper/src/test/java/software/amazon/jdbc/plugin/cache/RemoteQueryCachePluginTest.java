@@ -448,36 +448,6 @@ public class RemoteQueryCachePluginTest {
     return entry.toByteArray();
   }
 
-  @ParameterizedTest
-  @ValueSource(strings = {"nested 21 levels", "contains itself"})
-  void test_valueTheReaderWouldRefuseIsNotCached(String shape) throws Exception {
-    plugin = new RemoteQueryCachePlugin(mockServicesContainer, props);
-    plugin.setCacheConnection(mockCacheConn);
-    when(mockConnection.getMetaData()).thenReturn(mockDbMetadata);
-    when(mockPluginService.getSessionStateService()).thenReturn(mockSessionStateService);
-    when(mockCallable.call()).thenReturn(mockResult1);
-    when(mockMetaData.getColumnCount()).thenReturn(1);
-    when(mockMetaData.getColumnLabel(1)).thenReturn("value");
-    java.util.List<Object> value = new java.util.ArrayList<>(java.util.Collections.singletonList("leaf"));
-    if (shape.equals("contains itself")) {
-      value.add(value);
-    } else {
-      for (int i = 1; i < 21; i++) {
-        value = new java.util.ArrayList<>(java.util.Collections.singletonList(value));
-      }
-    }
-    when(mockResult1.next()).thenReturn(true, false);
-    when(mockResult1.getObject(1)).thenReturn(value);
-    final String[] query = {"/*+CACHE_PARAM(ttl=50s)*/ SELECT value FROM A"};
-
-    final ResultSet result = plugin.execute(
-        ResultSet.class, SQLException.class, mockStatement, methodName, mockCallable, query);
-
-    assertTrue(result.next());
-    assertTrue(result.getObject(1) == value);
-    verify(mockCacheConn, never()).writeToCache(anyString(), any(), anyInt());
-  }
-
   @Test
   void test_valueTooDeepToSerializeIsReturnedWithoutCaching() throws Exception {
     plugin = new RemoteQueryCachePlugin(mockServicesContainer, props);

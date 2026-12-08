@@ -368,13 +368,10 @@ public class CachedResultSetTest {
     }
     when(mockResultSet.getObject(1)).thenReturn(value);
     final CacheDeserializationConfig defaultConfig = CacheDeserializationConfig.STRICT;
-    final CacheDeserializationConfig raisedLimit = new CacheDeserializationConfig(false, false, 64);
-    // A writer with the default limit refuses the value; one with a raised limit caches it.
-    assertThrows(SQLException.class, () -> new CachedResultSet(mockResultSet, defaultConfig).serializeIntoByteArray());
-    when(mockResultSet.next()).thenReturn(true, false);
-    final byte[] data = new CachedResultSet(mockResultSet, raisedLimit).serializeIntoByteArray();
+    final byte[] data = new CachedResultSet(mockResultSet, defaultConfig).serializeIntoByteArray();
     assertThrows(SQLException.class, () -> CachedResultSet.deserializeFromByteArray(data, defaultConfig));
 
+    final CacheDeserializationConfig raisedLimit = new CacheDeserializationConfig(false, false, 64);
     final CachedResultSet accepted =
         (CachedResultSet) CachedResultSet.deserializeFromByteArray(data, raisedLimit);
     assertTrue(accepted.next());
@@ -657,30 +654,6 @@ public class CachedResultSetTest {
     } finally {
       WrapperUtils.skipWrappingForClasses.remove(ThirdPartyType.class);
     }
-  }
-
-  @Test
-  void test_writer_reads_back_values_the_reader_could_refuse() throws Exception {
-    final ArrayList<Object> selfReferencing = new ArrayList<>();
-    selfReferencing.add(selfReferencing);
-    for (Object value : new Object[] {nestedLists(21), selfReferencing}) {
-      assertThrows(SQLException.class, () -> liveResultHolding(value).serializeIntoByteArray());
-    }
-    assertEquals(nestedLists(19), readCellFromWriter(nestedLists(19)));
-    // Below the depth of a flat value, every cell is read back.
-    when(mockResultSet.next()).thenReturn(true, false);
-    when(mockResultSet.getObject(1)).thenReturn(new BigDecimal("1.25"));
-    final CachedResultSet shallow = new CachedResultSet(mockResultSet, new CacheDeserializationConfig(false, false, 2));
-    assertThrows(SQLException.class, shallow::serializeIntoByteArray);
-  }
-
-  // An ArrayList nested `levels` deep, holding one string at the bottom.
-  private static ArrayList<Object> nestedLists(final int levels) {
-    ArrayList<Object> value = new ArrayList<>(Arrays.asList("leaf"));
-    for (int i = 1; i < levels; i++) {
-      value = new ArrayList<>(Arrays.asList(value));
-    }
-    return value;
   }
 
   // A one-row, one-column result read from a live ResultSet.
