@@ -18,6 +18,7 @@ package software.amazon.jdbc;
 
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -67,6 +68,7 @@ import software.amazon.jdbc.plugin.strategy.fastestresponse.FastestResponseStrat
 import software.amazon.jdbc.profile.ConfigurationProfile;
 import software.amazon.jdbc.util.FullServicesContainer;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.SqlExceptionFactory;
 import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StringUtils;
 import software.amazon.jdbc.util.WrapperUtils;
@@ -78,7 +80,7 @@ public class ConnectionPluginChainBuilder {
   private static final int WEIGHT_RELATIVE_TO_PRIOR_PLUGIN = -1;
 
   protected static final Map<String, ConnectionPluginFactory> pluginFactoriesByCode =
-      new HashMap<String, ConnectionPluginFactory>() {
+      Collections.unmodifiableMap(new HashMap<String, ConnectionPluginFactory>() {
         {
           put("executionTime", new ExecutionTimeConnectionPluginFactory());
           put("connectionLifetime", new ConnectionLifetimeConnectionPluginFactory());
@@ -117,11 +119,11 @@ public class ConnectionPluginChainBuilder {
           put("kmsEncryption", new KmsEncryptionConnectionPluginFactory());
           put("sqlParser", new SqlParserConnectionPluginFactory());
         }
-      };
+      });
 
   // Shortened names of plugins
   protected static final Map<String /* clazz */, String> pluginCodeByPlugin =
-      new HashMap<String, String>() {
+      Collections.unmodifiableMap(new HashMap<String, String>() {
         {
           put("software.amazon.jdbc.plugin.ExecutionTimeConnectionPlugin", "et");
           put("software.amazon.jdbc.plugin.ConnectionLifetimeConnectionPlugin", "cl");
@@ -160,7 +162,7 @@ public class ConnectionPluginChainBuilder {
           put("software.amazon.jdbc.plugin.encryption.KmsEncryptionConnectionPlugin", "kms");
           put("software.amazon.jdbc.plugin.sqlparser.SqlParserConnectionPlugin", "sp");
         }
-      };
+      });
 
   /**
    * The final list of plugins will be sorted by weight, starting from the lowest values up to
@@ -168,7 +170,7 @@ public class ConnectionPluginChainBuilder {
    * last one will have the highest weight.
    */
   protected static final Map<Class<? extends ConnectionPluginFactory>, Integer> pluginWeightByPluginFactory =
-      new HashMap<Class<? extends ConnectionPluginFactory>, Integer>() {
+      Collections.unmodifiableMap(new HashMap<Class<? extends ConnectionPluginFactory>, Integer>() {
         {
           put(ConnectionLifetimeConnectionPluginFactory.class, 50);
           put(DriverMetaDataConnectionPluginFactory.class, 100);
@@ -207,9 +209,9 @@ public class ConnectionPluginChainBuilder {
           put(ExecutionTimeConnectionPluginFactory.class, WEIGHT_RELATIVE_TO_PRIOR_PLUGIN);
           put(DeveloperConnectionPluginFactory.class, WEIGHT_RELATIVE_TO_PRIOR_PLUGIN);
         }
-      };
+      });
 
-  protected static final ConcurrentMap<Class<? extends ConnectionPluginFactory>, ConnectionPluginFactory>
+  private static final ConcurrentMap<Class<? extends ConnectionPluginFactory>, ConnectionPluginFactory>
       pluginFactoriesByClass = new ConcurrentHashMap<>();
 
   protected static final String DEFAULT_PLUGINS = "initialConnection,auroraConnectionTracker,failover2,efm2";
@@ -256,11 +258,10 @@ public class ConnectionPluginChainBuilder {
                 ConnectionPluginFactory.class,
                 (Class<?>[]) null);
           } catch (final InstantiationException ex) {
-            throw new SQLException(
+            throw SqlExceptionFactory.create(SqlState.INVALID_ATTRIBUTE_VALUE,
                 Messages.get(
                     "ConnectionPluginManager.unableToLoadPlugin",
                     new Object[] {factoryClazz.getName()}),
-                SqlState.UNKNOWN_STATE.getState(),
                 ex);
           }
           pluginFactoriesByClass.put(factoryClazz, factory);
@@ -275,7 +276,7 @@ public class ConnectionPluginChainBuilder {
 
       for (final String pluginCode : pluginCodeList) {
         if (!pluginFactoriesByCode.containsKey(pluginCode)) {
-          throw new SQLException(
+          throw SqlExceptionFactory.create(SqlState.INVALID_ATTRIBUTE_VALUE,
               Messages.get(
                   "ConnectionPluginManager.unknownPluginCode",
                   new Object[] {pluginCode}));

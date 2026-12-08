@@ -54,6 +54,8 @@ import software.amazon.jdbc.util.PropertyUtils;
 import software.amazon.jdbc.util.RdsUtils;
 import software.amazon.jdbc.util.ResourceLock;
 import software.amazon.jdbc.util.ServiceUtility;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StateSnapshotProvider;
 import software.amazon.jdbc.util.SynchronousExecutor;
 import software.amazon.jdbc.util.Utils;
@@ -293,7 +295,7 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
   protected void throwIfFatalError() throws SQLException {
     final SQLException fatal = this.fatalError.get();
     if (fatal != null) {
-      throw new SQLException(fatal.getMessage(), fatal.getSQLState(), fatal);
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, fatal.getMessage(), fatal.getSQLState(), fatal);
     }
   }
 
@@ -371,9 +373,11 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
     if (this.connectionHandler != null) {
       this.connectionHandler.close();
     }
-    this.closeNodeMonitors();
+    // Close JDBC connections before waiting for node-monitor threads. Interrupting a driver thread
+    // blocked in a socket read is not reliable; closing the socket is what makes it return.
     this.nodeThreadConnectionCleanUp();
     this.monitoringConnection.clean();
+    this.closeNodeMonitors();
     this.servicesContainer.getEventPublisher().unsubscribe(
         this, Collections.singleton(MonitorResetEvent.class));
   }
@@ -1056,10 +1060,12 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
                 // was supplied, so the driver built an unresolvable DB instance endpoint. This is a
                 // configuration error, not a transient failover condition - fail fast instead of
                 // retrying until the failover timeout expires.
-                this.monitor.recordFatalError(new SQLException(
+                this.monitor.recordFatalError(SqlExceptionFactory.create(
+                    SqlState.INVALID_ATTRIBUTE_VALUE,
                     Messages.get(
                         "ClusterTopologyMonitorImpl.unresolvedInstanceHostMisconfiguration",
-                        new Object[] {this.hostSpec.getHost(), this.monitor.initialHostSpec.getHost()})));
+                        new Object[] {this.hostSpec.getHost(), this.monitor.initialHostSpec.getHost()}),
+                    ex));
                 return;
               }
               if (this.servicesContainer.getPluginService().isNetworkException(

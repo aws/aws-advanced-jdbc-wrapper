@@ -377,6 +377,12 @@ Support for Blue/Green deployments using the AWS Advanced JDBC Wrapper requires 
 Please note that Aurora Global Database and RDS Multi-AZ clusters with Blue/Green deployments is currently not supported. For detailed information on supported database versions, refer to the [Blue/Green Deployment Plugin Documentation](./docs/using-the-jdbc-driver/using-plugins/UsingTheBlueGreenPlugin.md).
 
 
+#### Aurora Data Groups and DB Cluster Groups
+
+[Aurora data groups](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-data-groups.html) and [database cluster groups for Aurora](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/databaseclustergroups.html) are in preview. Their endpoints do not lead to a fixed set of database instances. A data group endpoint follows its data group when the data group moves to another DB cluster, and a DB cluster group routing endpoint leads to an AWS-managed routing layer that sends each statement to the member cluster that holds the data.
+
+Plugins that depend on the cluster topology, such as failover, enhanced failure monitoring, read/write splitting, Blue/Green and the initial connection strategy, are not compatible with either endpoint. Set `wrapperPlugins` explicitly when you connect to one, because the default plugins are topology-based. See [Database URL type compatibility](./docs/using-the-jdbc-driver/CompatibilityEndpoints.md).
+
 ## Examples
 
 | Description                                                                                                                                                                                                          |                                                                                                                                                                    Examples                                                                                                                                                                    |

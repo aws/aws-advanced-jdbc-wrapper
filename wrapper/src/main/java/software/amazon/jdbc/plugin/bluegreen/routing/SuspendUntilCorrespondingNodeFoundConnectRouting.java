@@ -20,7 +20,6 @@ import static software.amazon.jdbc.plugin.bluegreen.BlueGreenConnectionPlugin.BG
 
 import java.sql.Connection;
 import java.sql.SQLException;
-import java.sql.SQLTimeoutException;
 import java.util.Properties;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
@@ -34,6 +33,7 @@ import software.amazon.jdbc.plugin.bluegreen.BlueGreenRole;
 import software.amazon.jdbc.plugin.bluegreen.BlueGreenStatus;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.Pair;
+import software.amazon.jdbc.util.SqlExceptionFactory;
 import software.amazon.jdbc.util.storage.StorageService;
 import software.amazon.jdbc.util.telemetry.TelemetryContext;
 import software.amazon.jdbc.util.telemetry.TelemetryFactory;
@@ -108,7 +108,7 @@ public class SuspendUntilCorrespondingNodeFoundConnectRouting extends BaseConnec
         return null;
 
       } else if (this.getNanoTime() > endTime) {
-        throw new SQLTimeoutException(
+        throw SqlExceptionFactory.createTimeout(
             Messages.get("bgd.correspondingNodeNotFoundTryConnectLater",
                 new Object[] {hostSpec.getHost(), BG_CONNECT_TIMEOUT.getLong(props)}));
       }

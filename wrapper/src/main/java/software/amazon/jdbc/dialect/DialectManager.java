@@ -18,6 +18,7 @@ package software.amazon.jdbc.dialect;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -35,6 +36,8 @@ import software.amazon.jdbc.util.ConnectionUrlParser;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.RdsUrlType;
 import software.amazon.jdbc.util.RdsUtils;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StringUtils;
 import software.amazon.jdbc.util.Utils;
 import software.amazon.jdbc.util.storage.CacheMap;
@@ -52,7 +55,7 @@ public class DialectManager implements DialectProvider {
    * Dialect objects are shared between different connections.
    */
   protected static final Map<String, Dialect> knownDialectsByCode =
-      new HashMap<String, Dialect>() {
+      Collections.unmodifiableMap(new HashMap<String, Dialect>() {
         {
           put(DialectCodes.MYSQL, new MysqlDialect());
           put(DialectCodes.PG, new PgDialect());
@@ -67,7 +70,7 @@ public class DialectManager implements DialectProvider {
           put(DialectCodes.AURORA_PG, new AuroraPgDialect());
           put(DialectCodes.UNKNOWN, new UnknownDialect());
         }
-      };
+      });
 
   /**
    * In order to simplify dialect detection, there's an internal host-to-dialect cache.
@@ -258,13 +261,14 @@ public class DialectManager implements DialectProvider {
       this.confirmed = true;
       this.logCurrentDialect();
       if (currentDialect == null) {
-        throw new SQLException(Messages.get("DialectManager.unknownDialect"));
+        throw SqlExceptionFactory.create(
+            SqlState.INVALID_ATTRIBUTE_VALUE, Messages.get("DialectManager.unknownDialect"));
       }
       return currentDialect;
     }
 
     if (currentDialect == null) {
-      throw new SQLException(Messages.get("DialectManager.unknownDialect"));
+      throw SqlExceptionFactory.create(SqlState.INVALID_ATTRIBUTE_VALUE, Messages.get("DialectManager.unknownDialect"));
     }
 
     // The provisional dialect only narrows the search to an engine family. The fingerprint of the
@@ -281,7 +285,8 @@ public class DialectManager implements DialectProvider {
     final String resolvedCode;
     if (fingerprintCode == null || DialectCodes.UNKNOWN.equals(fingerprintCode)) {
       if (DialectCodes.UNKNOWN.equals(provisionalCode)) {
-        throw new SQLException(Messages.get("DialectManager.unknownDialect"));
+        throw SqlExceptionFactory.create(
+            SqlState.INVALID_ATTRIBUTE_VALUE, Messages.get("DialectManager.unknownDialect"));
       }
       LOGGER.fine(() -> Messages.get("DialectManager.fingerprintUnavailable", new Object[] {provisionalCode}));
       resolvedCode = provisionalCode;
@@ -315,7 +320,9 @@ public class DialectManager implements DialectProvider {
     // lookup never returns null in practice; the guard preserves the non-null return contract.
     final Dialect resolved = knownDialectsByCode.get(dialectCode);
     if (resolved == null) {
-      throw new SQLException(Messages.get("DialectManager.unknownDialectCode", new Object[] {dialectCode}));
+      throw SqlExceptionFactory.create(
+          SqlState.INVALID_ATTRIBUTE_VALUE,
+          Messages.get("DialectManager.unknownDialectCode", new Object[] {dialectCode}));
     }
     return resolved;
   }

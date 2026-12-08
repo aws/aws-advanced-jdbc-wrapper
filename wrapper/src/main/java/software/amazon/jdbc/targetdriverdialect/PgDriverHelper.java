@@ -31,6 +31,8 @@ import software.amazon.jdbc.HostSpec;
 import software.amazon.jdbc.PropertyDefinition;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.PropertyUtils;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 
 public class PgDriverHelper {
 
@@ -49,7 +51,7 @@ public class PgDriverHelper {
       final @NonNull Properties props) throws SQLException {
 
     if (!(dataSource instanceof BaseDataSource)) {
-      throw new SQLException(Messages.get(
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get(
           "TargetDriverDialectManager.unexpectedClass",
           new Object[] {DS_CLASS_NAME + ", " + DS_POOLED_CLASS_NAME, dataSource.getClass().getName() }));
     }

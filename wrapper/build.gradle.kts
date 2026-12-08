@@ -40,7 +40,7 @@ if (useJacoco) {
     apply(plugin = "org.gradle.jacoco")
 }
 
-val awsSdkVersion = "2.59.11"
+val awsSdkVersion = "2.59.16"
 val testcontainersVersion = "1.21.4"
 val junitPlatformVersion = "1.14.5"
 val junitJupiterVersion = "5.14.5"
@@ -75,7 +75,7 @@ dependencies {
     compileOnly("org.postgresql:postgresql:42.7.15")
     compileOnly("org.mariadb.jdbc:mariadb-java-client:3.5.11")
     compileOnly("org.osgi:org.osgi.core:6.0.0")
-    compileOnly("org.jetbrains.kotlin:kotlin-stdlib:2.4.21")
+    compileOnly("org.jetbrains.kotlin:kotlin-stdlib:2.5.0")
 
     // The following dependency will be included in federated-auth bundle jar.
     federatedAuthBundleImplementation("org.apache.httpcomponents:httpclient:4.5.14")

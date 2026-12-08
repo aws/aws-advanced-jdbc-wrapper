@@ -26,6 +26,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 import software.amazon.jdbc.AwsWrapperProperty;
 import software.amazon.jdbc.HighestWeightHostSelector;
 import software.amazon.jdbc.HostRole;
@@ -37,6 +38,8 @@ import software.amazon.jdbc.hostavailability.HostAvailability;
 import software.amazon.jdbc.util.FullServicesContainer;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.ResourceLock;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.Utils;
 import software.amazon.jdbc.util.monitoring.MonitorErrorResponse;
 
@@ -177,6 +180,7 @@ public class LimitlessRouterServiceImpl implements LimitlessRouterService {
       final LimitlessConnectionContext context) throws SQLException {
 
     int retryCount = 0;
+    @Nullable SQLException lastException = null;
     final int maxRetries = LimitlessConnectionPlugin.MAX_RETRIES.getInteger(context.getProps());
 
     while (retryCount++ < maxRetries) {
@@ -201,7 +205,7 @@ public class LimitlessRouterServiceImpl implements LimitlessRouterService {
               if (this.isLoginException(e)) {
                 throw e;
               }
-              throw new SQLException(Messages.get(
+              throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get(
                   "LimitlessRouterServiceImpl.unableToConnectNoRoutersAvailable",
                   new Object[] {context.getHostSpec().getHost()}), e);
             }
@@ -225,6 +229,7 @@ public class LimitlessRouterServiceImpl implements LimitlessRouterService {
         throw e;
       } catch (final SQLException e) {
         // error from host selector
+        lastException = e;
         continue;
       }
 
@@ -238,19 +243,29 @@ public class LimitlessRouterServiceImpl implements LimitlessRouterService {
         if (this.isLoginException(e)) {
           throw e;
         }
+        lastException = e;
         selectedHostSpec.setAvailability(HostAvailability.NOT_AVAILABLE);
         LOGGER.finest(Messages.get(
             "LimitlessRouterServiceImpl.failedToConnectToHost",
             new Object[] {selectedHostSpec.getHost()}));
       }
     }
-    throw new SQLException(Messages.get("LimitlessRouterServiceImpl.maxRetriesExceeded"));
+    if (lastException != null) {
+      throw SqlExceptionFactory.create(
+          SqlState.CONNECTION_UNABLE_TO_CONNECT,
+          Messages.get("LimitlessRouterServiceImpl.maxRetriesExceeded"),
+          lastException);
+    }
+    throw SqlExceptionFactory.create(
+        SqlState.CONNECTION_UNABLE_TO_CONNECT,
+        Messages.get("LimitlessRouterServiceImpl.maxRetriesExceeded"));
   }
 
   protected void synchronouslyGetLimitlessRoutersWithRetry(final LimitlessConnectionContext context)
       throws SQLException {
     LOGGER.finest(Messages.get("LimitlessRouterServiceImpl.synchronouslyGetLimitlessRouters"));
     int retryCount = -1; // start at -1 since the first try is not a retry.
+    @Nullable SQLException lastException = null;
     int maxRetries = LimitlessConnectionPlugin.GET_ROUTER_MAX_RETRIES.getInteger(context.getProps());
     int retryIntervalMs = LimitlessConnectionPlugin.GET_ROUTER_RETRY_INTERVAL_MILLIS.getInteger(context.getProps());
     do {
@@ -264,15 +279,27 @@ public class LimitlessRouterServiceImpl implements LimitlessRouterService {
         if (this.isLoginException(e)) {
           throw e;
         }
+        lastException = e;
         LOGGER.finest(Messages.get("LimitlessRouterServiceImpl.getLimitlessRoutersException", new Object[] {e}));
       } catch (final InterruptedException e) {
         Thread.currentThread().interrupt();
-        throw new SQLException(Messages.get("LimitlessRouterServiceImpl.interruptedSynchronousGetRouter"), e);
+        throw SqlExceptionFactory.create(
+            SqlState.QUERY_INTERRUPTED,
+            Messages.get("LimitlessRouterServiceImpl.interruptedSynchronousGetRouter"),
+            e);
       } finally {
         retryCount++;
       }
     } while (retryCount < maxRetries);
-    throw new SQLException(Messages.get("LimitlessRouterServiceImpl.noRoutersAvailable"));
+    if (lastException != null) {
+      throw SqlExceptionFactory.create(
+          SqlState.CONNECTION_UNABLE_TO_CONNECT,
+          Messages.get("LimitlessRouterServiceImpl.noRoutersAvailable"),
+          lastException);
+    }
+    throw SqlExceptionFactory.create(
+        SqlState.CONNECTION_UNABLE_TO_CONNECT,
+        Messages.get("LimitlessRouterServiceImpl.noRoutersAvailable"));
   }
 
   protected void synchronouslyGetLimitlessRouters(final LimitlessConnectionContext context)
@@ -304,7 +331,9 @@ public class LimitlessRouterServiceImpl implements LimitlessRouterService {
             this.pluginService.getHostListProvider().getClusterId(),
             newRouters);
       } else {
-        throw new SQLException(Messages.get("LimitlessRouterServiceImpl.fetchedEmptyRouterList"));
+        throw SqlExceptionFactory.create(
+            SqlState.CONNECTION_UNABLE_TO_CONNECT,
+            Messages.get("LimitlessRouterServiceImpl.fetchedEmptyRouterList"));
       }
     }
   }

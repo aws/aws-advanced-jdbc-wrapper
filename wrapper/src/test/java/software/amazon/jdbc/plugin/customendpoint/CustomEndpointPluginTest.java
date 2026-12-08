@@ -16,7 +16,9 @@
 
 package software.amazon.jdbc.plugin.customendpoint;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
@@ -128,10 +130,32 @@ public class CustomEndpointPluginTest {
     CustomEndpointPlugin spyPlugin = getSpyPlugin();
     when(mockMonitor.hasCustomEndpointInfo()).thenReturn(false);
 
-    assertThrows(SQLException.class, () -> spyPlugin.connect("", host, props, true, mockConnectFunc));
+    final SQLException exception = assertThrows(
+        SQLException.class,
+        () -> spyPlugin.connect("", host, props, true, mockConnectFunc));
+    assertEquals("HYT00", exception.getSQLState());
 
     verify(spyPlugin, times(1)).createMonitorIfAbsent(eq(props));
     verify(mockConnectFunc, never()).call();
+  }
+
+  @Test
+  public void testWaitForCustomEndpointInfoInterrupted() throws SQLException {
+    final CustomEndpointPlugin spyPlugin = getSpyPlugin();
+    spyPlugin.customEndpointHostSpec = host;
+    when(mockMonitor.hasCustomEndpointInfo()).thenReturn(false);
+
+    Thread.currentThread().interrupt();
+    try {
+      final SQLException exception = assertThrows(
+          SQLException.class, () -> spyPlugin.waitForCustomEndpointInfo(mockMonitor));
+
+      assertEquals("70100", exception.getSQLState());
+      assertTrue(exception.getCause() instanceof InterruptedException);
+      assertTrue(Thread.currentThread().isInterrupted());
+    } finally {
+      Thread.interrupted();
+    }
   }
 
   @Test

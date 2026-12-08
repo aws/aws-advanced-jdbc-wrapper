@@ -19,6 +19,7 @@ package software.amazon.jdbc.plugin;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -417,6 +418,36 @@ public class AwsSecretsManagerConnectionPluginTest {
     verify(this.connectFunc, never()).call();
   }
 
+  @Test
+  public void testEndpointConnectionFailureUsesGeneralErrorSqlState() throws SQLException {
+    final SdkClientException endpointException = SdkClientException.create("endpoint unavailable");
+    final AwsSecretsManagerConnectionPlugin endpointFailurePlugin = new AwsSecretsManagerConnectionPlugin(
+        mockServicesContainer,
+        TEST_PROPS,
+        (host, region) -> {
+          throw endpointException;
+        },
+        (id) -> mockGetValueRequest);
+
+    final SQLException exception = assertThrows(
+        SQLException.class,
+        () -> endpointFailurePlugin.connect(
+            TEST_PG_PROTOCOL,
+            TEST_HOSTSPEC,
+            TEST_PROPS,
+            true,
+            this.connectFunc));
+
+    assertEquals("HY000", exception.getSQLState());
+    assertEquals(
+        Messages.get(
+            "AwsSecretsManagerConnectionPlugin.endpointOverrideInvalidConnection",
+            new Object[] {endpointException.getMessage()}),
+        exception.getMessage());
+    assertSame(endpointException, exception.getCause());
+    verify(this.connectFunc, never()).call();
+  }
+
   @ParameterizedTest
   @ValueSource(strings = {"28000", "28P01"})
   public void testFailedInitialConnectionWithWrappedGenericError(final String accessError) throws SQLException {
@@ -697,6 +728,53 @@ public class AwsSecretsManagerConnectionPluginTest {
         retryingPlugin.connect(TEST_PG_PROTOCOL, TEST_HOSTSPEC, TEST_PROPS, true, this.connectFunc));
 
     verify(this.connectFunc, times(2)).call();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {
+      "secretsManagerSecretUsernameProperty",
+      "secretsManagerSecretPasswordProperty"
+  })
+  public void testEmptySecretPropertyNameUsesInvalidAttributeSqlState(
+      final String propertyName) throws SQLException {
+    final Properties props = new Properties();
+    REGION_PROPERTY.set(props, TEST_REGION);
+    SECRET_ID_PROPERTY.set(props, TEST_SECRET_ID);
+    props.setProperty(propertyName, "");
+    final AwsSecretsManagerConnectionPlugin invalidPlugin =
+        new AwsSecretsManagerConnectionPlugin(
+            mockServicesContainer,
+            props,
+            (host, region) -> mockSecretsManagerClient,
+            id -> mockGetValueRequest);
+
+    final SQLException exception = assertThrows(
+        SQLException.class,
+        () -> invalidPlugin.connect(
+            TEST_PG_PROTOCOL, TEST_HOSTSPEC, props, true, this.connectFunc));
+
+    assertEquals("HY024", exception.getSQLState());
+    verify(this.connectFunc, never()).call();
+  }
+
+  @Test
+  public void testInterruptedRetryUsesQueryInterruptedSqlState() throws SQLException {
+    final AwsSecretsManagerConnectionPlugin retryingPlugin = createRetryingPlugin(5000, 1000);
+    when(mockStorageService.get(eq(Secret.class), eq(SECRET_CACHE_KEY))).thenReturn(TEST_SECRET);
+    when(mockTopologyAwareDialect.getExceptionHandler()).thenReturn(new PgExceptionHandler());
+    doThrow(new SQLException(TEST_SQL_ERROR, PG_ACCESS_ERROR)).when(this.connectFunc).call();
+    Thread.currentThread().interrupt();
+    try {
+      final SQLException exception = assertThrows(
+          SQLException.class,
+          () -> retryingPlugin.connect(
+              TEST_PG_PROTOCOL, TEST_HOSTSPEC, TEST_PROPS, true, this.connectFunc));
+
+      assertEquals("70100", exception.getSQLState());
+      assertEquals(InterruptedException.class, exception.getCause().getClass());
+    } finally {
+      Thread.interrupted();
+    }
   }
 
   /**

@@ -45,6 +45,8 @@ import org.xml.sax.SAXNotRecognizedException;
 import org.xml.sax.SAXNotSupportedException;
 import org.xml.sax.XMLReader;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 
 public class CachedSQLXML implements SQLXML, Serializable {
   private static final long serialVersionUID = 1L;
@@ -91,7 +93,7 @@ public class CachedSQLXML implements SQLXML, Serializable {
 
   private void checkFreed() throws SQLException {
     if (this.freed) {
-      throw new SQLException(Messages.get("CachedSQLXML.alreadyFreed"));
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("CachedSQLXML.alreadyFreed"));
     }
   }
 
@@ -214,7 +216,8 @@ public class CachedSQLXML implements SQLXML, Serializable {
 
       if (StreamSource.class.equals(sourceClass)) {
         if (!effectiveConfig().isAllowStreamSource()) {
-          throw new SQLException(Messages.get("CachedSQLXML.streamSourceDisabled"));
+          throw SqlExceptionFactory.create(
+              SqlState.FEATURE_NOT_SUPPORTED, Messages.get("CachedSQLXML.streamSourceDisabled"));
         }
         return sourceClass.cast(new StreamSource(new StringReader(xmlData)));
       }
@@ -227,9 +230,14 @@ public class CachedSQLXML implements SQLXML, Serializable {
         XMLStreamReader xsr = xif.createXMLStreamReader(new StringReader(xmlData));
         return sourceClass.cast(new StAXSource(xsr));
       }
-      throw new SQLException(Messages.get("CachedSQLXML.unsupportedSourceClass", new Object[]{sourceClass.getName()}));
+      throw SqlExceptionFactory.create(
+          SqlState.FEATURE_NOT_SUPPORTED,
+          Messages.get(
+              "CachedSQLXML.unsupportedSourceClass", new Object[] {sourceClass.getName()}));
+    } catch (SQLException e) {
+      throw e;
     } catch (Exception e) {
-      throw new SQLException(Messages.get("CachedSQLXML.unableToDecodeXml"), e);
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("CachedSQLXML.unableToDecodeXml"), e);
     }
   }
 

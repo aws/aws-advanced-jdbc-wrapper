@@ -28,6 +28,8 @@ import software.amazon.jdbc.plugin.encryption.logging.Sanitizer;
 import software.amazon.jdbc.plugin.encryption.model.EncryptionConfig;
 import software.amazon.jdbc.plugin.encryption.wrapper.EncryptingDataSource;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 
 /**
  * Factory for creating EncryptingDataSource instances that integrate with the AWS Advanced JDBC
@@ -114,8 +116,10 @@ public class EncryptingDataSourceFactory {
 
     } catch (Exception e) {
       logger.severe(Messages.get("EncryptingDataSourceFactory.createFailed", new Object[]{e.getMessage()}));
-      throw new SQLException(
-          Messages.get("EncryptingDataSourceFactory.createFailed", new Object[]{e.getMessage(), e}));
+      throw SqlExceptionFactory.create(
+          SqlState.INVALID_ATTRIBUTE_VALUE,
+          Messages.get("EncryptingDataSourceFactory.createFailed", new Object[]{e.getMessage(), e}),
+          e);
     }
   }
 
@@ -148,7 +152,9 @@ public class EncryptingDataSourceFactory {
    */
   private static void validateEncryptionProperties(Properties properties) throws SQLException {
     if (properties == null) {
-      throw new SQLException(Messages.get("EncryptingDataSourceFactory.propertiesNull"));
+      throw SqlExceptionFactory.create(
+          SqlState.INVALID_ATTRIBUTE_VALUE,
+          Messages.get("EncryptingDataSourceFactory.propertiesNull"));
     }
 
     // Check for required properties (these will be validated by EncryptionConfig)
@@ -285,7 +291,9 @@ public class EncryptingDataSourceFactory {
       } else if (jdbcUrl != null && username != null && password != null) {
         return createWithAwsWrapper(jdbcUrl, username, password, encryptionProperties);
       } else {
-        throw new SQLException(Messages.get("EncryptingDataSourceFactory.missingConfig"));
+        throw SqlExceptionFactory.create(
+            SqlState.INVALID_ATTRIBUTE_VALUE,
+            Messages.get("EncryptingDataSourceFactory.missingConfig"));
       }
     }
   }

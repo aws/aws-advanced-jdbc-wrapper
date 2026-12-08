@@ -20,7 +20,6 @@ import static software.amazon.jdbc.plugin.bluegreen.BlueGreenConnectionPlugin.BG
 
 import java.sql.Connection;
 import java.sql.SQLException;
-import java.sql.SQLTimeoutException;
 import java.util.Properties;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
@@ -33,6 +32,7 @@ import software.amazon.jdbc.plugin.bluegreen.BlueGreenPhase;
 import software.amazon.jdbc.plugin.bluegreen.BlueGreenRole;
 import software.amazon.jdbc.plugin.bluegreen.BlueGreenStatus;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.SqlExceptionFactory;
 import software.amazon.jdbc.util.storage.StorageService;
 import software.amazon.jdbc.util.telemetry.TelemetryContext;
 import software.amazon.jdbc.util.telemetry.TelemetryFactory;
@@ -97,7 +97,7 @@ public class SuspendConnectRouting extends BaseConnectRouting {
         // Re-read one final time in case the status provider updated it during our last sleep.
         bgStatus = storageService.get(BlueGreenStatus.class, this.bgdId);
         if (bgStatus != null && bgStatus.getCurrentPhase() == BlueGreenPhase.IN_PROGRESS) {
-          throw new SQLTimeoutException(
+          throw SqlExceptionFactory.createTimeout(
               Messages.get("bgd.inProgressTryConnectLater", new Object[] {BG_CONNECT_TIMEOUT.getLong(props)}));
         }
       }

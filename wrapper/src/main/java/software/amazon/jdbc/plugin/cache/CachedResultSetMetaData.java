@@ -20,6 +20,8 @@ import java.io.Serializable;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 
 class CachedResultSetMetaData implements ResultSetMetaData, Serializable {
   protected final Field[] columns;
@@ -81,7 +83,9 @@ class CachedResultSetMetaData implements ResultSetMetaData, Serializable {
 
   private Field getColumns(final int column) throws SQLException {
     if (column == 0 || column > columns.length) {
-      throw new SQLException(Messages.get("CachedResultSetMetaData.wrongColumnNumber", new Object[]{column}));
+      throw SqlExceptionFactory.create(
+          SqlState.GENERAL_ERROR,
+          Messages.get("CachedResultSetMetaData.wrongColumnNumber", new Object[] {column}));
     }
     return columns[column - 1];
   }

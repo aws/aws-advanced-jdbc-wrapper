@@ -53,6 +53,7 @@ import software.amazon.jdbc.util.Pair;
 import software.amazon.jdbc.util.PropertyUtils;
 import software.amazon.jdbc.util.RdsUrlType;
 import software.amazon.jdbc.util.RdsUtils;
+import software.amazon.jdbc.util.SqlExceptionFactory;
 import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StateSnapshotProvider;
 import software.amazon.jdbc.util.Utils;
@@ -435,7 +436,7 @@ public class FailoverConnectionPlugin extends AbstractConnectionPlugin implement
         reason += (" " + this.closedReason);
       }
 
-      throw new SQLException(reason, SqlState.CONNECTION_NOT_OPEN.getState());
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, reason, SqlState.CONNECTION_NOT_OPEN.getState());
     }
   }
 
@@ -616,7 +617,8 @@ public class FailoverConnectionPlugin extends AbstractConnectionPlugin implement
 
     if (this.readerFailoverHandler == null) {
       if (this.readerFailoverHandlerSupplier == null) {
-        throw new SQLException(Messages.get("Failover.nullReaderFailoverHandlerSupplier"));
+        throw SqlExceptionFactory.create(
+            SqlState.GENERAL_ERROR, Messages.get("Failover.nullReaderFailoverHandlerSupplier"));
       }
       this.readerFailoverHandler = this.readerFailoverHandlerSupplier.get();
     }
@@ -733,14 +735,16 @@ public class FailoverConnectionPlugin extends AbstractConnectionPlugin implement
     // The writer failover handler uses the reader failover handler, so we need to make sure it has been instantiated.
     if (this.readerFailoverHandler == null) {
       if (this.readerFailoverHandlerSupplier == null) {
-        throw new SQLException(Messages.get("Failover.nullReaderFailoverHandlerSupplier"));
+        throw SqlExceptionFactory.create(
+            SqlState.GENERAL_ERROR, Messages.get("Failover.nullReaderFailoverHandlerSupplier"));
       }
       this.readerFailoverHandler = this.readerFailoverHandlerSupplier.get();
     }
 
     if (this.writerFailoverHandler == null) {
       if (this.writerFailoverHandlerSupplier == null) {
-        throw new SQLException(Messages.get("Failover.nullWriterFailoverHandlerSupplier"));
+        throw SqlExceptionFactory.create(
+            SqlState.GENERAL_ERROR, Messages.get("Failover.nullWriterFailoverHandlerSupplier"));
       }
       this.writerFailoverHandler = this.writerFailoverHandlerSupplier.get();
     }
@@ -889,7 +893,7 @@ public class FailoverConnectionPlugin extends AbstractConnectionPlugin implement
 
     if (this.skipFailoverOnInterruptedThread && Thread.currentThread().isInterrupted()) {
       LOGGER.fine(() -> Messages.get("Failover.skipFailoverOnInterruptedThread"));
-      throw new SQLException(
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR,
           Messages.get("Failover.skipFailoverOnInterruptedThread"),
           SqlState.CONNECTION_NOT_OPEN.getState());
     }
@@ -1000,7 +1004,7 @@ public class FailoverConnectionPlugin extends AbstractConnectionPlugin implement
 
     if (conn == null) {
       // This should be unreachable, the above logic will either get a connection successfully or throw an exception.
-      throw new SQLException(Messages.get("Failover.unableToConnect"));
+      throw SqlExceptionFactory.create(SqlState.CONNECTION_UNABLE_TO_CONNECT, Messages.get("Failover.unableToConnect"));
     }
 
     if (isInitialConnection) {

@@ -16,13 +16,18 @@
 
 package software.amazon.jdbc.plugin;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -158,6 +163,99 @@ class AuroraInitialConnectionStrategyPluginTest {
 
     assertSame(this.readerConnection, result);
     verify(this.readerConnection, never()).close();
+  }
+
+  /**
+   * Issue #2287: right after a failover the topology still names the demoted writer. Connecting to it fails
+   * with a network error, and because the writer is picked regardless of its availability flag the loop
+   * used to dial it again at once, without ever picking up the new writer the topology monitor already knew.
+   */
+  @Test
+  void testNetworkErrorOnDemotedWriterRefreshesTopologyAndReachesNewWriter() throws SQLException {
+    this.topology.set(Arrays.asList(OHIO_1_WRITER, OHIO_2));
+    final HostSpec newWriter = host(OHIO_2.getHost(), HostRole.WRITER);
+    doAnswer(i -> {
+      this.topology.set(Arrays.asList(OHIO_1_READER, newWriter));
+      return null;
+    }).when(this.pluginService).forceRefreshHostList();
+    when(this.pluginService.isNetworkException(any(SQLException.class), any())).thenReturn(true);
+    final SQLException refused = new SQLException("Connection refused", "08001");
+    when(this.pluginService.connect(any(HostSpec.class), any(Properties.class), any())).thenAnswer(i -> {
+      final HostSpec target = i.getArgument(0);
+      if (OHIO_1_WRITER.getHost().equals(target.getHost())) {
+        throw refused;
+      }
+      return this.writerConnection;
+    });
+    final Properties props = new Properties();
+    props.setProperty(AuroraInitialConnectionStrategyPlugin.OPEN_CONNECTION_RETRY_INTERVAL_MS.name, "1");
+    final AuroraInitialConnectionStrategyPlugin plugin =
+        spy(new AuroraInitialConnectionStrategyPlugin(this.servicesContainer, props));
+
+    final Connection result = plugin.connect(
+        "jdbc:aws-wrapper:mysql://", OHIO_ENDPOINT, props, true, this.connectThroughEndpoint);
+
+    assertSame(this.writerConnection, result);
+    verify(this.pluginService).forceRefreshHostList();
+    verify(this.pluginService, times(2)).connect(any(HostSpec.class), any(Properties.class), any());
+    verify(this.pluginService).connect(argThat(h -> newWriter.getHost().equals(h.getHost())), any(), any());
+    verify(this.connectThroughEndpoint, never()).call();
+    // The refresh produced a new writer, so the retry must not have waited for the retry interval.
+    verify(plugin, never()).delayAfterNetworkError();
+  }
+
+  /** When the refresh still names the failed writer, the retry waits for openConnectionRetryIntervalMs. */
+  @Test
+  void testNetworkErrorWithUnchangedTopologyWaitsBeforeRetrying() throws SQLException {
+    this.topology.set(Arrays.asList(OHIO_1_WRITER, OHIO_2));
+    when(this.pluginService.isNetworkException(any(SQLException.class), any())).thenReturn(true);
+    when(this.pluginService.connect(any(HostSpec.class), any(Properties.class), any()))
+        .thenThrow(new SQLException("Connection refused", "08001"))
+        .thenReturn(this.writerConnection);
+    final Properties props = new Properties();
+    props.setProperty(AuroraInitialConnectionStrategyPlugin.OPEN_CONNECTION_RETRY_INTERVAL_MS.name, "1");
+    final AuroraInitialConnectionStrategyPlugin plugin =
+        spy(new AuroraInitialConnectionStrategyPlugin(this.servicesContainer, props));
+
+    final Connection result = plugin.connect(
+        "jdbc:aws-wrapper:mysql://", OHIO_ENDPOINT, props, true, this.connectThroughEndpoint);
+
+    assertSame(this.writerConnection, result);
+    verify(this.pluginService).forceRefreshHostList();
+    verify(plugin).delayAfterNetworkError();
+  }
+
+  /** A failed refresh after the network error is best effort: the loop keeps retrying with what it has. */
+  @Test
+  void testFailedRefreshAfterNetworkErrorDoesNotAbortTheRetryLoop() throws SQLException {
+    this.topology.set(Arrays.asList(OHIO_1_WRITER, OHIO_2));
+    doThrow(new SQLException("topology refresh failed")).when(this.pluginService).forceRefreshHostList();
+    when(this.pluginService.isNetworkException(any(SQLException.class), any())).thenReturn(true);
+    when(this.pluginService.connect(any(HostSpec.class), any(Properties.class), any()))
+        .thenThrow(new SQLException("Connection refused", "08001"))
+        .thenReturn(this.writerConnection);
+    final Properties props = new Properties();
+    props.setProperty(AuroraInitialConnectionStrategyPlugin.OPEN_CONNECTION_RETRY_INTERVAL_MS.name, "1");
+    final AuroraInitialConnectionStrategyPlugin plugin =
+        new AuroraInitialConnectionStrategyPlugin(this.servicesContainer, props);
+
+    final Connection result = plugin.connect(
+        "jdbc:aws-wrapper:mysql://", OHIO_ENDPOINT, props, true, this.connectThroughEndpoint);
+
+    assertSame(this.writerConnection, result);
+    verify(this.pluginService).forceRefreshHostList();
+  }
+
+  @Test
+  void testIsSameWriter() {
+    final AuroraInitialConnectionStrategyPlugin plugin =
+        new AuroraInitialConnectionStrategyPlugin(this.servicesContainer, new Properties());
+    final HostSpec otherWriter = host(OHIO_2.getHost(), HostRole.WRITER);
+    assertTrue(plugin.isSameWriter(OHIO_1_WRITER, OHIO_1_WRITER));
+    assertTrue(plugin.isSameWriter(OHIO_1_WRITER, null), "still no writer after the refresh: unchanged");
+    assertTrue(plugin.isSameWriter(null, null));
+    assertFalse(plugin.isSameWriter(OHIO_1_WRITER, otherWriter));
+    assertFalse(plugin.isSameWriter(null, otherWriter), "a writer appeared: try it without waiting");
   }
 
   @Test

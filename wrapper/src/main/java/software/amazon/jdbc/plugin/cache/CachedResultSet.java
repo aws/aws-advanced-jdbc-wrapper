@@ -67,6 +67,8 @@ import java.util.Set;
 import java.util.TimeZone;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.WrapperUtils;
 
 public class CachedResultSet implements ResultSet {
@@ -88,7 +90,9 @@ public class CachedResultSet implements ResultSet {
 
     private void checkColumnIndex(final int columnIndex) throws SQLException {
       if (columnIndex < 1 || columnIndex > rowData.length) {
-        throw new SQLException(Messages.get("CachedResultSet.invalidColumnIndex", new Object[]{columnIndex}));
+        throw SqlExceptionFactory.create(
+            SqlState.GENERAL_ERROR,
+            Messages.get("CachedResultSet.invalidColumnIndex", new Object[] {columnIndex}));
       }
     }
 
@@ -133,13 +137,21 @@ public class CachedResultSet implements ResultSet {
       }
       return inflated;
     } catch (ClassNotFoundException e) {
-      throw new SQLException(Messages.get("CachedResultSet.classNotFoundDeserialize", new Object[]{columnIndex}),
+      throw SqlExceptionFactory.create(
+          SqlState.GENERAL_ERROR,
+          Messages.get("CachedResultSet.classNotFoundDeserialize", new Object[]{columnIndex}),
           e);
     } catch (IOException e) {
-      throw new SQLException(Messages.get("CachedResultSet.ioExceptionDeserialize", new Object[]{columnIndex}), e);
+      throw SqlExceptionFactory.create(
+          SqlState.GENERAL_ERROR,
+          Messages.get("CachedResultSet.ioExceptionDeserialize", new Object[]{columnIndex}),
+          e);
     } catch (RuntimeException | StackOverflowError | LinkageError e) {
       // A value's own readObject or hashCode can fail, for example a set that contains itself.
-      throw new SQLException(Messages.get("CachedResultSet.invalidCellValue", new Object[]{columnIndex}), e);
+      throw SqlExceptionFactory.create(
+          SqlState.GENERAL_ERROR,
+          Messages.get("CachedResultSet.invalidCellValue", new Object[]{columnIndex}),
+          e);
     }
   }
 
@@ -381,7 +393,7 @@ public class CachedResultSet implements ResultSet {
       int count = 0;
       while (resultSet.next()) {
         if (count == Integer.MAX_VALUE) {
-          throw new SQLException(Messages.get("CachedResultSet.invalidDimensions"));
+          throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("CachedResultSet.invalidDimensions"));
         }
         count++;
       }
@@ -389,7 +401,7 @@ public class CachedResultSet implements ResultSet {
     } else {
       while (resultSet.next()) {
         if (rows.size() == Integer.MAX_VALUE) {
-          throw new SQLException(Messages.get("CachedResultSet.invalidDimensions"));
+          throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("CachedResultSet.invalidDimensions"));
         }
         final CachedRow row = new CachedRow(numColumns, config);
         for (int i = 1; i <= numColumns; ++i) {
@@ -470,7 +482,7 @@ public class CachedResultSet implements ResultSet {
     try {
       return value.toString();
     } catch (StackOverflowError e) {
-      throw new SQLException(Messages.get("CachedResultSet.unprintableValue"), e);
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("CachedResultSet.unprintableValue"), e);
     }
   }
 
@@ -512,7 +524,7 @@ public class CachedResultSet implements ResultSet {
       output.flush();
       return baos.toByteArray();
     } catch (IOException e) {
-      throw new SQLException(Messages.get("CachedResultSet.serializationError"), e);
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("CachedResultSet.serializationError"), e);
     }
   }
 
@@ -550,39 +562,45 @@ public class CachedResultSet implements ResultSet {
       // Each cell is a four-byte length followed by at least a serialized null.
       final long numCells = (long) numRows * numColumns;
       if (numRows < 0 || numCells > data.length / (Integer.BYTES + MIN_CELL_BYTES)) {
-        throw new SQLException(Messages.get("CachedResultSet.invalidDimensions"));
+        throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("CachedResultSet.invalidDimensions"));
       }
       // Store the raw bytes of each cell; they are deserialized when first read.
       final byte[][] rawCells = new byte[(int) numCells][];
       for (int cell = 0; cell < rawCells.length; cell++) {
         int nextObjSize = ois.readInt(); // The size of the next serialized object in its raw bytes form
         if (nextObjSize < MIN_CELL_BYTES || nextObjSize > data.length) {
-          throw new SQLException(Messages.get("CachedResultSet.invalidDimensions"));
+          throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("CachedResultSet.invalidDimensions"));
         }
         byte[] objData = new byte[nextObjSize];
         int lengthRead = 0;
         while (lengthRead < nextObjSize) {
           int bytesRead = ois.read(objData, lengthRead, nextObjSize - lengthRead);
           if (bytesRead == -1) {
-            throw new SQLException(Messages.get("CachedResultSet.endOfStream"));
+            throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("CachedResultSet.endOfStream"));
           }
           lengthRead += bytesRead;
         }
         final ByteBuffer header = ByteBuffer.wrap(objData);
         if (header.getShort(0) != ObjectStreamConstants.STREAM_MAGIC
             || header.getShort(2) != ObjectStreamConstants.STREAM_VERSION) {
-          throw new SQLException(Messages.get("CachedResultSet.invalidDimensions"));
+          throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("CachedResultSet.invalidDimensions"));
         }
         rawCells[cell] = objData;
       }
       return new CachedResultSet(metadata, numRows, rawCells, config);
     } catch (ClassNotFoundException | ClassCastException e) {
-      throw new SQLException(Messages.get("CachedResultSet.classNotFoundDeserializeResultSet"), e);
+      throw SqlExceptionFactory.create(
+          SqlState.GENERAL_ERROR,
+          Messages.get("CachedResultSet.classNotFoundDeserializeResultSet"),
+          e);
     } catch (IOException e) {
-      throw new SQLException(Messages.get("CachedResultSet.ioExceptionDeserializeResultSet"), e);
+      throw SqlExceptionFactory.create(
+          SqlState.GENERAL_ERROR,
+          Messages.get("CachedResultSet.ioExceptionDeserializeResultSet"),
+          e);
     } catch (StackOverflowError | LinkageError e) {
       // An allowed object's readObject or hashCode can recurse without limit, for example a set that contains itself.
-      throw new SQLException(Messages.get("CachedResultSet.invalidEntry"), e);
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("CachedResultSet.invalidEntry"), e);
     }
   }
 
@@ -609,7 +627,7 @@ public class CachedResultSet implements ResultSet {
   @Override
   public boolean wasNull() throws SQLException {
     if (isClosed()) {
-      throw new SQLException(Messages.get("CachedResultSet.resultSetClosed"));
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("CachedResultSet.resultSetClosed"));
     }
     return this.wasNullFlag;
   }
@@ -1089,7 +1107,9 @@ public class CachedResultSet implements ResultSet {
 
   private void checkCurrentRow() throws SQLException {
     if (this.currentRow < 0 || this.currentRow >= rowCount()) {
-      throw new SQLException(Messages.get("CachedResultSet.rowIndexOutOfRange", new Object[]{this.currentRow}));
+      throw SqlExceptionFactory.create(
+          SqlState.GENERAL_ERROR,
+          Messages.get("CachedResultSet.rowIndexOutOfRange", new Object[]{this.currentRow}));
     }
   }
 
@@ -1136,7 +1156,7 @@ public class CachedResultSet implements ResultSet {
   // Check the column index passed in is proper, and return the value of the column from the current row
   private @Nullable Object checkAndGetColumnValue(final int columnIndex) throws SQLException {
     if (columnIndex < 1 || columnIndex > this.metadata.getColumnCount()) {
-      throw new SQLException(Messages.get("CachedResultSet.columnOutOfBounds"));
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("CachedResultSet.columnOutOfBounds"));
     }
     final Object val = valueAt(this.currentRow, columnIndex);
     this.wasNullFlag = (val == null);
@@ -1147,7 +1167,9 @@ public class CachedResultSet implements ResultSet {
   private int checkAndGetColumnIndex(final String columnLabel) throws SQLException {
     final Integer colIndex = columnNames.get(columnLabel);
     if (colIndex == null) {
-      throw new SQLException(Messages.get("CachedResultSet.columnNotFound", new Object[]{columnLabel}));
+      throw SqlExceptionFactory.create(
+          SqlState.GENERAL_ERROR,
+          Messages.get("CachedResultSet.columnNotFound", new Object[] {columnLabel}));
     }
     return colIndex;
   }
@@ -1156,7 +1178,9 @@ public class CachedResultSet implements ResultSet {
   public int findColumn(final String columnLabel) throws SQLException {
     final Integer colIndex = columnNames.get(columnLabel);
     if (colIndex == null) {
-      throw new SQLException(Messages.get("CachedResultSet.columnNotFoundInResultSet", new Object[]{columnLabel}));
+      throw SqlExceptionFactory.create(
+          SqlState.GENERAL_ERROR,
+          Messages.get("CachedResultSet.columnNotFoundInResultSet", new Object[] {columnLabel}));
     }
     return colIndex;
   }
@@ -1672,7 +1696,10 @@ public class CachedResultSet implements ResultSet {
     try {
       return new URL(textOf(val));
     } catch (MalformedURLException e) {
-      throw new SQLException(Messages.get("CachedResultSet.cannotExtractUrl", new Object[]{val}), e);
+      throw SqlExceptionFactory.create(
+          SqlState.GENERAL_ERROR,
+          Messages.get("CachedResultSet.cannotExtractUrl", new Object[] {val}),
+          e);
     }
   }
 
@@ -1774,7 +1801,9 @@ public class CachedResultSet implements ResultSet {
     if (val instanceof RowId) {
       return (RowId) val;
     }
-    throw new SQLException(Messages.get("CachedResultSet.cannotExtractRowId", new Object[]{val}));
+    throw SqlExceptionFactory.create(
+        SqlState.GENERAL_ERROR,
+        Messages.get("CachedResultSet.cannotExtractRowId", new Object[] {val}));
   }
 
   @Override
@@ -1933,7 +1962,9 @@ public class CachedResultSet implements ResultSet {
     if (iface.isAssignableFrom(this.getClass())) {
       return iface.cast(this);
     } else {
-      throw new SQLException(Messages.get("CachedResultSet.cannotUnwrap", new Object[]{iface.getName()}));
+      throw SqlExceptionFactory.create(
+          SqlState.GENERAL_ERROR,
+          Messages.get("CachedResultSet.cannotUnwrap", new Object[] {iface.getName()}));
     }
   }
 

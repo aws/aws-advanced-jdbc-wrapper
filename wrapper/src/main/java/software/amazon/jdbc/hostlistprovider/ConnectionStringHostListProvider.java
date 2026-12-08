@@ -31,6 +31,8 @@ import software.amazon.jdbc.HostSpec;
 import software.amazon.jdbc.PropertyDefinition;
 import software.amazon.jdbc.util.ConnectionUrlParser;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 
 public class ConnectionStringHostListProvider implements StaticHostListProvider {
 
@@ -81,8 +83,11 @@ public class ConnectionStringHostListProvider implements StaticHostListProvider 
         this.connectionUrlParser.getHostsFromConnectionUrl(this.initialUrl, this.isSingleWriterConnectionString,
             this.hostListProviderService::getHostSpecBuilder));
     if (this.hostList.isEmpty()) {
-      throw new SQLException(Messages.get("ConnectionStringHostListProvider.parsedListEmpty",
-          new Object[] {ConnectionUrlParser.maskUrlPassword(this.initialUrl)}));
+      throw SqlExceptionFactory.create(
+          SqlState.INVALID_ATTRIBUTE_VALUE,
+          Messages.get(
+              "ConnectionStringHostListProvider.parsedListEmpty",
+              new Object[] {ConnectionUrlParser.maskUrlPassword(this.initialUrl)}));
     }
 
     this.hostListProviderService.setInitialConnectionHostSpec(this.hostList.get(0));

@@ -18,6 +18,7 @@ package software.amazon.jdbc.targetdriverdialect;
 
 import java.sql.Driver;
 import java.sql.SQLException;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Map.Entry;
@@ -28,6 +29,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import software.amazon.jdbc.AwsWrapperProperty;
 import software.amazon.jdbc.PropertyDefinition;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StringUtils;
 
 public class TargetDriverDialectManager implements TargetDriverDialectProvider {
@@ -48,23 +51,23 @@ public class TargetDriverDialectManager implements TargetDriverDialectProvider {
    * The order of entries in this map is the order in which dialects are called/verified.
    */
   protected static final Map<String, TargetDriverDialect> knownDialectsByCode =
-      new HashMap<String, TargetDriverDialect>() {
+      Collections.unmodifiableMap(new HashMap<String, TargetDriverDialect>() {
         {
           put(TargetDriverDialectCodes.PG_JDBC, new PgTargetDriverDialect());
           put(TargetDriverDialectCodes.MYSQL_CONNECTOR_J, new MysqlConnectorJTargetDriverDialect());
           put(TargetDriverDialectCodes.MARIADB_CONNECTOR_J_VER_3, new MariadbTargetDriverDialect());
           put(TargetDriverDialectCodes.GENERIC, new GenericTargetDriverDialect());
         }
-      };
+      });
 
   protected static final Map<String, String> defaultDialectCodesByProtocol =
-      new HashMap<String, String>() {
+      Collections.unmodifiableMap(new HashMap<String, String>() {
         {
           put("jdbc:postgresql://", TargetDriverDialectCodes.PG_JDBC);
           put("jdbc:mysql://", TargetDriverDialectCodes.MYSQL_CONNECTOR_J);
           put("jdbc:mariadb://", TargetDriverDialectCodes.MARIADB_CONNECTOR_J_VER_3);
         }
-      };
+      });
 
   static {
     PropertyDefinition.registerPluginProperties(TargetDriverDialectManager.class);
@@ -105,7 +108,7 @@ public class TargetDriverDialectManager implements TargetDriverDialectProvider {
     if (!StringUtils.isNullOrEmpty(dialectCode)) {
       result = knownDialectsByCode.get(dialectCode);
       if (result == null) {
-        throw new SQLException(Messages.get(
+        throw SqlExceptionFactory.create(SqlState.INVALID_ATTRIBUTE_VALUE, Messages.get(
             "TargetDriverDialectManager.unknownDialectCode",
             new Object[] {dialectCode}));
       }
@@ -124,7 +127,7 @@ public class TargetDriverDialectManager implements TargetDriverDialectProvider {
     if (result == null) {
       // GENERIC is always registered in knownDialectsByCode, so this never happens in practice;
       // the guard preserves the non-null return contract of getDialect.
-      throw new SQLException(Messages.get(
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get(
           "TargetDriverDialectManager.unknownDialectCode",
           new Object[] {TargetDriverDialectCodes.GENERIC}));
     }
@@ -165,7 +168,7 @@ public class TargetDriverDialectManager implements TargetDriverDialectProvider {
     if (!StringUtils.isNullOrEmpty(dialectCode)) {
       targetDriverDialect = knownDialectsByCode.get(dialectCode);
       if (targetDriverDialect == null) {
-        throw new SQLException(Messages.get(
+        throw SqlExceptionFactory.create(SqlState.INVALID_ATTRIBUTE_VALUE, Messages.get(
             "TargetDriverDialectManager.unknownDialectCode",
             new Object[] {dialectCode}));
       }
@@ -177,7 +180,7 @@ public class TargetDriverDialectManager implements TargetDriverDialectProvider {
       final String targetDriverDialectCode = defaultDialectCodesByProtocol.get(protocol.toLowerCase());
       targetDriverDialect = targetDriverDialectCode == null ? null : knownDialectsByCode.get(targetDriverDialectCode);
       if (targetDriverDialect == null) {
-        throw new SQLException(Messages.get(
+        throw SqlExceptionFactory.create(SqlState.INVALID_ATTRIBUTE_VALUE, Messages.get(
             "TargetDriverDialectManager.unknownProtocol",
             new Object[] {protocol.toLowerCase()}));
       }

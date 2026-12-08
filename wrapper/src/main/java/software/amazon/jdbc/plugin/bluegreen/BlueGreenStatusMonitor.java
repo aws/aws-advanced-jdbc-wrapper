@@ -65,6 +65,8 @@ import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.PropertyUtils;
 import software.amazon.jdbc.util.RdsUtils;
 import software.amazon.jdbc.util.ResourceLock;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.events.DataInvalidationEvent;
 
 public class BlueGreenStatusMonitor {
@@ -841,8 +843,10 @@ public class BlueGreenStatusMonitor {
           }
 
           // Parallel attempts all failed — fall through to throw
-          throw new SQLException(Messages.get("bgd.allParallelConnectionAttemptsFailed",
-              new Object[] {this.role}));
+          throw SqlExceptionFactory.create(
+              SqlState.GENERAL_ERROR,
+              Messages.get("bgd.allParallelConnectionAttemptsFailed",
+                  new Object[] {this.role}));
 
         } else {
 

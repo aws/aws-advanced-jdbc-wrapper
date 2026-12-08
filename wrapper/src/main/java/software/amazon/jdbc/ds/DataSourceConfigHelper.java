@@ -24,6 +24,8 @@ import software.amazon.jdbc.PropertyDefinition;
 import software.amazon.jdbc.util.ConnectionUrlBuilder;
 import software.amazon.jdbc.util.ConnectionUrlParser;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StringUtils;
 
 /**
@@ -89,10 +91,13 @@ public final class DataSourceConfigHelper {
           : PropertyDefinition.DATABASE.getString(props);
 
       if (StringUtils.isNullOrEmpty(effectiveServerName)) {
-        throw new SQLException(Messages.get("AwsWrapperDataSource.missingTarget"));
+        throw SqlExceptionFactory.create(
+            SqlState.INVALID_ATTRIBUTE_VALUE, Messages.get("AwsWrapperDataSource.missingTarget"));
       }
       if (StringUtils.isNullOrEmpty(jdbcProtocol)) {
-        throw new SQLException(Messages.get("AwsWrapperDataSource.missingJdbcProtocol"));
+        throw SqlExceptionFactory.create(
+            SqlState.INVALID_ATTRIBUTE_VALUE,
+            Messages.get("AwsWrapperDataSource.missingJdbcProtocol"));
       }
 
       int port = HostSpec.NO_PORT;

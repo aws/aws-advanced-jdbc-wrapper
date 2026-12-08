@@ -20,6 +20,7 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Wrapper;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
@@ -62,6 +63,8 @@ import software.amazon.jdbc.util.FullServicesContainer;
 import software.amazon.jdbc.util.LogUtils;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.Pair;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StateSnapshotProvider;
 import software.amazon.jdbc.util.WrapperUtils;
 import software.amazon.jdbc.util.telemetry.TelemetryContext;
@@ -81,7 +84,7 @@ public class ConnectionPluginManager implements CanReleaseResources, Wrapper, St
   public static final String EFFECTIVE_PLUGIN_CODES_PROPERTY = "46762024-847c-41c8-aa46-0c65e8560c89";
 
   protected static final Map<Class<? extends ConnectionPlugin>, String> pluginNameByClass =
-      new HashMap<Class<? extends ConnectionPlugin>, String>() {
+      Collections.unmodifiableMap(new HashMap<Class<? extends ConnectionPlugin>, String>() {
         {
           put(LimitlessConnectionPlugin.class, "plugin:limitless");
           put(ConnectionLifetimeConnectionPlugin.class, "plugin:connectionLifetime");
@@ -111,7 +114,7 @@ public class ConnectionPluginManager implements CanReleaseResources, Wrapper, St
           put(AuroraInitialConnectionStrategyPlugin.class, "plugin:initialConnection");
           put(CustomEndpointPlugin.class, "plugin:customEndpoint");
         }
-      };
+      });
 
   @SuppressWarnings("rawtypes")
   protected final PluginChainJdbcCallableInfo[] pluginChainFuncMap =
@@ -208,7 +211,7 @@ public class ConnectionPluginManager implements CanReleaseResources, Wrapper, St
     PluginChainJdbcCallableInfo pluginChainJdbcCallableInfo = this.pluginChainFuncMap[jdbcMethod.id];
 
     if (pluginChainJdbcCallableInfo == null) {
-      pluginChainJdbcCallableInfo = this.makePluginChainFunc(jdbcMethod.methodName);
+      pluginChainJdbcCallableInfo = this.makePluginChainFunc(jdbcMethod);
       if (pluginChainJdbcCallableInfo == null || pluginChainJdbcCallableInfo.func == null) {
         throw new RuntimeException("Error processing this JDBC call.");
       }
@@ -245,17 +248,17 @@ public class ConnectionPluginManager implements CanReleaseResources, Wrapper, St
   }
 
   protected <T, E extends Exception> @Nullable PluginChainJdbcCallableInfo<T, E> makePluginChainFunc(
-      final @NonNull String methodName) {
+      final @NonNull JdbcMethod jdbcMethod) {
 
     PluginChainJdbcCallable<T, E> pluginChainFunc = null;
     boolean isSubscribed = false; // true when any plugin (except Default Plugin) has subscription on the method
 
     for (int i = this.plugins.size() - 1; i >= 0; i--) {
       final ConnectionPlugin plugin = this.plugins.get(i);
-      final Set<String> pluginSubscribedMethods = plugin.getSubscribedMethods();
+      final Set<JdbcMethod> pluginSubscribedMethods = plugin.getSubscribedJdbcMethods();
       final String pluginName = pluginNameByClass.getOrDefault(plugin.getClass(), plugin.getClass().getSimpleName());
-      final boolean isPluginSubscribed = pluginSubscribedMethods.contains(JdbcMethod.ALL.methodName)
-          || pluginSubscribedMethods.contains(methodName);
+      final boolean isPluginSubscribed = pluginSubscribedMethods.contains(JdbcMethod.ALL)
+          || pluginSubscribedMethods.contains(jdbcMethod);
       isSubscribed |= isPluginSubscribed && !(plugin instanceof DefaultConnectionPlugin);
 
       if (isPluginSubscribed) {
@@ -284,7 +287,7 @@ public class ConnectionPluginManager implements CanReleaseResources, Wrapper, St
   }
 
   protected <E extends Exception> void notifySubscribedPlugins(
-      final String methodName,
+      final JdbcMethod jdbcMethod,
       final NotifyPluginPipeline<E> pluginPipeline,
       final @Nullable ConnectionPlugin skipNotificationForThisPlugin)
       throws E {
@@ -297,10 +300,10 @@ public class ConnectionPluginManager implements CanReleaseResources, Wrapper, St
       if (plugin == skipNotificationForThisPlugin) {
         continue;
       }
-      final Set<String> pluginSubscribedMethods = plugin.getSubscribedMethods();
+      final Set<JdbcMethod> pluginSubscribedMethods = plugin.getSubscribedJdbcMethods();
       final boolean isSubscribed =
-          pluginSubscribedMethods.contains(JdbcMethod.ALL.methodName)
-              || pluginSubscribedMethods.contains(methodName);
+          pluginSubscribedMethods.contains(JdbcMethod.ALL)
+              || pluginSubscribedMethods.contains(jdbcMethod);
 
       if (isSubscribed) {
         pluginPipeline.call(plugin);
@@ -378,13 +381,13 @@ public class ConnectionPluginManager implements CanReleaseResources, Wrapper, St
           (plugin, func) ->
               plugin.connect(driverProtocol, hostSpec, props, isInitialConnection, func),
           () -> {
-            throw new SQLException("Shouldn't be called.");
+            throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, "Shouldn't be called.");
           },
           pluginToSkip);
     } catch (final SQLException | RuntimeException e) {
       throw e;
     } catch (final Exception e) {
-      throw new SQLException(e);
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, e);
     } finally {
       if (context != null) {
         context.closeContext();
@@ -426,13 +429,13 @@ public class ConnectionPluginManager implements CanReleaseResources, Wrapper, St
           (plugin, func) ->
               plugin.forceConnect(driverProtocol, hostSpec, props, isInitialConnection, func),
           () -> {
-            throw new SQLException("Shouldn't be called.");
+            throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, "Shouldn't be called.");
           },
           pluginToSkip);
     } catch (SQLException | RuntimeException e) {
       throw e;
     } catch (Exception e) {
-      throw new SQLException(e);
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, e);
     }
   }
 
@@ -451,10 +454,10 @@ public class ConnectionPluginManager implements CanReleaseResources, Wrapper, St
   public boolean acceptsStrategy(@Nullable HostRole role, String strategy) throws SQLException {
     try {
       for (ConnectionPlugin plugin : this.plugins) {
-        Set<String> pluginSubscribedMethods = plugin.getSubscribedMethods();
+        Set<JdbcMethod> pluginSubscribedMethods = plugin.getSubscribedJdbcMethods();
         boolean isSubscribed =
-            pluginSubscribedMethods.contains(JdbcMethod.ALL.methodName)
-                || pluginSubscribedMethods.contains(JdbcMethod.ACCEPTSSTRATEGY.methodName);
+            pluginSubscribedMethods.contains(JdbcMethod.ALL)
+                || pluginSubscribedMethods.contains(JdbcMethod.ACCEPTSSTRATEGY);
 
         if (isSubscribed) {
           if (plugin.acceptsStrategy(role, strategy)) {
@@ -467,7 +470,7 @@ public class ConnectionPluginManager implements CanReleaseResources, Wrapper, St
     } catch (RuntimeException e) {
       throw e;
     } catch (Exception e) {
-      throw new SQLException(e);
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, e);
     }
   }
 
@@ -501,10 +504,10 @@ public class ConnectionPluginManager implements CanReleaseResources, Wrapper, St
     boolean strategyAccepted = false;
     try {
       for (ConnectionPlugin plugin : this.plugins) {
-        Set<String> pluginSubscribedMethods = plugin.getSubscribedMethods();
+        Set<JdbcMethod> pluginSubscribedMethods = plugin.getSubscribedJdbcMethods();
         boolean isSubscribed =
-            pluginSubscribedMethods.contains(JdbcMethod.ALL.methodName)
-                || pluginSubscribedMethods.contains(JdbcMethod.GETHOSTSPECBYSTRATEGY.methodName);
+            pluginSubscribedMethods.contains(JdbcMethod.ALL)
+                || pluginSubscribedMethods.contains(JdbcMethod.GETHOSTSPECBYSTRATEGY);
 
         if (isSubscribed) {
           try {
@@ -527,13 +530,13 @@ public class ConnectionPluginManager implements CanReleaseResources, Wrapper, St
             "ConnectionPluginManager.unsupportedHostSelectorStrategy", new Object[] {strategy}));
       }
     } catch (Exception e) {
-      throw new SQLException(e);
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, e);
     }
 
     // Every plugin that understands the strategy reported no host: nothing in the current host list
     // carries the requested role and is available. Reported separately from an unsupported strategy
     // so that a host list with no host in the requested role is not mistaken for a bad strategy name.
-    throw new SQLException(Messages.get(
+    throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get(
         "ConnectionPluginManager.noHostMatchingStrategy",
         new Object[] {
             strategy,
@@ -560,7 +563,7 @@ public class ConnectionPluginManager implements CanReleaseResources, Wrapper, St
                 return null;
               },
           () -> {
-            throw new SQLException("Shouldn't be called.");
+            throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, "Shouldn't be called.");
           },
           null);
     } finally {
@@ -578,7 +581,7 @@ public class ConnectionPluginManager implements CanReleaseResources, Wrapper, St
         EnumSet.noneOf(OldConnectionSuggestedAction.class);
 
     notifySubscribedPlugins(
-        JdbcMethod.NOTIFYCONNECTIONCHANGED.methodName,
+        JdbcMethod.NOTIFYCONNECTIONCHANGED,
         (plugin) -> {
           final OldConnectionSuggestedAction pluginOpinion = plugin.notifyConnectionChanged(changes);
           result.add(pluginOpinion);
@@ -592,7 +595,7 @@ public class ConnectionPluginManager implements CanReleaseResources, Wrapper, St
   public void notifyNodeListChanged(final @NonNull Map<String, EnumSet<NodeChangeOptions>> changes) {
 
     notifySubscribedPlugins(
-        JdbcMethod.NOTIFYNODELISTCHANGED.methodName,
+        JdbcMethod.NOTIFYNODELISTCHANGED,
         (plugin) -> {
           plugin.notifyNodeListChanged(changes);
           return null;
