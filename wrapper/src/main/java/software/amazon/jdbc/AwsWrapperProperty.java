@@ -17,6 +17,7 @@
 package software.amazon.jdbc;
 
 import java.sql.DriverPropertyInfo;
+import java.util.Arrays;
 import java.util.Properties;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -103,15 +104,44 @@ public class AwsWrapperProperty extends DriverPropertyInfo {
   }
 
   public @Nullable String getString(final Properties properties) {
-    return properties.getProperty(name, defaultValue);
+    final @Nullable String value = properties.getProperty(name, defaultValue);
+    if (value == null || choices == null) {
+      return value;
+    }
+
+    for (final String choice : choices) {
+      if (choice.equalsIgnoreCase(value)) {
+        return value;
+      }
+    }
+
+    throw new IllegalArgumentException(
+        Messages.get(
+            "AwsWrapperProperty.invalidChoice",
+            new Object[] {value, name, Arrays.toString(choices)}));
   }
 
   public boolean getBoolean(final Properties properties) {
-    final Object value = properties.get(name);
+    final @Nullable Object propertyValue = properties.get(name);
+    final @Nullable Object value = propertyValue == null ? defaultValue : propertyValue;
+    if (value == null) {
+      // Preserve the historical result for an optional boolean with no configured default.
+      return false;
+    }
     if (value instanceof Boolean) {
       return (Boolean) value;
     }
-    return Boolean.parseBoolean(properties.getProperty(name, defaultValue));
+    if (value instanceof String) {
+      if ("true".equalsIgnoreCase((String) value)) {
+        return true;
+      }
+      if ("false".equalsIgnoreCase((String) value)) {
+        return false;
+      }
+    }
+
+    throw new IllegalArgumentException(
+        Messages.get("AwsWrapperProperty.invalidBoolean", new Object[] {value, name}));
   }
 
   public int getInteger(final Properties properties) {

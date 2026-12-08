@@ -151,8 +151,13 @@ class ConnectionLifetimeConnectionPluginTest {
 
     assertEquals(
         Messages.get(
-            "ConnectionLifetimeConnectionPlugin.invalidConnectionLifetimeAction",
-            new Object[] {action}),
+            "AwsWrapperProperty.invalidChoice",
+            new Object[] {
+                action,
+                ConnectionLifetimeConnectionPlugin.CONNECTION_LIFETIME_ACTION.name,
+                Arrays.toString(
+                    ConnectionLifetimeConnectionPlugin.CONNECTION_LIFETIME_ACTION.choices)
+            }),
         exception.getMessage());
   }
 
