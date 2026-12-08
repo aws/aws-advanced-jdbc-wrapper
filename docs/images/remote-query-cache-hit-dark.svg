@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 960 192" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="remote-query-cache-hit-dark-title remote-query-cache-hit-dark-desc" id="remote-query-cache-hit-dark-root">
+<title id="remote-query-cache-hit-dark-title">Remote query cache hit</title>
+<desc id="remote-query-cache-hit-dark-desc">On a cache hit the plugin returns the cached rows from the Valkey cache and the query does not reach the database.</desc>
+<defs>
+      <style>#remote-query-cache-hit-dark-root { --color-paper: #2d3142; --color-ink: #f5f5f5; --color-muted: #bfc0c0; --color-accent: #f08a59;
+  --font-sans: 'Geist', system-ui, sans-serif; --font-mono: 'Geist Mono', ui-monospace, monospace; }
+      #remote-query-cache-hit-dark-root { font-family: var(--font-sans); color: var(--color-ink); }
+      #remote-query-cache-hit-dark-root .diagram-container { width: 100%; overflow-x: auto; }
+      @media print {
+#remote-query-cache-hit-dark-root .diagram-container { overflow-x: visible; }
+}</style>
+<marker id="remote-query-cache-hit-dark-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bfc0c0"/></marker>
+<marker id="remote-query-cache-hit-dark-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#f08a59"/></marker>
+<marker id="remote-query-cache-hit-dark-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#739fdf"/></marker>
+</defs>
+<rect width="100%" height="100%" fill="#2d3142"/>
+<line x1="144" y1="80" x2="144" y2="176" stroke="#f5f5f5" stroke-width="1" stroke-opacity="0.3" stroke-dasharray="3,4"/>
+<line x1="480" y1="80" x2="480" y2="176" stroke="#f5f5f5" stroke-width="1" stroke-opacity="0.3" stroke-dasharray="3,4"/>
+<line x1="816" y1="80" x2="816" y2="176" stroke="#f5f5f5" stroke-width="1" stroke-opacity="0.3" stroke-dasharray="3,4"/>
+<path d="M 144,120 L 472,120" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#remote-query-cache-hit-dark-arrow)"/>
+<path d="M 472,156 L 144,156" fill="none" stroke="#f08a59" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#remote-query-cache-hit-dark-arrow-accent)"/>
+<rect x="284" y="100" width="48" height="12" rx="2" fill="#2d3142"/><text x="308" y="109" fill="#949eb2" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">GET KEY</text>
+<rect x="272" y="136" width="72" height="12" rx="2" fill="#2d3142"/><text x="308" y="145" fill="#f08a59" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">CACHED ROWS</text>
+<rect x="32" y="24" width="224" height="56" rx="6" fill="#2d3142"/><rect x="32" y="24" width="224" height="56" rx="6" fill="#393e53" stroke="#f5f5f5" stroke-width="1" fill-opacity="1" stroke-opacity="1"/><text x="144" y="50" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Application</text><text x="144" y="64" fill="#949eb2" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">remoteQueryCache plugin</text>
+<rect x="368" y="24" width="224" height="56" rx="6" fill="#2d3142"/><rect x="368" y="24" width="224" height="56" rx="6" fill="#f5f5f5" stroke="#bfc0c0" stroke-width="1" fill-opacity="0.05" stroke-opacity="1"/><text x="480" y="50" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Valkey cache</text><text x="480" y="64" fill="#949eb2" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">cache cluster</text>
+<rect x="704" y="24" width="224" height="56" rx="6" fill="#2d3142"/><rect x="704" y="24" width="224" height="56" rx="6" fill="#f5f5f5" stroke="#f5f5f5" stroke-width="1" fill-opacity="0.03" stroke-opacity="0.3"/><text x="816" y="50" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Database</text><text x="816" y="64" fill="#949eb2" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">Aurora or RDS</text>
+</svg>

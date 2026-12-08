@@ -11,7 +11,8 @@ The connection plugin manager initializes all plugins registered via either the 
 
 ## Initiate Pipelines
 
-<div style="center"><img src="../images/connection_plugin_manager.png" alt="diagram for the plugin service design"/></div>
+![ConnectionWrapper and the statement wrappers send each JDBC call to the ConnectionPluginManager, which passes it through the subscribed plugins in order, ending with DefaultConnectionPlugin](../images/plugin-manager.svg#gh-light-mode-only)
+![ConnectionWrapper and the statement wrappers send each JDBC call to the ConnectionPluginManager, which passes it through the subscribed plugins in order, ending with DefaultConnectionPlugin](../images/plugin-manager-dark.svg#gh-dark-mode-only)
 
 During the initial connection phase, where the connection plugin manager gets initialized, it initiates the host list provider and the connect pipeline. These two pipelines will set up a host list provider to be used by all the plugins and the initial connection.
 

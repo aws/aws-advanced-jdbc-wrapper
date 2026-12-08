@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 960 336" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="failover2-no-monitor-dark-title failover2-no-monitor-dark-desc" id="failover2-no-monitor-dark-root">
+<title id="failover2-no-monitor-dark-title">Failover without a topology monitor</title>
+<desc id="failover2-no-monitor-dark-desc">Each connection that detects an error fetches the topology itself through RdsHostListProvider until it finds the new writer.</desc>
+<defs>
+      <style>#failover2-no-monitor-dark-root { --color-paper: #2d3142; --color-ink: #f5f5f5; --color-muted: #bfc0c0; --color-accent: #f08a59;
+  --font-sans: 'Geist', system-ui, sans-serif; --font-mono: 'Geist Mono', ui-monospace, monospace; }
+      #failover2-no-monitor-dark-root { font-family: var(--font-sans); color: var(--color-ink); }
+      #failover2-no-monitor-dark-root .diagram-container { width: 100%; overflow-x: auto; }
+      @media print {
+#failover2-no-monitor-dark-root .diagram-container { overflow-x: visible; }
+}</style>
+<marker id="failover2-no-monitor-dark-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bfc0c0"/></marker>
+<marker id="failover2-no-monitor-dark-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#f08a59"/></marker>
+<marker id="failover2-no-monitor-dark-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#739fdf"/></marker>
+</defs>
+<rect width="100%" height="100%" fill="#2d3142"/>
+<line x1="216" y1="68" x2="928" y2="68" stroke="#f5f5f5" stroke-width="0.8" stroke-opacity="0.2"/>
+<line x1="216" y1="148" x2="928" y2="148" stroke="#f5f5f5" stroke-width="0.8" stroke-opacity="0.2"/>
+<line x1="216" y1="228" x2="928" y2="228" stroke="#f5f5f5" stroke-width="0.8" stroke-opacity="0.2"/>
+<path d="M 468,68 L 468,120" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#failover2-no-monitor-dark-arrow)"/>
+<path d="M 492,120 L 492,68" fill="none" stroke="#bfc0c0" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#failover2-no-monitor-dark-arrow)"/>
+<path d="M 572,200 L 572,148" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#failover2-no-monitor-dark-arrow)"/>
+<path d="M 596,148 L 596,200" fill="none" stroke="#bfc0c0" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#failover2-no-monitor-dark-arrow)"/>
+<path d="M 692,200 L 692,148" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#failover2-no-monitor-dark-arrow)"/>
+<path d="M 716,148 L 716,200" fill="none" stroke="#bfc0c0" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#failover2-no-monitor-dark-arrow)"/>
+<rect x="216" y="40" width="208" height="28" rx="3" fill="#f5f5f5" fill-opacity="0.05" stroke="#bfc0c0" stroke-opacity="0.6" stroke-width="1"/>
+<rect x="424" y="40" width="12" height="28" rx="2" fill="#f08a59"/>
+<rect x="436" y="40" width="204" height="28" rx="3" fill="#f5f5f5" fill-opacity="0.02" stroke="#f5f5f5" stroke-opacity="0.35" stroke-width="1" stroke-dasharray="4,3"/><text x="538" y="57" fill="#f5f5f5" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">fetch topology, find writer</text>
+<rect x="640" y="40" width="288" height="28" rx="3" fill="#393e53" stroke="#f5f5f5" stroke-width="1"/><text x="784" y="57" fill="#f5f5f5" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">connected to new writer</text>
+<rect x="456" y="120" width="48" height="28" rx="3" fill="#f5f5f5" fill-opacity="0.05" stroke="#bfc0c0" stroke-opacity="0.6" stroke-width="1"/><text x="480" y="137" fill="#f5f5f5" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">fetch</text>
+<rect x="560" y="120" width="48" height="28" rx="3" fill="#f5f5f5" fill-opacity="0.05" stroke="#bfc0c0" stroke-opacity="0.6" stroke-width="1"/><text x="584" y="137" fill="#f5f5f5" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">fetch</text>
+<rect x="680" y="120" width="48" height="28" rx="3" fill="#f5f5f5" fill-opacity="0.05" stroke="#bfc0c0" stroke-opacity="0.6" stroke-width="1"/><text x="704" y="137" fill="#f5f5f5" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">fetch</text>
+<rect x="216" y="200" width="296" height="28" rx="3" fill="#f5f5f5" fill-opacity="0.05" stroke="#bfc0c0" stroke-opacity="0.6" stroke-width="1"/>
+<rect x="512" y="200" width="12" height="28" rx="2" fill="#f08a59"/>
+<rect x="524" y="200" width="228" height="28" rx="3" fill="#f5f5f5" fill-opacity="0.02" stroke="#f5f5f5" stroke-opacity="0.35" stroke-width="1" stroke-dasharray="4,3"/><text x="638" y="217" fill="#f5f5f5" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">fetch topology, find writer</text>
+<rect x="752" y="200" width="176" height="28" rx="3" fill="#393e53" stroke="#f5f5f5" stroke-width="1"/><text x="840" y="217" fill="#f5f5f5" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">new writer</text>
+<text x="32" y="52" fill="#f5f5f5" font-size="11" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="start">Connection 1</text>
+<text x="32" y="132" fill="#f5f5f5" font-size="11" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="start">RdsHostListProvider</text>
+<text x="32" y="146" fill="#949eb2" font-size="9" font-weight="400" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="start">no monitoring thread</text>
+<text x="32" y="212" fill="#f5f5f5" font-size="11" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="start">Connection 2</text>
+<line x1="32" y1="272" x2="928" y2="272" stroke="#f5f5f5" stroke-width="0.8" stroke-opacity="0.10"/><text x="32" y="288" fill="#949eb2" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.14em">LEGEND</text><rect x="32" y="296" width="14" height="10" rx="2" fill="#f08a59" fill-opacity="1" stroke="#f08a59" stroke-opacity="1" stroke-width="1"/><text x="52" y="304" fill="#bfc0c0" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Communication error</text><rect x="173.10000000000002" y="296" width="14" height="10" rx="2" fill="#f5f5f5" fill-opacity="0.02" stroke="#f5f5f5" stroke-opacity="0.35" stroke-width="1" stroke-dasharray="4,3"/><text x="193.10000000000002" y="304" fill="#bfc0c0" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Failover in progress</text><rect x="319.1" y="296" width="14" height="10" rx="2" fill="#393e53" fill-opacity="1" stroke="#f5f5f5" stroke-opacity="1" stroke-width="1"/><text x="339.1" y="304" fill="#bfc0c0" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Connected to the new writer</text><line x1="499.40000000000003" y1="301" x2="523.4000000000001" y2="301" stroke="#bfc0c0" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#failover2-no-monitor-dark-arrow)"/><text x="531.4000000000001" y="304" fill="#bfc0c0" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Topology returned</text>
+</svg>
