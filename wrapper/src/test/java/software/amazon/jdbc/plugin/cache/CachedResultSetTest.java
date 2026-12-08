@@ -591,6 +591,17 @@ public class CachedResultSetTest {
   }
 
   @Test
+  void test_value_that_refers_back_to_itself_is_rejected() throws Exception {
+    final ArrayList<Object> list = new ArrayList<>();
+    list.add(list);
+    final SQLException inCell = assertThrows(SQLException.class, () -> readCell(serialize(list)));
+    assertTrue(inCell.getCause() instanceof java.io.InvalidObjectException, String.valueOf(inCell.getCause()));
+    final SQLException asEntry = assertThrows(
+        SQLException.class, () -> CachedResultSet.deserializeFromByteArray(serialize(list)));
+    assertTrue(asEntry.getCause() instanceof java.io.InvalidObjectException, String.valueOf(asEntry.getCause()));
+  }
+
+  @Test
   void test_get_string_of_lists_that_contain_each_other_throws_sql_exception() throws Exception {
     // ArrayList.toString prints a list that holds itself directly as "(this Collection)", but not a longer cycle.
     final ArrayList<Object> first = new ArrayList<>();
@@ -600,7 +611,7 @@ public class CachedResultSetTest {
     final ResultSet decoded = CachedResultSet.deserializeFromByteArray(entryWithCells(serialize(first)));
     assertTrue(decoded.next());
     final SQLException error = assertThrows(SQLException.class, () -> decoded.getString(1));
-    assertTrue(error.getCause() instanceof StackOverflowError);
+    assertTrue(error.getCause() instanceof java.io.InvalidObjectException, String.valueOf(error.getCause()));
   }
 
   @Test

@@ -119,7 +119,8 @@ public class CachedResultSet implements ResultSet {
     try (ByteArrayInputStream bis = new ByteArrayInputStream(raw);
          ObjectInputStream ois = new SafeObjectInputStream(bis, config)) {
       ArrayLengthLimit.install(ois, raw.length, config.getMaxDepth());
-      Object inflated = ois.readObject();
+      // Unshared: nothing inside the value may refer back to the value itself.
+      Object inflated = ois.readUnshared();
       // Inject the per-connection config so getSource(...) sees the correct opt-in state.
       // The field on CachedSQLXML is transient, so any value present in the cache bytes
       // was already reset to the safe default during readObject().
@@ -534,7 +535,7 @@ public class CachedResultSet implements ResultSet {
       // The metadata holds an array of columns. Reject an array longer than the entry before the JVM allocates it.
       // Its depth is fixed by our own classes, so cacheDeserializationMaxDepth applies only to cell values.
       ArrayLengthLimit.install(ois, data.length, CacheDeserializationConfig.DEFAULT_MAX_DEPTH);
-      CachedResultSetMetaData metadata = (CachedResultSetMetaData) ois.readObject();
+      CachedResultSetMetaData metadata = (CachedResultSetMetaData) ois.readUnshared();
       int numRows = ois.readInt();
       int numColumns = metadata.getColumnCount();
       // Each cell is a four-byte length followed by at least a serialized null.
