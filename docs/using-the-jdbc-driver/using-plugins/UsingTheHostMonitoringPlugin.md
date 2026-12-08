@@ -55,7 +55,7 @@ If a more aggressive approach to failure checking is necessary, all of these par
 | `failureDetectionEnabled`  | 0.1.0 | Boolean |    No    | Set to `true` to enable Enhanced Failure Monitoring. Set to `false` to disable it.                           | `true`        |
 | `failureDetectionInterval` | 0.1.0 | Integer |    No    | Interval in milliseconds between probes to database node.                                                    | `5000`        |
 | `failureDetectionTime`     | 0.1.0 | Integer |    No    | Interval in milliseconds between sending a SQL query to the server and the first probe to the database node. | `30000`       |
-| `monitorDisposalTime`      | 0.1.0 | Integer |    No    | Interval in milliseconds for a monitor to be considered inactive and to be disposed.                         | `60000`       |
+| `monitorDisposalTime`      | 0.1.0 | Integer |    No    | Interval in milliseconds for a monitor to be considered inactive and to be disposed.                         | `600000`      |
 
 The Host Monitoring Connection Plugin may create new monitoring connections to check the database node's availability. You can configure these connection with driver-specific configurations by adding the `monitoring-` prefix to the configuration parameters, like the following example:
 

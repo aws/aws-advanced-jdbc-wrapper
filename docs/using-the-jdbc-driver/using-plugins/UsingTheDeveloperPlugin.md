@@ -15,9 +15,9 @@ The plugin is available since version 2.2.3.
 
 ### Simulate an exception while opening a new connection
 
-The plugin introduces a new class `ExceptionSimulationManager` that will handle how a given exception will be passed to the connection to be tested.
+The plugin introduces a new class `ExceptionSimulatorManager` that will handle how a given exception will be passed to the connection to be tested.
 
-In order to raise a test exception while opening a new connection, first create an instance of the exception to be tested, then use `raiseExceptionOnNextConnect` in `ExceptionSimulationManager` so it will be triggered at next connection attempt.
+In order to raise a test exception while opening a new connection, first create an instance of the exception to be tested, then use `raiseExceptionOnNextConnect` in `ExceptionSimulatorManager` so it will be triggered at next connection attempt.
 
 Once the exception is raised, it will be cleared and will not be raised again. This means that the next opened connection will not raise the exception again.
 

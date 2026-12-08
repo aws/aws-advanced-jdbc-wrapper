@@ -30,3 +30,5 @@ The following plugins operate independently of connection management and are com
 | [dev](./using-plugins/UsingTheDeveloperPlugin.md)                           | Developer utility plugin for debugging and diagnostics.                          |
 | executionTime                                                               | Logs the time taken to execute any JDBC method.                                  |
 | logQuery                                                                    | Tracks and logs the SQL statements to be executed.                               |
+| connectTime                                                                 | Logs the time taken to open each connection.                                     |
+| sqlParser                                                                   | Parses SQL statements for the plugins that need them; list it before those plugins.|

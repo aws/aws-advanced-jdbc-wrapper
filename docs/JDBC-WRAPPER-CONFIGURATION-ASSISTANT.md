@@ -602,6 +602,7 @@ The auto-sort weights (lower = earlier in the chain):
 
 | Weight | Factory |
 |---|---|
+| 50 | `connectionLifetime` |
 | 100 | `driverMetaData` |
 | 200 | `bg` (Blue/Green) |
 | 300 | `dataCache` |
@@ -618,13 +619,20 @@ The auto-sort weights (lower = earlier in the chain):
 | 1150 | `autoReadWriteSplitting` |
 | 1200 | `srw` (Simple R/W splitting) |
 | 1300 | `gdbReadWriteSplitting` |
+| 1310 | `gdbAutoReadWriteSplitting` |
+| 1320 | `autoSimpleReadWriteSplitting` |
+| 1330 | `gdbSimpleReadWriteSplitting` |
+| 1340 | `gdbAutoSimpleReadWriteSplitting` |
 | 1400 | `efm` (v1) |
 | 1500 | `efm2` |
+| 1550 | `efm3` |
 | 1600 | `fastestResponseStrategy` |
 | 1700 | `limitless` |
 | 1800 | `iam` |
 | 1900 | `awsSecretsManager` |
-| 2000 | `federatedAuth`, `okta` |
+| 1910 | `awsSecretsManager2` |
+| 2000 | `federatedAuth` |
+| 2010 | `okta` |
 | 2050 | `kmsEncryption` |
 | 2100 | `logQuery` |
 | relative | `connectTime`, `executionTime`, `dev` (placed adjacent to neighbor) |
@@ -637,7 +645,7 @@ Never use these together:
 - `failover` + `failover2`
 - `failover` + `gdbFailover`
 - `failover2` + `gdbFailover`
-- `efm` + `efm2`
+- Any two of `efm`, `efm2`, `efm3`
 - `iam` + `awsSecretsManager` + `federatedAuth` + `okta` (pick one auth plugin)
 - Any two read/write splitting plugins together — pick **exactly one** of: `readWriteSplitting`, `autoReadWriteSplitting`, `srw`, `autoSimpleReadWriteSplitting`, `gdbReadWriteSplitting`, `gdbAutoReadWriteSplitting`, `gdbSimpleReadWriteSplitting`, `gdbAutoSimpleReadWriteSplitting`
 - `initialConnection` + `srw`
@@ -772,7 +780,7 @@ Out-of-band probing of database hosts to detect failures during long-running que
 
 - **Compatible with:** Aurora, Aurora Global (requires `initialConnection`), RDS Multi-AZ DB Clusters. With cluster endpoints, requires `initialConnection` so EFM monitors instance endpoints, not the cluster endpoint.
 - **Not compatible with:** RDS Proxy, Limitless, IP/custom-domain endpoints (no topology to monitor).
-- **Mutually exclusive with:** `efm` (v1).
+- **Mutually exclusive with:** `efm` (v1), `efm3`.
 
 **When to use it.** EFM exists to catch network or host failure **during** in-flight long-running queries — analytics, reports, anything where a single SQL call can take many seconds or minutes. For short OLTP queries, EFM rarely fires before the query naturally completes, and `tcpKeepAlive` (or a finite `socketTimeout`) usually does the same job at lower overhead. See §6.10 for the failure-detection decision matrix.
 
@@ -794,6 +802,8 @@ Out-of-band probing of database hosts to detect failures during long-running que
 | `failureDetectionCount` | `3` | Number of consecutive failed probes before host is marked unhealthy. |
 
 Properties prefixed with `monitoring-` (e.g., `monitoring-connectTimeout`, `monitoring-socketTimeout`) configure the **monitoring connection** separately from the application connection.
+
+**`efm3` (since 4.7.0).** A drop-in replacement for `efm2` with the same parameters and `monitoring-` prefix and the same abort timing. It registers each connection with its host monitor once instead of on every JDBC call, so per-call overhead takes no locks and monitor memory scales with the number of connections rather than with call volume. When `monitoring-connectTimeout` or `monitoring-socketTimeout` is not set, it defaults to `failureDetectionInterval`. It adds `abortIdleConnectionsOnFailure` (default `false`), which also aborts connections with no call in flight when the host is marked unhealthy. See [Host Monitoring Plugin v3](./using-the-jdbc-driver/using-plugins/UsingTheHostMonitoringPlugin.md#host-monitoring-plugin-v3).
 
 ### 5.5 `efm` (v1) — Legacy EFM
 
@@ -1463,7 +1473,7 @@ Several wrapper components open their own connections, separate from the applica
 | Prefix | Applies to | Notes |
 |---|---|---|
 | `topology-monitoring-` | Topology monitor (runs for `failover2`, `gdbFailover`, read/write splitting, or whenever an Aurora dialect is detected) | Defaults `connectTimeout` and `socketTimeout` to `5000` ms if neither prefixed nor unprefixed value is set. |
-| `monitoring-` | `efm` / `efm2` health-check connections | **No** built-in timeout defaults — always set `monitoring-connectTimeout` and `monitoring-socketTimeout`, or a dead host can block a monitor indefinitely. |
+| `monitoring-` | `efm` / `efm2` / `efm3` health-check connections | `efm` / `efm2`: **no** built-in timeout defaults — always set `monitoring-connectTimeout` and `monitoring-socketTimeout`, or a dead host can block a monitor indefinitely. `efm3`: defaults both to `failureDetectionInterval`. |
 | `blue-green-monitoring-` | `bg` plugin status connections | Same warning about timeouts. |
 | `frt-` | `fastestResponseStrategy` response-time monitors | |
 | `limitless-router-monitor-` | `limitless` router-endpoint monitors | |
@@ -1486,11 +1496,13 @@ Used by `readerHostSelectorStrategy`, `failoverReaderHostSelectorStrategy`, `ini
 | `leastConnections` | Pick the host with the fewest currently-active connections. | **Only available with the wrapper internal connection pool.** Throws if used without it. v4 randomly breaks ties to spread load. |
 | `weightedRandom` | Weighted random selection. | Tunable via `weightedRandomHostWeightPairs`. v4 uses weighted reservoir sampling internally. |
 | `fastestResponse` | Pick the host with the fastest measured response. | **Requires the `fastestResponseStrategy` plugin.** Uses `responseMeasurementIntervalMs` (default 30000 ms) and `responseMeasurementTimeoutMs` (default 10000 ms). |
-| `highestWeight` | Pick the host with the highest weight (deterministic). | Used in some routing scenarios. |
+| `highestWeight` | Pick the host with the highest weight (deterministic). | **Deprecated** — use `lowestLoad` instead. |
+| `lowestLoad` | Pick the least-loaded host, where `load = lag_ms * lowestLoadLagWeight + cpu_percent * lowestLoadCpuWeight`. | Variants `lowestLoadByCpu` (CPU-dominant weights) and `lowestLoadByLag` (lag-dominant weights). See [Host Selection Strategies](./using-the-jdbc-driver/HostSelectionStrategies.md). |
+| `highestLoad` | Pick the most-loaded host, using the same formula with `highestLoadLagWeight` and `highestLoadCpuWeight`. | Variants `highestLoadByCpu` and `highestLoadByLag`. |
 
 These strategies apply to the following plugins: `initialConnection`, `readWriteSplitting`, `gdbReadWriteSplitting`, `gdbFailover`, `failover2`.
 
-> **Strategy names are case-sensitive camelCase — use them exactly.** Valid values are `random`, `roundRobin`, `leastConnections`, `weightedRandom`, `fastestResponse`, `highestWeight`. Common typos like `round-robin`, `round_robin`, or `roundrobin` are **not** recognized and **not** silently normalized: the wrapper matches against the registered strategy names and throws `UnsupportedOperationException` (or falls back to another provider) for an unknown value, so `readerHostSelectorStrategy=round-robin` will **not** round-robin reads. If a user pastes a hyphenated or snake_case strategy value, flag it and correct it to the camelCase form.
+> **Strategy names are case-sensitive camelCase — use them exactly.** Valid values are `random`, `roundRobin`, `leastConnections`, `weightedRandom`, `fastestResponse`, `lowestLoad`, `lowestLoadByCpu`, `lowestLoadByLag`, `highestLoad`, `highestLoadByCpu`, `highestLoadByLag`, and the deprecated `highestWeight`. Common typos like `round-robin`, `round_robin`, or `roundrobin` are **not** recognized and **not** silently normalized: the wrapper matches against the registered strategy names and throws `UnsupportedOperationException` (or falls back to another provider) for an unknown value, so `readerHostSelectorStrategy=round-robin` will **not** round-robin reads. If a user pastes a hyphenated or snake_case strategy value, flag it and correct it to the camelCase form.
 
 ---
 
@@ -1591,7 +1603,7 @@ These combinations are **forbidden**:
 | `failover` + `failover2` | Two failover implementations conflicting. |
 | `failover` + `gdbFailover` | Same. |
 | `failover2` + `gdbFailover` | Same. |
-| `efm` + `efm2` | Two EFM implementations conflicting. |
+| Any two of `efm`, `efm2`, `efm3` | Two EFM implementations conflicting. |
 | `iam` + `awsSecretsManager` | Both rewrite the password. |
 | `iam` + `federatedAuth` | Same. |
 | `iam` + `okta` | Same. |
@@ -1619,7 +1631,7 @@ These combinations are **forbidden**:
 | Plugin | Aurora Global | Aurora cluster | RDS Multi-AZ Cluster (3) | RDS Multi-AZ Instance (2) | RDS Single-AZ | Community |
 |---|---|---|---|---|---|---|
 | `customEndpoint` | yes | yes | yes | no | no | no |
-| `efm`, `efm2` | yes | yes | yes | yes | yes | yes |
+| `efm`, `efm2`, `efm3` | yes | yes | yes | yes | yes | yes |
 | `failover`, `failover2` | yes | yes | yes | no | no | no |
 | `gdbFailover` | yes | yes | yes | no | no | no |
 | `iam`, `awsSecretsManager`, `federatedAuth`, `okta` | yes | yes | yes | yes | yes | no |
@@ -1638,7 +1650,7 @@ These combinations are **forbidden**:
 For each plugin, here are the allowed endpoint types:
 
 - **`customEndpoint`** — Aurora Custom Endpoint only.
-- **`efm`/`efm2`** — Aurora Global (with `initialConnection`), Aurora writer/reader (with `initialConnection`), Aurora custom, Aurora instance, RDS Multi-AZ writer/reader (with `initialConnection`), RDS instance. Not RDS Proxy / Limitless / IP / custom domain.
+- **`efm`/`efm2`/`efm3`** — Aurora Global (with `initialConnection`), Aurora writer/reader (with `initialConnection`), Aurora custom, Aurora instance, RDS Multi-AZ writer/reader (with `initialConnection`), RDS instance. Not RDS Proxy / Limitless / IP / custom domain.
 - **`failover`/`failover2`/`gdbFailover`** — Aurora Global, Aurora writer/reader/custom/instance, RDS Multi-AZ writer/reader, RDS Proxy, IP and custom domain (with special config — set `clusterId` and `clusterInstanceHostPattern`). Not Limitless.
 - **`iam`** — All RDS endpoints. Aurora Global requires `initialConnection`. IP/custom domain requires special config.
 - **`awsSecretsManager`/`federatedAuth`/`okta`** — All RDS endpoints. IP/custom domain with special config.
@@ -1846,24 +1858,24 @@ If a user has an RDS Multi-AZ DB Cluster and needs zero-downtime upgrades, the s
 
 ### Connection pool and Java compatibility
 
-For AWS Advanced JDBC Wrapper `4.6.0`, choose the pool version from the application runtime:
+For AWS Advanced JDBC Wrapper `4.7.0`, choose the pool version from the application runtime:
 
-| Application Java runtime | Wrapper 4.6.0 | HikariCP | c3p0 |
+| Application Java runtime | Wrapper 4.7.0 | HikariCP | c3p0 |
 |---|---|---|---|
-| Java 8–10 | Supported | `4.0.3`, the last Java 8-compatible release; deprecated by HikariCP | `0.14.2` |
-| Java 11 or later | Supported | `7.1.0`, the current Java 11+ release; HikariCP 5.x and 6.x are also wrapper-compatible | `0.14.2` |
+| Java 8–10 | Supported | `4.0.3`, the last Java 8-compatible release; deprecated by HikariCP | `0.15.1` |
+| Java 11 or later | Supported | `7.1.0`, the current Java 11+ release; HikariCP 5.x and 6.x are also wrapper-compatible | `0.15.1` |
 
-Dependency coordinates are `com.zaxxer:HikariCP:<version>` and `com.mchange:c3p0:0.14.2`.
+Dependency coordinates are `com.zaxxer:HikariCP:<version>` and `com.mchange:c3p0:0.15.1`.
 
 Apply these rules whenever recommending a pool:
 
 - If the pool is HikariCP or c3p0 and the application runtime is unknown, ask for the Java version before choosing a pool version.
 - Both pools are optional dependencies. The normal wrapper dependency adds neither pool to the runtime classpath. Add the selected pool explicitly for an external pool or for `connectionPoolType=hikari` / `connectionPoolType=c3p0`, unless the framework already supplies it.
 - The wrapper metadata's HikariCP `4.0.3` entry is its Java 8 compile/test baseline, not a maximum supported version. Respect a framework-managed HikariCP version when it meets the runtime requirement; do not downgrade it merely to match the wrapper metadata.
-- c3p0 `0.14.2` targets Java 7 class files, so the wrapper's Java 8 minimum controls the combined minimum. Do not downgrade c3p0 for Java 8 compatibility. c3p0 documents security hardening across versions `0.12.0` through `0.14.0`, so prefer the current release.
-- On Java 8, c3p0 `0.14.2` may warn that `createConnectionBuilder` and `createShardingKeyBuilder` do not exist. These methods were added after Java 8. c3p0 skips them, and the warnings do not mean pool initialization failed.
+- c3p0 `0.15.1` targets Java 7 class files, so the wrapper's Java 8 minimum controls the combined minimum. Do not downgrade c3p0 for Java 8 compatibility. c3p0 documents security hardening across versions `0.12.0` through `0.14.0`, so prefer the current release.
+- On Java 8, c3p0 `0.15.1` may warn that `createConnectionBuilder` and `createShardingKeyBuilder` do not exist. These methods were added after Java 8. c3p0 skips them, and the warnings do not mean pool initialization failed.
 
-References: [HikariCP artifacts and Java requirements](https://github.com/brettwooldridge/HikariCP/tree/HikariCP-7.1.0#gear-artifacts), [c3p0 project](https://github.com/swaldman/c3p0), [c3p0 0.14.2](https://central.sonatype.com/artifact/com.mchange/c3p0/0.14.2), [wrapper 4.6.0](https://central.sonatype.com/artifact/software.amazon.jdbc/aws-advanced-jdbc-wrapper/4.6.0).
+References: [HikariCP artifacts and Java requirements](https://github.com/brettwooldridge/HikariCP/tree/HikariCP-7.1.0#gear-artifacts), [c3p0 project](https://github.com/swaldman/c3p0), [c3p0 0.15.1](https://central.sonatype.com/artifact/com.mchange/c3p0/0.15.1), [wrapper 4.6.0](https://central.sonatype.com/artifact/software.amazon.jdbc/aws-advanced-jdbc-wrapper/4.7.0).
 
 ### 14.1 HikariCP (most common)
 

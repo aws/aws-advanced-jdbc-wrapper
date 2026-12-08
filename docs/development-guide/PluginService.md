@@ -12,7 +12,7 @@ to establish connections.
 
 The plugin service uses the host list provider to retrieve the most recent host information or topology information about the database.
 
-The JDBC Wrapper has two host list providers, the `ConnectionStringHostListProvider` and the `AuroraHostListPovider`.
+The JDBC Wrapper has three host list providers: the `ConnectionStringHostListProvider`, the `RdsHostListProvider`, and the `GlobalAuroraHostListProvider`, which extends `RdsHostListProvider` for Aurora Global Databases.
 
 The `ConnectionStringHostListProvider` is the default provider, it parses the connection string for cluster information and stores the information.
 The provider supports having multiple hosts with the same port in the connection string:
@@ -22,10 +22,10 @@ The provider supports having multiple hosts with the same port in the connection
 | `jdbc:aws-wrapper:postgresql://hostname1,hostname2:8090/testDB`      | :white_check_mark: |
 | `jdbc:aws-wrapper:postgresql://hostname1:8030,hostname2:8090/testDB` | :x:                |
 
-The `AuroraHostListProvider` provides information of the Aurora cluster.
+The `RdsHostListProvider` provides information about the Aurora or RDS Multi-AZ DB cluster.
 It uses the current connection to track the available hosts and their roles in the cluster.
 
-The `ConnectionStringHostListProvider` is a static host list provider, whereas the `AuroraHostListProvider` is a dynamic host list provider.
+The `ConnectionStringHostListProvider` is a static host list provider, whereas the `RdsHostListProvider` is a dynamic host list provider.
 A static host list provider will fetch the host list during initialization and does not update the host list afterwards,
 whereas a dynamic host list provider will update the host list information based on database status.
 When implementing a custom host list provider, implement either the `StaticHostListProvider` or the `DynamicHostListProvider` marker interfaces to specify its provider type.
