@@ -251,12 +251,15 @@ class AwsWrapperDataSourceTest {
 
   @Test
   public void testUnwrapUnsupportedType() {
-    assertThrows(SQLException.class, () -> ds.unwrap(String.class));
+    final SQLException exception =
+        assertThrows(SQLException.class, () -> ds.unwrap(String.class));
+    assertEquals("HY000", exception.getSQLState());
   }
 
   @Test
   public void testUnwrapNull() {
-    assertThrows(SQLException.class, () -> ds.unwrap(null));
+    final SQLException exception = assertThrows(SQLException.class, () -> ds.unwrap(null));
+    assertEquals("HY000", exception.getSQLState());
   }
 
   @Test

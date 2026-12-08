@@ -353,7 +353,8 @@ public class AwsWrapperDataSource implements DataSource, Referenceable, Serializ
       return iface.cast(this);
     }
 
-    throw new SQLException(
+    throw SqlExceptionFactory.create(
+        SqlState.GENERAL_ERROR,
         Messages.get(
             "AwsWrapperDataSource.cannotUnwrap",
             new Object[] {iface == null ? null : iface.getName()}));
