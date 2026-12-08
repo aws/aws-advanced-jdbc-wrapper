@@ -563,7 +563,7 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
             "Failover.unsupportedReaderHostSelectorStrategy",
             new Object[] {this.failoverReaderHostSelectorStrategySetting});
         LOGGER.severe(message);
-        throw new SQLException(message);
+        throw SqlExceptionFactory.create(SqlState.INVALID_ATTRIBUTE_VALUE, message);
       }
 
       result = this.retryUtil.getAllowedConnection(

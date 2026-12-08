@@ -312,9 +312,9 @@ class GlobalDbFailoverConnectionPluginTest {
     when(telemetryFactory.createCounter("readerFailover.completed.failed.count")).thenReturn(readerFailed);
     when(this.pluginService.getTelemetryFactory()).thenReturn(telemetryFactory);
     when(this.pluginService.acceptsStrategy(selectionRole, UNSUPPORTED_STRATEGY)).thenReturn(false);
-    // What ConnectionPluginManager does with an unsupported strategy. RetryUtil takes it for "no host" and retries.
     when(this.pluginService.getHostSpecBuilder())
         .thenAnswer(i -> new HostSpecBuilder(new SimpleHostAvailabilityStrategy()));
+    // What ConnectionPluginManager does with an unsupported strategy. RetryUtil takes it for "no host" and retries.
     when(this.pluginService.getHostSpecByStrategy(anyList(), any(), eq(UNSUPPORTED_STRATEGY)))
         .thenThrow(new SQLException(new UnsupportedOperationException("unsupported strategy")));
     this.topology.set(Arrays.asList(OHIO_1_WRITER, OHIO_2));
@@ -323,6 +323,7 @@ class GlobalDbFailoverConnectionPluginTest {
     final SQLException exception = assertThrowsExactly(SQLException.class, plugin::failover);
 
     assertTrue(exception.getMessage().contains(UNSUPPORTED_STRATEGY), exception.getMessage());
+    assertEquals("HY024", exception.getSQLState());
     verify(this.pluginService, never()).getHostSpecByStrategy(anyList(), any(), anyString());
     verify(this.pluginService, never()).connect(any(HostSpec.class), any(Properties.class), any());
     verify(readerFailed).inc();
