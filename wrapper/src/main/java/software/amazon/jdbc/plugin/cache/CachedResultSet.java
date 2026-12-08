@@ -341,6 +341,8 @@ public class CachedResultSet implements ResultSet {
 
   // The smallest cell the writer produces is a serialized null: the stream header and TC_NULL.
   private static final int MIN_CELL_BYTES = 5;
+  // The deepest flat value, BigDecimal, passes the reader's depth limit at depth 3.
+  private static final int FLAT_VALUE_DEPTH = 3;
 
   // Rows of a result read from a live ResultSet. A result read from the cache stores its cells
   // flat instead, so that an entry cannot make the reader allocate an object per row.
@@ -467,6 +469,18 @@ public class CachedResultSet implements ResultSet {
     return countedRows == 0 ? rows.size() : countedRows;
   }
 
+  // Values that pass the reader's checks at depth FLAT_VALUE_DEPTH or less and cannot refer back to themselves.
+  private static boolean isFlatValue(final Object value) {
+    final Class<?> type = value.getClass();
+    return type == String.class || type == Boolean.class || type == Character.class
+        || type == Byte.class || type == Short.class || type == Integer.class || type == Long.class
+        || type == Float.class || type == Double.class || type == BigDecimal.class
+        || type == java.math.BigInteger.class || type == java.util.UUID.class
+        || type == java.util.Date.class || type == Date.class || type == Time.class || type == Timestamp.class
+        || (value instanceof Temporal && type.getName().startsWith("java.time."))
+        || (type.isArray() && type.getComponentType().isPrimitive());
+  }
+
   // Text of a cell value; a value whose toString recurses without limit, such as a list that contains itself, fails.
   private static String textOf(final Object value) throws SQLException {
     try {
@@ -497,9 +511,14 @@ public class CachedResultSet implements ResultSet {
         for (int i = 0; i < numColumns; i++) {
           try (ByteArrayOutputStream objBytes = new ByteArrayOutputStream();
                ObjectOutputStream objStream = new ReadableObjectOutputStream(objBytes, this.config)) {
-            objStream.writeObject(valueAt(row, i + 1));
+            final Object value = valueAt(row, i + 1);
+            objStream.writeObject(value);
             objStream.flush();
             byte[] dataByteArray = objBytes.toByteArray();
+            // Read back any value the reader's depth limit or readUnshared could refuse, so it is not cached.
+            if (value != null && (this.config.getMaxDepth() < FLAT_VALUE_DEPTH || !isFlatValue(value))) {
+              deserializeCell(dataByteArray, i + 1, this.config);
+            }
             int serializedLength = dataByteArray.length;
             output.writeInt(serializedLength);
             output.write(dataByteArray, 0, serializedLength);
