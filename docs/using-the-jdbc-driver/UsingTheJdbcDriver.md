@@ -107,6 +107,13 @@ logging.level.software.amazon.jdbc=trace
 ## Specifying Parameter Values
 There are multiple ways to configure parameters for the AWS Advanced JDBC Wrapper, depending on how the driver is instantiated.
 
+Property values are validated when the wrapper reads them. Boolean properties accept only `true`
+or `false`, without surrounding whitespace, and the comparison is case-insensitive. Previously, any
+other boolean string was silently interpreted as `false`; malformed boolean values now fail fast
+with an `IllegalArgumentException`. Properties that declare a list of supported values also reject
+values outside that list. These comparisons are case-insensitive, while the value's original
+spelling is preserved. Optional properties may still be left unset.
+
 ### DriverManager
 When connecting with `DriverManager`, parameters may be specified in the query section of the JDBC URL:
 
