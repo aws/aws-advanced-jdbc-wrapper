@@ -351,10 +351,9 @@ public class CachedResultSetTest {
     final byte[] data = new CachedResultSet(mockResultSet).serializeIntoByteArray();
     // The entry ends with the cell, and a serialized byte array ends with its length and contents.
     java.nio.ByteBuffer.wrap(data).putInt(data.length - Integer.BYTES - 1, Integer.MAX_VALUE);
-    final ResultSet decoded = CachedResultSet.deserializeFromByteArray(data);
 
-    assertTrue(decoded.next());
-    assertThrows(SQLException.class, () -> decoded.getBytes(1));
+    // Cells are decoded when the entry is read, so the entry is refused and the plugin falls back.
+    assertThrows(SQLException.class, () -> CachedResultSet.deserializeFromByteArray(data));
   }
 
   @Test
@@ -370,11 +369,7 @@ public class CachedResultSetTest {
     when(mockResultSet.getObject(1)).thenReturn(value);
     final CacheDeserializationConfig defaultConfig = CacheDeserializationConfig.STRICT;
     final byte[] data = new CachedResultSet(mockResultSet, defaultConfig).serializeIntoByteArray();
-    final CachedResultSet rejected =
-        (CachedResultSet) CachedResultSet.deserializeFromByteArray(data, defaultConfig);
-
-    assertTrue(rejected.next());
-    assertThrows(SQLException.class, () -> rejected.getObject(1));
+    assertThrows(SQLException.class, () -> CachedResultSet.deserializeFromByteArray(data, defaultConfig));
 
     final CacheDeserializationConfig raisedLimit = new CacheDeserializationConfig(false, false, 64);
     final CachedResultSet accepted =
@@ -620,14 +615,27 @@ public class CachedResultSetTest {
   @Test
   void test_get_string_of_lists_that_contain_each_other_throws_sql_exception() throws Exception {
     // ArrayList.toString prints a list that holds itself directly as "(this Collection)", but not a longer cycle.
+    // The cycle sits below the top-level value, so reading it unshared still succeeds.
     final ArrayList<Object> first = new ArrayList<>();
     final ArrayList<Object> second = new ArrayList<>();
     first.add(second);
     second.add(first);
-    final ResultSet decoded = CachedResultSet.deserializeFromByteArray(entryWithCells(serialize(first)));
+    final ArrayList<Object> top = new ArrayList<>(Arrays.asList(first));
+    final ResultSet decoded = CachedResultSet.deserializeFromByteArray(entryWithCells(serialize(top)));
     assertTrue(decoded.next());
     final SQLException error = assertThrows(SQLException.class, () -> decoded.getString(1));
-    assertTrue(error.getCause() instanceof java.io.InvalidObjectException, String.valueOf(error.getCause()));
+    assertTrue(error.getCause() instanceof StackOverflowError, String.valueOf(error.getCause()));
+  }
+
+  @Test
+  void test_cells_this_reader_cannot_use_make_the_entry_a_miss() throws Exception {
+    // A value an older writer cached, and a value deeper than this connection allows.
+    final byte[] olderEntry =
+        entryWithCells(serialize(new java.util.TreeMap<>(java.util.Collections.singletonMap("k", "v"))));
+    assertThrows(SQLException.class, () -> CachedResultSet.deserializeFromByteArray(olderEntry));
+    final byte[] decimal = entryWithCells(serialize(new BigDecimal("1.25")));
+    assertThrows(SQLException.class,
+        () -> CachedResultSet.deserializeFromByteArray(decimal, new CacheDeserializationConfig(false, false, 1)));
   }
 
   @Test

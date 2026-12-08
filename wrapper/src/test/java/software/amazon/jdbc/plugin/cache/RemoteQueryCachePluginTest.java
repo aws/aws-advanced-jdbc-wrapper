@@ -29,6 +29,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -398,6 +399,81 @@ public class RemoteQueryCachePluginTest {
     verify(mockTelemetryFactory).openTelemetryContext("jdbc-database-query", TelemetryTraceLevel.NESTED);
     verify(mockTelemetryFactory, never()).openTelemetryContext(eq("jdbc-cache-lookup"), any());
     verify(mockTelemetryContext).closeContext();
+  }
+
+  @Test
+  void test_entryWithAnUnreadableCellFallsBackToTheDatabase() throws Exception {
+    plugin = new RemoteQueryCachePlugin(mockServicesContainer, props);
+    plugin.setCacheConnection(mockCacheConn);
+    when(mockConnection.getMetaData()).thenReturn(mockDbMetadata);
+    when(mockPluginService.getSessionStateService()).thenReturn(mockSessionStateService);
+    // An entry an older wrapper wrote with a TreeMap value, which this reader no longer accepts.
+    final java.util.TreeMap<String, String> oldValue = new java.util.TreeMap<>();
+    oldValue.put("k", "v");
+    final byte[] olderEntry = olderWriterEntry(oldValue);
+    when(mockCacheConn.readFromCache(anyString())).thenReturn(olderEntry);
+    when(mockCallable.call()).thenReturn(mockResult1);
+    when(mockMetaData.getColumnCount()).thenReturn(1);
+    when(mockMetaData.getColumnLabel(1)).thenReturn("value");
+    when(mockResult1.next()).thenReturn(true, false);
+    when(mockResult1.getObject(1)).thenReturn("from-database");
+    final String[] query = {"/*+CACHE_PARAM(ttl=50s)*/ SELECT value FROM A"};
+
+    final ResultSet result = plugin.execute(
+        ResultSet.class, SQLException.class, mockStatement, methodName, mockCallable, query);
+
+    assertTrue(result.next());
+    assertEquals("from-database", result.getObject(1));
+    verify(mockCallable).call();
+  }
+
+  // A one-row, one-column entry laid out as every wrapper version writes it, holding any value.
+  private byte[] olderWriterEntry(final Object value) throws Exception {
+    final java.io.ByteArrayOutputStream cell = new java.io.ByteArrayOutputStream();
+    try (java.io.ObjectOutputStream out = new java.io.ObjectOutputStream(cell)) {
+      out.writeObject(value);
+    }
+    final ResultSetMetaData columns = mock(ResultSetMetaData.class);
+    when(columns.getColumnCount()).thenReturn(1);
+    when(columns.getColumnLabel(1)).thenReturn("value");
+    final CachedResultSetMetaData metadata = new CachedResultSetMetaData(
+        new CachedResultSetMetaData.Field[] {new CachedResultSetMetaData.Field(columns, 1)});
+    final java.io.ByteArrayOutputStream entry = new java.io.ByteArrayOutputStream();
+    try (java.io.ObjectOutputStream out = new java.io.ObjectOutputStream(entry)) {
+      out.writeObject(metadata);
+      out.writeInt(1);
+      out.writeInt(cell.size());
+      out.write(cell.toByteArray());
+    }
+    return entry.toByteArray();
+  }
+
+  @Test
+  void test_valueTooDeepToSerializeIsReturnedWithoutCaching() throws Exception {
+    plugin = new RemoteQueryCachePlugin(mockServicesContainer, props);
+    plugin.setCacheConnection(mockCacheConn);
+    when(mockConnection.getMetaData()).thenReturn(mockDbMetadata);
+    when(mockPluginService.getSessionStateService()).thenReturn(mockSessionStateService);
+    when(mockCallable.call()).thenReturn(mockResult1);
+    when(mockMetaData.getColumnCount()).thenReturn(1);
+    when(mockMetaData.getColumnLabel(1)).thenReturn("value");
+    java.util.List<Object> deep = new java.util.ArrayList<>();
+    final java.util.List<Object> top = deep;
+    for (int i = 0; i < 20_000; i++) {
+      final java.util.List<Object> next = new java.util.ArrayList<>();
+      deep.add(next);
+      deep = next;
+    }
+    when(mockResult1.next()).thenReturn(true, false);
+    when(mockResult1.getObject(1)).thenReturn(top);
+    final String[] query = {"/*+CACHE_PARAM(ttl=50s)*/ SELECT value FROM A"};
+
+    final ResultSet result = plugin.execute(
+        ResultSet.class, SQLException.class, mockStatement, methodName, mockCallable, query);
+
+    assertTrue(result.next());
+    assertTrue(result.getObject(1) == top);
+    verify(mockCacheConn, never()).writeToCache(anyString(), any(), anyInt());
   }
 
   @Test

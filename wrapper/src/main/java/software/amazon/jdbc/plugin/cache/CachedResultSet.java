@@ -57,7 +57,6 @@ import java.time.ZonedDateTime;
 import java.time.temporal.Temporal;
 import java.time.temporal.TemporalAmount;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Calendar;
 import java.util.Collections;
 import java.util.HashMap;
@@ -340,9 +339,6 @@ public class CachedResultSet implements ResultSet {
     }
   }
 
-  // Marks a cell read from the cache that has not been deserialized yet.
-  private static final Object NOT_DECODED = new Object();
-  private static final byte[] DECODED = new byte[0];
   // The smallest cell the writer produces is a serialized null: the stream header and TC_NULL.
   private static final int MIN_CELL_BYTES = 5;
 
@@ -352,10 +348,8 @@ public class CachedResultSet implements ResultSet {
   private final boolean readFromCache;
   // Row count of a result read from the cache or with no columns, which keep no CachedRow per row.
   private final int countedRows;
-  // Cells of a result read from the cache in row-major order, NOT_DECODED until first read.
+  // Values of a result read from the cache in row-major order, decoded when the entry is read.
   private final @Nullable Object[] cells;
-  // Serialized cells of a result read from the cache, each replaced by DECODED once read.
-  private final byte[][] rawCells;
   private final CacheDeserializationConfig config;
   protected int currentRow;
   protected boolean wasNullFlag;
@@ -420,7 +414,6 @@ public class CachedResultSet implements ResultSet {
     }
     this.readFromCache = false;
     this.cells = new @Nullable Object[0];
-    this.rawCells = new byte[0][];
     this.config = config;
     currentRow = -1;
     closed = false;
@@ -428,7 +421,7 @@ public class CachedResultSet implements ResultSet {
   }
 
   private CachedResultSet(final CachedResultSetMetaData md, final int numRows,
-      final byte[][] rawCells, final CacheDeserializationConfig config) throws SQLException {
+      final @Nullable Object[] cells, final CacheDeserializationConfig config) throws SQLException {
     int numColumns = md.getColumnCount();
     this.columnNames = new HashMap<>();
     for (int i = 1; i <= numColumns; i++) {
@@ -438,16 +431,14 @@ public class CachedResultSet implements ResultSet {
     rows = new ArrayList<>();
     this.readFromCache = true;
     this.countedRows = numRows;
-    this.rawCells = rawCells;
-    this.cells = new @Nullable Object[rawCells.length];
-    Arrays.fill(this.cells, NOT_DECODED);
+    this.cells = cells;
     this.config = config;
     metadata = md;
     closed = false;
     wasNullFlag = false;
   }
 
-  // Shares the rows, metadata and column-name index of another result set, none of which is
+  // Shares the rows, cells, metadata and column-name index of another result set, none of which is
   // modified after construction.
   private CachedResultSet(final CachedResultSet source) {
     this.columnNames = source.columnNames;
@@ -455,7 +446,6 @@ public class CachedResultSet implements ResultSet {
     this.readFromCache = source.readFromCache;
     this.countedRows = source.countedRows;
     this.cells = source.cells;
-    this.rawCells = source.rawCells;
     this.config = source.config;
     this.metadata = source.metadata;
     this.currentRow = -1;
@@ -486,17 +476,12 @@ public class CachedResultSet implements ResultSet {
     }
   }
 
-  // Returns the value of a cell, deserializing it on first read.
+  // Returns the value of a cell.
   private @Nullable Object valueAt(final int row, final int columnIndex) throws SQLException {
     if (!readFromCache) {
       return rows.get(row).get(columnIndex);
     }
-    final int cell = row * metadata.getColumnCount() + columnIndex - 1;
-    if (cells[cell] == NOT_DECODED) {
-      cells[cell] = deserializeCell(rawCells[cell], columnIndex, config);
-      rawCells[cell] = DECODED;
-    }
-    return cells[cell];
+    return cells[row * metadata.getColumnCount() + columnIndex - 1];
   }
 
   // Serialize the content of metadata and data rows for the current CachedResultSet into a byte array
@@ -564,9 +549,9 @@ public class CachedResultSet implements ResultSet {
       if (numRows < 0 || numCells > data.length / (Integer.BYTES + MIN_CELL_BYTES)) {
         throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("CachedResultSet.invalidDimensions"));
       }
-      // Store the raw bytes of each cell; they are deserialized when first read.
-      final byte[][] rawCells = new byte[(int) numCells][];
-      for (int cell = 0; cell < rawCells.length; cell++) {
+      // Decode every cell now, so that any entry this reader cannot use becomes a cache miss.
+      final @Nullable Object[] cells = new @Nullable Object[(int) numCells];
+      for (int cell = 0; cell < cells.length; cell++) {
         int nextObjSize = ois.readInt(); // The size of the next serialized object in its raw bytes form
         if (nextObjSize < MIN_CELL_BYTES || nextObjSize > data.length) {
           throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("CachedResultSet.invalidDimensions"));
@@ -585,9 +570,9 @@ public class CachedResultSet implements ResultSet {
             || header.getShort(2) != ObjectStreamConstants.STREAM_VERSION) {
           throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("CachedResultSet.invalidDimensions"));
         }
-        rawCells[cell] = objData;
+        cells[cell] = deserializeCell(objData, cell % numColumns + 1, config);
       }
-      return new CachedResultSet(metadata, numRows, rawCells, config);
+      return new CachedResultSet(metadata, numRows, cells, config);
     } catch (ClassNotFoundException | ClassCastException e) {
       throw SqlExceptionFactory.create(
           SqlState.GENERAL_ERROR,

@@ -304,7 +304,7 @@ public class RemoteQueryCachePlugin extends AbstractConnectionPlugin implements 
       final byte[] jsonString;
       try {
         jsonString = crs.serializeIntoByteArray();
-      } catch (SQLException e) {
+      } catch (SQLException | RuntimeException | StackOverflowError e) {
         // A value the cache cannot store or read back: return the result without caching it.
         LOGGER.log(Level.FINE, Messages.get("RemoteQueryCachePlugin.resultNotCached"), e);
         return crs;
