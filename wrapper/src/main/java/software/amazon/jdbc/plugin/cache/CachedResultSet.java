@@ -183,6 +183,15 @@ public class CachedResultSet implements ResultSet {
       allowed.add("java.util.LinkedHashMap");
       allowed.add("java.util.HashSet");
       allowed.add("java.util.LinkedHashSet");
+      // Read-only and empty views, which some drivers return (Trino's MAP and ARRAY, ClickHouse's empty Map).
+      // A view's wrapped collection is checked on its own.
+      allowed.add("java.util.Collections$UnmodifiableCollection");
+      allowed.add("java.util.Collections$UnmodifiableList");
+      allowed.add("java.util.Collections$UnmodifiableSet");
+      allowed.add("java.util.Collections$UnmodifiableMap");
+      allowed.add("java.util.Collections$EmptyList");
+      allowed.add("java.util.Collections$EmptySet");
+      allowed.add("java.util.Collections$EmptyMap");
       // Package-private JVM serialization proxy for java.time types; cannot be referenced by class literal
       allowed.add("java.time.Ser");
 

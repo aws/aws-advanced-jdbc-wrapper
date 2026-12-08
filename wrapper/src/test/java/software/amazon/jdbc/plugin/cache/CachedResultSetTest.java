@@ -529,6 +529,22 @@ public class CachedResultSetTest {
   }
 
   @Test
+  void test_read_only_and_empty_collections_are_cached() throws Exception {
+    final Object[] values = {
+        java.util.Collections.unmodifiableMap(
+            new java.util.LinkedHashMap<>(java.util.Collections.singletonMap("k", "v"))),
+        java.util.Collections.unmodifiableList(new ArrayList<>(Arrays.asList("a", "b"))),
+        java.util.Collections.unmodifiableSet(new HashSet<>(Arrays.asList("a"))),
+        java.util.Collections.emptyMap(), java.util.Collections.emptyList(), java.util.Collections.emptySet()};
+    for (Object value : values) {
+      assertEquals(value, readCellFromWriter(value), value.getClass().getName());
+    }
+    // The wrapped collection is still checked on its own.
+    final Object wrappedLinkedList = java.util.Collections.unmodifiableList(new LinkedList<>(Arrays.asList("a")));
+    assertThrows(SQLException.class, () -> readCell(serialize(wrappedLinkedList)));
+  }
+
+  @Test
   void test_primitive_array_longer_than_its_bytes_is_rejected() throws Exception {
     final byte[] cell = serialize(new long[] {1});
     // A serialized long[] ends with its four-byte length and eight bytes per element.
