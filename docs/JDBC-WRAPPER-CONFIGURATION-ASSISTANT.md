@@ -1517,11 +1517,13 @@ The dialect tells the wrapper how to query topology, identify roles, etc. **Auto
 | `aurora-mysql` | Aurora MySQL |
 | `global-aurora-mysql` | Aurora Global Database (MySQL) |
 | `rds-multi-az-mysql-cluster` | Amazon RDS MySQL Multi-AZ DB Cluster (3-instance) |
+| `aurora-db-cluster-group-mysql` | Aurora MySQL DB cluster group routing endpoint |
 | `rds-mysql` | Amazon RDS MySQL (Single-AZ / Multi-AZ Instance) |
 | `mysql` | Community MySQL |
 | `aurora-pg` | Aurora PostgreSQL |
 | `global-aurora-pg` | Aurora Global Database (PostgreSQL) |
 | `rds-multi-az-pg-cluster` | Amazon RDS PostgreSQL Multi-AZ DB Cluster (3-instance) |
+| `aurora-db-cluster-group-pg` | Aurora PostgreSQL DB cluster group routing endpoint |
 | `rds-pg` | Amazon RDS PostgreSQL |
 | `pg` | Community PostgreSQL |
 | `mariadb` | MariaDB |
@@ -1534,6 +1536,7 @@ The auto-detection logic identifies hosts via URL patterns:
 - Aurora cluster patterns → `aurora-mysql` / `aurora-pg`
 - RDS Aurora Limitless shard group → `aurora-pg`
 - RDS Aurora Global writer cluster → `global-aurora-mysql` / `global-aurora-pg`
+- Aurora DB cluster group routing endpoint (`.rw-` / `.ro-` under `.db-cluster-group.`) → `aurora-db-cluster-group-mysql` / `aurora-db-cluster-group-pg`
 - Other RDS hosts → `rds-mysql` / `rds-pg`
 - Otherwise → `mysql` / `pg` / `mariadb` based on protocol
 

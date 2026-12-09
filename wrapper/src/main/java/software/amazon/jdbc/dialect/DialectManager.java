@@ -64,6 +64,8 @@ public class DialectManager implements DialectProvider {
           put(DialectCodes.RDS_MULTI_AZ_MYSQL_CLUSTER, new MultiAzClusterMysqlDialect());
           put(DialectCodes.RDS_PG, new RdsPgDialect());
           put(DialectCodes.RDS_MULTI_AZ_PG_CLUSTER, new MultiAzClusterPgDialect());
+          put(DialectCodes.AURORA_DB_CLUSTER_GROUP_MYSQL, new AuroraDbClusterGroupMysqlDialect());
+          put(DialectCodes.AURORA_DB_CLUSTER_GROUP_PG, new AuroraDbClusterGroupPgDialect());
           put(DialectCodes.GLOBAL_AURORA_MYSQL, new GlobalAuroraMysqlDialect());
           put(DialectCodes.AURORA_MYSQL, new AuroraMysqlDialect());
           put(DialectCodes.GLOBAL_AURORA_PG, new GlobalAuroraPgDialect());
@@ -166,6 +168,16 @@ public class DialectManager implements DialectProvider {
         this.confirmed = true;
         return resolved;
       }
+      if (type == RdsUrlType.RDS_CLUSTER_GROUP_WRITER || type == RdsUrlType.RDS_CLUSTER_GROUP_READER) {
+        // The router forwards statements to a member cluster, so a fingerprint would describe the member.
+        final Dialect resolved = getDialectByCode(DialectCodes.AURORA_DB_CLUSTER_GROUP_MYSQL);
+        this.canUpdate = false;
+        this.dialectCode = DialectCodes.AURORA_DB_CLUSTER_GROUP_MYSQL;
+        this.dialect = resolved;
+        this.confirmed = true;
+        this.logCurrentDialect();
+        return resolved;
+      }
       if (type.isRdsCluster()) {
         final Dialect resolved = getDialectByCode(DialectCodes.AURORA_MYSQL);
         this.canUpdate = true;
@@ -205,6 +217,16 @@ public class DialectManager implements DialectProvider {
         this.dialectCode = DialectCodes.GLOBAL_AURORA_PG;
         this.dialect = resolved;
         this.confirmed = true;
+        return resolved;
+      }
+      if (type == RdsUrlType.RDS_CLUSTER_GROUP_WRITER || type == RdsUrlType.RDS_CLUSTER_GROUP_READER) {
+        // The router forwards statements to a member cluster, so a fingerprint would describe the member.
+        final Dialect resolved = getDialectByCode(DialectCodes.AURORA_DB_CLUSTER_GROUP_PG);
+        this.canUpdate = false;
+        this.dialectCode = DialectCodes.AURORA_DB_CLUSTER_GROUP_PG;
+        this.dialect = resolved;
+        this.confirmed = true;
+        this.logCurrentDialect();
         return resolved;
       }
       if (type.isRdsCluster()) {
