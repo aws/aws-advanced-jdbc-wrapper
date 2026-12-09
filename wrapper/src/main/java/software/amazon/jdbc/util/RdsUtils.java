@@ -17,6 +17,7 @@
 package software.amazon.jdbc.util;
 
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -225,8 +226,6 @@ public class RdsUtils {
               + "(?<domain>[a-zA-Z0-9]+\\.global\\.rds\\.amazonaws\\.com\\.?)$",
           Pattern.CASE_INSENSITIVE);
 
-  // The lookups below, except isRdsProxyEndpointDns(), match against this one list. They share cachedPatterns,
-  // so a match cached by one of them must mean the same thing to the others.
   private static final Pattern[] RDS_DNS_PATTERNS = {
       AURORA_CLUSTER_GROUP_DNS_PATTERN,
       AURORA_DATA_GROUP_DNS_PATTERN,
@@ -260,9 +259,23 @@ public class RdsUtils {
               + "\\.rds\\.amazonaws\\.com\\.cn\\.?)$",
           Pattern.CASE_INSENSITIVE);
 
-  private static final Map<String, Matcher> cachedPatterns = new ConcurrentHashMap<>();
-  private static final Map<String, String> cachedDnsPatterns = new ConcurrentHashMap<>();
+  // isRdsProxyEndpointDns() skips these patterns for hosts without ENDPOINT_LABEL, so each of them must require it.
+  private static final Pattern[] RDS_PROXY_ENDPOINT_PATTERNS = {
+      RDS_PROXY_ENDPOINT_DNS_PATTERN,
+      RDS_PROXY_ENDPOINT_CHINA_DNS_PATTERN,
+      RDS_PROXY_ENDPOINT_OLD_CHINA_DNS_PATTERN};
 
+  // One cache per pattern list, so a result is only ever read by lookups that use the same patterns.
+  private static final Map<String, HostMatch> rdsDnsMatches = new ConcurrentHashMap<>();
+  private static final Map<String, HostMatch> rdsProxyEndpointMatches = new ConcurrentHashMap<>();
+
+  // Hosts that match nothing are cached too, but any host name can end up here, so each set stops growing at this
+  // size. A miss that is not cached is matched again, which gives the same result.
+  static final int MAX_CACHED_MISSES = 1000;
+  static final Set<String> rdsDnsMisses = ConcurrentHashMap.newKeySet();
+  static final Set<String> rdsProxyEndpointMisses = ConcurrentHashMap.newKeySet();
+
+  private static final String ENDPOINT_LABEL = ".endpoint.";
   private static final String INSTANCE_GROUP = "instance";
   private static final String DNS_GROUP = "dns";
   private static final String DOMAIN_GROUP = "domain";
@@ -277,18 +290,11 @@ public class RdsUtils {
 
   public boolean isRdsCustomClusterDns(final String host) {
     final String dnsGroup = getDnsGroup(getPreparedHost(host));
-    return dnsGroup != null && dnsGroup.startsWith("cluster-custom-");
+    return dnsGroup != null && dnsGroup.equalsIgnoreCase("cluster-custom-");
   }
 
   public boolean isRdsDns(final String host) {
-    final String preparedHost = getPreparedHost(host);
-    final Matcher matcher = cacheMatcher(preparedHost, RDS_DNS_PATTERNS);
-    final String group = getRegexGroup(matcher, DNS_GROUP);
-    if (group != null) {
-      cachedDnsPatterns.put(preparedHost, group);
-    }
-
-    return matcher != null;
+    return getRdsDnsMatch(getPreparedHost(host)) != HostMatch.NO_MATCH;
   }
 
   public boolean isRdsInstance(final String host) {
@@ -298,22 +304,17 @@ public class RdsUtils {
 
   public boolean isRdsProxyDns(final String host) {
     final String dnsGroup = getDnsGroup(getPreparedHost(host));
-    return dnsGroup != null && dnsGroup.startsWith("proxy-");
+    return dnsGroup != null && dnsGroup.equalsIgnoreCase("proxy-");
   }
 
   public boolean isRdsProxyEndpointDns(final String host) {
     final String preparedHost = getPreparedHost(host);
-    if (StringUtils.isNullOrEmpty(preparedHost)) {
+    if (StringUtils.isNullOrEmpty(preparedHost) || !hasEndpointLabel(preparedHost)) {
       return false;
     }
 
-    final Matcher matcher = cacheMatcher(preparedHost,
-        RDS_PROXY_ENDPOINT_DNS_PATTERN, RDS_PROXY_ENDPOINT_CHINA_DNS_PATTERN, RDS_PROXY_ENDPOINT_OLD_CHINA_DNS_PATTERN);
-    if (getRegexGroup(matcher, DNS_GROUP) != null) {
-      return getRegexGroup(matcher, INSTANCE_GROUP) != null;
-    }
-
-    return false;
+    // "proxy-" is optional in some of these patterns, so a match alone is not enough.
+    return getRdsProxyEndpointMatch(preparedHost).dns != null;
   }
 
   public @Nullable String getRdsClusterId(final String host) {
@@ -322,10 +323,9 @@ public class RdsUtils {
       return null;
     }
 
-    final Matcher matcher = cacheMatcher(preparedHost, RDS_DNS_PATTERNS);
-    final String dnsGroup = getRegexGroup(matcher, DNS_GROUP);
-    if ((dnsGroup != null && !isGlobalWriterDnsGroup(dnsGroup)) || isDataGroupDns(preparedHost)) {
-      return getRegexGroup(matcher, INSTANCE_GROUP);
+    final HostMatch match = getRdsDnsMatch(preparedHost);
+    if ((match.dns != null && !isGlobalWriterDnsGroup(match.dns)) || match.dataGroup) {
+      return match.instance;
     }
 
     return null;
@@ -345,9 +345,9 @@ public class RdsUtils {
       return null;
     }
 
-    final Matcher matcher = cacheMatcher(preparedHost, RDS_DNS_PATTERNS);
-    if (isGlobalWriterDnsGroup(getRegexGroup(matcher, DNS_GROUP))) {
-      return getRegexGroup(matcher, INSTANCE_GROUP);
+    final HostMatch match = getRdsDnsMatch(preparedHost);
+    if (isGlobalWriterDnsGroup(match.dns)) {
+      return match.instance;
     }
 
     return null;
@@ -359,12 +359,8 @@ public class RdsUtils {
       return null;
     }
 
-    final Matcher matcher = cacheMatcher(preparedHost, RDS_DNS_PATTERNS);
-    if (getRegexGroup(matcher, DNS_GROUP) == null && !isDataGroupDns(preparedHost)) {
-      return getRegexGroup(matcher, INSTANCE_GROUP);
-    }
-
-    return null;
+    final HostMatch match = getRdsDnsMatch(preparedHost);
+    return match.dns == null && !match.dataGroup ? match.instance : null;
   }
 
   public String getRdsInstanceHostPattern(final String host) {
@@ -373,13 +369,12 @@ public class RdsUtils {
       return "?";
     }
 
-    final Matcher matcher = cacheMatcher(preparedHost, RDS_DNS_PATTERNS);
-    if (isGlobalWriterDnsGroup(getRegexGroup(matcher, DNS_GROUP))) {
+    final HostMatch match = getRdsDnsMatch(preparedHost);
+    if (isGlobalWriterDnsGroup(match.dns)) {
       // A global writer endpoint has no AWS region, so no instance endpoint pattern can be built from it.
       return "?";
     }
-    final String group = getRegexGroup(matcher, DOMAIN_GROUP);
-    return group == null ? "?" : "?." + group;
+    return match.domain == null ? "?" : "?." + match.domain;
   }
 
   public @Nullable String getRdsRegion(final String host) {
@@ -388,10 +383,9 @@ public class RdsUtils {
       return null;
     }
 
-    final Matcher matcher = cacheMatcher(preparedHost, RDS_DNS_PATTERNS);
-    final String group = getRegexGroup(matcher, REGION_GROUP);
-    if (group != null) {
-      return group;
+    final String region = getRdsDnsMatch(preparedHost).region;
+    if (region != null) {
+      return region;
     }
 
     final Matcher elbMatcher = ELB_PATTERN.matcher(preparedHost);
@@ -588,30 +582,58 @@ public class RdsUtils {
     return host.replace(prefix + ".", ".");
   }
 
-  private @Nullable Matcher cacheMatcher(final String host, Pattern... patterns) {
-    Matcher matcher;
-    for (Pattern pattern : patterns) {
-      matcher = cachedPatterns.get(host);
-      if (matcher != null) {
-        return matcher;
-      }
-      matcher = pattern.matcher(host);
-      if (matcher.find()) {
-        cachedPatterns.put(host, matcher);
-        return matcher;
-      }
-    }
-    return null;
+  private static HostMatch getRdsDnsMatch(final String host) {
+    return getHostMatch(rdsDnsMatches, rdsDnsMisses, host, RDS_DNS_PATTERNS);
   }
 
-  private @Nullable String getRegexGroup(@Nullable Matcher matcher, String groupName) {
-    if (matcher == null) {
-      return null;
-    }
+  private static HostMatch getRdsProxyEndpointMatch(final String host) {
+    return getHostMatch(rdsProxyEndpointMatches, rdsProxyEndpointMisses, host, RDS_PROXY_ENDPOINT_PATTERNS);
+  }
 
+  private static HostMatch getHostMatch(
+      final Map<String, HostMatch> matches,
+      final Set<String> misses,
+      final String host,
+      final Pattern[] patterns) {
+    final @Nullable HostMatch cached = matches.get(host);
+    if (cached != null) {
+      return cached;
+    }
+    if (misses.contains(host)) {
+      return HostMatch.NO_MATCH;
+    }
+    // Match outside the map so the regular expressions don't run while holding a ConcurrentHashMap bin lock.
+    // Matching is deterministic, so a concurrent caller computing the same result is harmless.
+    final HostMatch match = findMatch(host, patterns);
+    if (match != HostMatch.NO_MATCH) {
+      matches.put(host, match);
+    } else if (misses.size() < MAX_CACHED_MISSES) {
+      // The size check and the add are not atomic, so concurrent callers can overshoot the limit by a few entries.
+      misses.add(host);
+    }
+    return match;
+  }
+
+  private static HostMatch findMatch(final String host, final Pattern[] patterns) {
+    for (Pattern pattern : patterns) {
+      final Matcher matcher = pattern.matcher(host);
+      if (matcher.find()) {
+        return new HostMatch(
+            getRegexGroup(matcher, INSTANCE_GROUP),
+            getRegexGroup(matcher, DNS_GROUP),
+            getRegexGroup(matcher, DOMAIN_GROUP),
+            getRegexGroup(matcher, REGION_GROUP),
+            pattern == AURORA_DATA_GROUP_DNS_PATTERN);
+      }
+    }
+    return HostMatch.NO_MATCH;
+  }
+
+  private static @Nullable String getRegexGroup(final Matcher matcher, final String groupName) {
     try {
       return matcher.group(groupName);
     } catch (IllegalStateException | IllegalArgumentException e) {
+      // Not every pattern defines every group: the global writer pattern has no region group.
       return null;
     }
   }
@@ -619,7 +641,7 @@ public class RdsUtils {
   // A data group writer endpoint has no DNS prefix, so its DNS group alone cannot tell it apart from an instance
   // endpoint, and a data group reader endpoint shares the "ro-" prefix with a cluster group reader endpoint.
   private boolean isDataGroupDns(final String host) {
-    return !StringUtils.isNullOrEmpty(host) && AURORA_DATA_GROUP_DNS_PATTERN.matcher(host).find();
+    return !StringUtils.isNullOrEmpty(host) && getRdsDnsMatch(host).dataGroup;
   }
 
   // Every check for a Global Database writer endpoint goes through here, so they all agree on which hosts those are.
@@ -627,25 +649,28 @@ public class RdsUtils {
     return "global-".equalsIgnoreCase(dnsGroup);
   }
 
+  private static boolean hasEndpointLabel(final String host) {
+    // The label starts with a dot, so only dot positions need comparing.
+    for (int i = host.indexOf('.'); i >= 0; i = host.indexOf('.', i + 1)) {
+      if (host.regionMatches(true, i, ENDPOINT_LABEL, 0, ENDPOINT_LABEL.length())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private @Nullable String getDnsGroup(final String host) {
     if (StringUtils.isNullOrEmpty(host)) {
       return null;
     }
-    final String cached = cachedDnsPatterns.get(host);
-    if (cached != null) {
-      return cached;
-    }
-    final Matcher matcher = cacheMatcher(host, RDS_DNS_PATTERNS);
-    final String group = getRegexGroup(matcher, DNS_GROUP);
-    if (group != null) {
-      cachedDnsPatterns.put(host, group);
-    }
-    return group;
+    return getRdsDnsMatch(host).dns;
   }
 
   public static void clearCache() {
-    cachedPatterns.clear();
-    cachedDnsPatterns.clear();
+    rdsDnsMatches.clear();
+    rdsProxyEndpointMatches.clear();
+    rdsDnsMisses.clear();
+    rdsProxyEndpointMisses.clear();
   }
 
   public static void setPrepareHostFunc(final Function<String, String> func) {
@@ -663,5 +688,29 @@ public class RdsUtils {
     }
     final String preparedHost = func.apply(host);
     return preparedHost == null ? host : preparedHost;
+  }
+
+  /** The named groups of the first pattern in a list that matched a host, or NO_MATCH if none did. */
+  private static final class HostMatch {
+    static final HostMatch NO_MATCH = new HostMatch(null, null, null, null, false);
+
+    final @Nullable String instance;
+    final @Nullable String dns;
+    final @Nullable String domain;
+    final @Nullable String region;
+    final boolean dataGroup;
+
+    HostMatch(
+        final @Nullable String instance,
+        final @Nullable String dns,
+        final @Nullable String domain,
+        final @Nullable String region,
+        final boolean dataGroup) {
+      this.instance = instance;
+      this.dns = dns;
+      this.domain = domain;
+      this.region = region;
+      this.dataGroup = dataGroup;
+    }
   }
 }

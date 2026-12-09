@@ -18,6 +18,7 @@ package software.amazon.jdbc.util;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -45,6 +46,16 @@ public class RdsUtilsTests {
       "custom-test-name.cluster-custom-XYZ.us-east-2.rds.amazonaws.com";
   private static final String usEastRegionLimitlessDbShardGroup =
       "database-test-name.shardgrp-XYZ.us-east-2.rds.amazonaws.com";
+  private static final String usEastRegionProxyMixedCase =
+      "proxy-test-name.PROXY-XYZ.us-east-2.rds.amazonaws.com";
+  private static final String usEastRegionCustomDomainMixedCase =
+      "custom-test-name.CLUSTER-CUSTOM-XYZ.us-east-2.rds.amazonaws.com";
+  private static final String usEastRegionProxyEndpointMixedCase =
+      "endpoint-test-name.ENDPOINT.PROXY-XYZ.us-east-2.rds.amazonaws.com";
+  private static final String chinaRegionProxyEndpoint =
+      "endpoint-test-name.endpoint.proxy-XYZ.rds.cn-northwest-1.amazonaws.com.cn";
+  private static final String oldChinaRegionProxyEndpoint =
+      "endpoint-test-name.endpoint.proxy-XYZ.cn-northwest-1.rds.amazonaws.com.cn";
 
   private static final String euRedshift =
       "redshift-test-name.XYZ.eusc-de-east-1.rds.amazonaws.eu";
@@ -644,6 +655,64 @@ public class RdsUtilsTests {
   }
 
   @Test
+  public void testIsRdsProxyEndpointDnsForChinaRegions() {
+    assertTrue(target.isRdsProxyEndpointDns(chinaRegionProxyEndpoint));
+    assertTrue(target.isRdsProxyEndpointDns(oldChinaRegionProxyEndpoint));
+  }
+
+  @Test
+  public void testMixedCaseProxyEndpointDns() {
+    assertTrue(target.isRdsProxyEndpointDns(usEastRegionProxyEndpointMixedCase));
+  }
+
+  @Test
+  public void testIsRdsProxyEndpointDnsAfterIsRdsDns() {
+    target.isRdsDns(usEastRegionCluster);
+    assertFalse(target.isRdsProxyEndpointDns(usEastRegionCluster));
+  }
+
+  @Test
+  public void testGetRdsClusterIdAfterIsRdsProxyEndpointDns() {
+    final String clusterId = target.getRdsClusterId(usEastRegionProxyEndpoint);
+    assertNotNull(clusterId);
+    RdsUtils.clearCache();
+
+    target.isRdsProxyEndpointDns(usEastRegionProxyEndpoint);
+    assertEquals(clusterId, target.getRdsClusterId(usEastRegionProxyEndpoint));
+  }
+
+  @Test
+  public void testIdentifyRdsTypeForProxyEndpointAfterIsRdsProxyEndpointDns() {
+    final RdsUrlType type = target.identifyRdsType(usEastRegionProxyEndpoint);
+    RdsUtils.clearCache();
+
+    target.isRdsProxyEndpointDns(usEastRegionProxyEndpoint);
+    assertEquals(type, target.identifyRdsType(usEastRegionProxyEndpoint));
+  }
+
+  @Test
+  public void testRepeatedLookupsForHostsThatMatchNothing() {
+    final String nonRdsHost = "my-database.example.com";
+    for (int i = 0; i < 2; i++) {
+      assertEquals(RdsUrlType.OTHER, target.identifyRdsType(nonRdsHost));
+      assertNull(target.getRdsRegion(nonRdsHost));
+      assertEquals("us-east-2", target.getRdsRegion(usEastRegionElbUrl));
+    }
+  }
+
+  @Test
+  public void testMixedCaseProxyDns() {
+    assertTrue(target.isRdsProxyDns(usEastRegionProxyMixedCase));
+    assertEquals(RdsUrlType.RDS_PROXY, target.identifyRdsType(usEastRegionProxyMixedCase));
+  }
+
+  @Test
+  public void testMixedCaseCustomClusterDns() {
+    assertTrue(target.isRdsCustomClusterDns(usEastRegionCustomDomainMixedCase));
+    assertEquals(RdsUrlType.RDS_CUSTOM_CLUSTER, target.identifyRdsType(usEastRegionCustomDomainMixedCase));
+  }
+
+  @Test
   public void testBrokenPathsHostPattern() {
     final String incorrectChinaHostPattern = "?.rds.cn-northwest-1.rds.amazonaws.com.cn";
     assertEquals(incorrectChinaHostPattern, target.getRdsInstanceHostPattern(extraRdsChinaPath));
@@ -851,5 +920,18 @@ public class RdsUtilsTests {
     assertEquals("?", target.getRdsInstanceHostPattern(usEastRegionCluster + prefix));
     assertNull(target.getRdsRegion(usEastRegionCluster + prefix));
     assertEquals(RdsUrlType.OTHER, target.identifyRdsType(usEastRegionCluster + prefix));
+  }
+
+  @Test
+  public void testCachedMissesAreBounded() {
+    for (int i = 0; i < RdsUtils.MAX_CACHED_MISSES + 10; i++) {
+      assertFalse(target.isRdsDns("host-" + i + ".example.com"));
+      assertFalse(target.isRdsProxyEndpointDns("host-" + i + ".endpoint.example.com"));
+    }
+
+    assertEquals(RdsUtils.MAX_CACHED_MISSES, RdsUtils.rdsDnsMisses.size());
+    assertEquals(RdsUtils.MAX_CACHED_MISSES, RdsUtils.rdsProxyEndpointMisses.size());
+    assertFalse(target.isRdsDns("host-after-limit.example.com"));
+    assertTrue(target.isRdsDns(usEastRegionCluster));
   }
 }
