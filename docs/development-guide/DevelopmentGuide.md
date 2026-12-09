@@ -2,6 +2,7 @@
 
 ### Setup
 Make sure you have Amazon Corretto 8+ or Java 8+ installed.
+The build also compiles multi-release sources with Java 11 and Java 17 toolchains. If those JDKs are not installed, Gradle downloads them automatically.
 
 Clone the AWS Advanced JDBC Wrapper repository:
 
@@ -57,6 +58,8 @@ The AWS Advanced JDBC Wrapper repository also contains additional integration te
 The AWS Advanced JDBC Wrapper has been manually verified to work with database tools such as DBeaver.
 
 ### Performance Tests
+
+> **Note:** The benchmark results and charts below were measured in 2022 and 2023, with wrapper code up to version 2.0.0 and the original `failover` and `efm` plugins. They have not been re-measured with `failover2`, `efm2` or `efm3`. Some benchmark labels refer to plugin codes that no longer exist, such as `auroraHostList` and `internalConnectionPool`.
 
 The JDBC Wrapper has 2 types of performance tests:
 - benchmarks measuring the AWS Advanced JDBC Wrapper's overhead when executing simple JDBC methods using the JMH microbenchmark framework

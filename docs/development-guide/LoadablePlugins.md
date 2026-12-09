@@ -60,7 +60,10 @@ Plugins can also subscribe to the following pipelines:
 | [Host list provider pipeline](./Pipelines.md#host-list-provider-pipeline)                           |        initHostProvider        |
 | [Connect pipeline](./Pipelines.md#connect-pipeline)                                                 |            connect             |
 | [Connection changed notification pipeline](./Pipelines.md#connection-changed-notification-pipeline) |    notifyConnectionChanged     |
-| [Node list changed notification pipeline](./Pipelines.md#node-list-changed-notification-pipeline)   |     notifyNodeListChanged      |                                                                      
+| [Node list changed notification pipeline](./Pipelines.md#node-list-changed-notification-pipeline)   |     notifyNodeListChanged      |
+| [Force connect pipeline](./Pipelines.md#force-connect-pipeline)                                     |          forceConnect          |
+| [Accepts strategy pipeline](./Pipelines.md#accepts-strategy-pipeline)                               |        acceptsStrategy         |
+| [Get HostSpec by strategy pipeline](./Pipelines.md#get-hostspec-by-strategy-pipeline)               |     getHostSpecByStrategy      |
 
 ### Tips on Creating a Custom Plugin
 
@@ -68,7 +71,7 @@ A custom plugin can subscribe to all JDBC methods being executed, which means it
 We recommend that you be aware of the performance impact of subscribing and performing demanding tasks for every JDBC method.
 
 ### Register the Custom Plugin
-The `DriverConfigurationProfileBuilder` manages the plugin profiles.
+The `ConfigurationProfileBuilder` manages the plugin profiles.
 Implement a class which implements `ConnectionPluginFactory` for your custom plugin and then 
 register a new custom plugin, by calling `ConfigurationProfileBuilder.buildAndSet()` as follows:
 
@@ -81,10 +84,13 @@ ConfigurationProfileBuilder.get()
 In order to use the plugin to open a connection you must provide the custom profile name into the `wrapperProfileName` configuration parameter
 
 ```java
-Properties props = ConnectionStringHelper.getDefaultProperties();
+Properties props = new Properties();
+props.setProperty(PropertyDefinition.USER.name, "<username>");
+props.setProperty(PropertyDefinition.PASSWORD.name, "<password>");
 props.setProperty(PropertyDefinition.PROFILE_NAME.name, "customPluginProfile");
 
-Connection conn = DriverManager.getConnection(ConnectionStringHelper.getWrapperUrl(), props);
+Connection conn = DriverManager.getConnection(
+    "jdbc:aws-wrapper:postgresql://db-identifier.cluster-XYZ.us-east-2.rds.amazonaws.com:5432/postgres", props);
 ```
 ## What is Not Allowed in Plugins
 
@@ -181,7 +187,7 @@ public class GoodExample extends AbstractConnectionPlugin {
     public Connection connect(String driverProtocol, HostSpec hostSpec, Properties props, boolean isInitialConnection,
             JdbcCallable<Connection, SQLException> connectFunc) throws SQLException {
         if (PropertyDefinition.USER.getString(props) == null) {
-            PropertyDefinition.TARGET_DRIVER_USER_PROPERTY_NAME.set(props, "defaultUser");
+            PropertyDefinition.USER.set(props, "defaultUser");
         }
 
         // Call the pipeline lambda to connect.
