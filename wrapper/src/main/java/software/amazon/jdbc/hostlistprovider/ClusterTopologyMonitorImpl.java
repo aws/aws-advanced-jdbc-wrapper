@@ -295,7 +295,7 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
   protected void throwIfFatalError() throws SQLException {
     final SQLException fatal = this.fatalError.get();
     if (fatal != null) {
-      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, fatal.getMessage(), fatal.getSQLState(), fatal);
+      throw new FatalTopologyException(fatal.getMessage(), fatal.getSQLState(), fatal);
     }
   }
 
