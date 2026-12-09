@@ -109,6 +109,18 @@ See [Compatibility](./docs/using-the-jdbc-driver/Compatibility.md) for compatibi
 
 Visit [Using Plain RDS](./docs/using-the-jdbc-driver/UsingTheJdbcDriver.md#using-the-aws-advanced-jdbc-wrapper-with-plain-rds-databases) for more details.
 
+### Aurora DB Cluster Groups and Aurora Data Groups (preview)
+
+As of version 4.8.0, the driver recognizes the endpoints of [DB cluster groups for Aurora](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/databaseclustergroups.html) and [Aurora data groups](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-data-groups.html). Both features are in preview.
+
+Neither endpoint leads to a fixed set of database instances. A DB cluster group routing endpoint leads to an AWS-managed routing layer that sends each statement to the member cluster that holds the data. A data group endpoint follows its data group when the data group moves to another DB cluster.
+
+Plugins that depend on the cluster topology, such as failover, enhanced failure monitoring, read/write splitting, Blue/Green and the initial connection strategy, are not compatible with either endpoint. Set `wrapperPlugins` explicitly when you connect to one, because the default plugins are topology-based.
+
+The routing layer closes every connection 12 hours after it opens. The [Connection Lifetime Plugin](./docs/using-the-jdbc-driver/using-plugins/UsingTheConnectionLifetimePlugin.md) retires connections before that limit. IAM database authentication is not available yet at the routing endpoint; see [IAM Authentication Plugin](./docs/using-the-jdbc-driver/using-plugins/UsingTheIamAuthenticationPlugin.md#aurora-db-cluster-groups).
+
+See [Database URL type compatibility](./docs/using-the-jdbc-driver/CompatibilityEndpoints.md) for each plugin.
+
 ## Getting Started
 For more information on how to download the AWS Advanced JDBC Wrapper, minimum requirements to use it,
 and how to integrate it within your project and with your JDBC driver of choice, please visit the
@@ -378,9 +390,7 @@ Please note that Aurora Global Database and RDS Multi-AZ clusters with Blue/Gree
 
 #### Aurora Data Groups and DB Cluster Groups
 
-[Aurora data groups](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-data-groups.html) and [database cluster groups for Aurora](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/databaseclustergroups.html) are in preview. Their endpoints do not lead to a fixed set of database instances. A data group endpoint follows its data group when the data group moves to another DB cluster, and a DB cluster group routing endpoint leads to an AWS-managed routing layer that sends each statement to the member cluster that holds the data.
-
-Plugins that depend on the cluster topology, such as failover, enhanced failure monitoring, read/write splitting, Blue/Green and the initial connection strategy, are not compatible with either endpoint. Set `wrapperPlugins` explicitly when you connect to one, because the default plugins are topology-based. See [Database URL type compatibility](./docs/using-the-jdbc-driver/CompatibilityEndpoints.md).
+Topology-based plugins are not compatible with these endpoints. See [Aurora DB Cluster Groups and Aurora Data Groups](#aurora-db-cluster-groups-and-aurora-data-groups-preview).
 
 ## Examples
 

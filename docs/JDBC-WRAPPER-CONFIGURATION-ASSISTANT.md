@@ -1304,6 +1304,22 @@ Overrides the value returned by `DatabaseMetaData.getDriverName()`. Useful for c
 
 Internal utilities for development. Generally not used in production. No documented user-facing parameters.
 
+### 5.28 `connectionLifetime`: Connection Lifetime (universal)
+
+Limits how long the wrapper uses a physical connection. When an expired connection is about to make a network-bound JDBC call, the plugin closes it or reconnects through the host the application supplied. Available since 4.7.0.
+
+- **Main use case:** Aurora DB cluster group routing endpoints, which close every connection after 12 hours (§13.6).
+- **Prefer a pool maximum lifetime when one exists.** The plugin gives every connection the same lifetime without jitter, so connections opened together expire together. HikariCP's `maxLifetime` adds jitter.
+
+**Parameters:**
+
+| Name | Default | Description |
+|---|---|---|
+| `connectionLifetimeMs` | (none) | Maximum physical connection lifetime in milliseconds. Minimum `1`. **Required.** |
+| `connectionLifetimeAction` | `reconnect` | `reconnect` or `close`, ignoring letter case. |
+
+See [Using the Connection Lifetime Plugin](./using-the-jdbc-driver/using-plugins/UsingTheConnectionLifetimePlugin.md).
+
 
 ---
 
@@ -1635,6 +1651,8 @@ For each plugin, here are the allowed endpoint types:
 - **`limitless`** — Limitless DB Shard Group endpoint, IP, custom domain.
 - **`bg`** — Aurora cluster writer/reader/custom endpoints, Aurora instance endpoints, RDS instance endpoints, RDS Proxy, IP. Not Aurora Global, RDS Multi-AZ DB Cluster, Limitless, or CNAMEs (custom domains).
 
+Aurora DB cluster group routing endpoints and Aurora data group endpoints (preview) are not covered by the list above. See §13.6.
+
 ### 10.4 Important pairings
 
 - **HikariCP + any failover plugin:** set `exception-override-class-name=software.amazon.jdbc.util.HikariCPSQLException` so HikariCP doesn't blacklist a connection that just experienced a (recoverable) failover.
@@ -1719,6 +1737,9 @@ Driver class: `software.amazon.jdbc.Driver`.
 | RDS Multi-AZ reader | `<cluster>.cluster-ro-<XYZ>.<region>.rds.amazonaws.com` | (same shape) |
 | RDS Proxy | `<proxy>.proxy-<XYZ>.<region>.rds.amazonaws.com` | `myproxy.proxy-abc.us-east-1.rds.amazonaws.com` |
 | Limitless shard group | `<sg>.shardgrp-<XYZ>.<region>.rds.amazonaws.com` | `myshards.shardgrp-abc.us-east-1.rds.amazonaws.com` |
+| Aurora DB cluster group routing (preview, §13.6) | `<cluster-group>.rw-<XYZ>.db-cluster-group.<region>.rds.amazonaws.com` | `mygroup.rw-abc.db-cluster-group.us-east-1.rds.amazonaws.com` |
+| Aurora data group writer (preview, §13.6) | `<data-group-endpoint>.<XYZ>.data-group.<region>.rds.amazonaws.com` | `mydata.abc.data-group.us-east-1.rds.amazonaws.com` |
+| Aurora data group reader (preview, §13.6) | `<data-group-endpoint>.ro-<XYZ>.data-group.<region>.rds.amazonaws.com` | `mydata.ro-abc.data-group.us-east-1.rds.amazonaws.com` |
 | IP / custom domain | n/a (set `clusterId` and `clusterInstanceHostPattern`) | — |
 
 ---
@@ -1779,6 +1800,19 @@ Use only the `limitless` plugin (plus auth and `efm2` if needed). Almost all oth
 - **No topology.** Don't include `auroraConnectionTracker`, `readWriteSplitting`, `gdbReadWriteSplitting`, `initialConnection`.
 - For RDS Multi-AZ Instance (2-instance) you may use `srw` (with `srwReadEndpoint`/`srwWriteEndpoint`) to split writes/reads.
 - For community DBs, omit Aurora-specific plugins entirely. Set `wrapperPlugins=` empty to disable everything except the default chain. EFM works against any TCP-reachable host.
+
+### 13.6 Aurora DB cluster groups and Aurora data groups (preview)
+
+Neither endpoint leads to a fixed set of database instances. A DB cluster group routing endpoint leads to an AWS-managed routing layer that sends each statement to the member cluster that holds the data. A data group endpoint follows its data group when the data group moves to another DB cluster.
+
+- **No topology plugins.** Don't include `failover`/`failover2`/`gdbFailover`, `efm`/`efm2`/`efm3`, `readWriteSplitting`/`gdbReadWriteSplitting`, `bg`, `initialConnection`, or `customEndpoint`. The default plugin list is topology-based, so always set `wrapperPlugins` explicitly.
+- **Routing endpoint auth:** IAM database authentication is not available yet, so `iam`, `okta` and `federatedAuth` cannot sign in. Router users sign in with a password, so use a static password, `awsSecretsManager` or `awsSecretsManager2`. To use IAM, connect directly to a member cluster.
+- **Routing endpoint connection age:** the routing layer closes every connection 12 hours after it opens. AWS recommends retiring connections well before that, for example after 30 minutes. Use the pool's maximum lifetime, or `connectionLifetime` (§5.28) when connections are held outside a pool or the pool has no maximum lifetime.
+- **Data group endpoint auth:** the driver parses the AWS region from the host name, so `iam`, `okta` and `federatedAuth` need no `iamRegion`.
+- **Data group moves** end every open session in the data group's databases. Reconnect through the data group endpoint.
+- **Failover or read splitting within one member cluster:** connect to that member cluster's own endpoints instead.
+
+Per-plugin details and the reasons are in [Database URL type compatibility](./using-the-jdbc-driver/CompatibilityEndpoints.md).
 
 ### 13.5 Blue/Green Deployment scope
 
@@ -2236,6 +2270,8 @@ Where do credentials come from?
 ```
 
 Pick **one**. They are mutually exclusive.
+
+At an Aurora DB cluster group routing endpoint, `iam`, `okta` and `federatedAuth` cannot sign in; use a password or Secrets Manager (§13.6).
 
 ### 17.5 Choosing reader host selection strategy
 
