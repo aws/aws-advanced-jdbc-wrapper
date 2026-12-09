@@ -7,7 +7,7 @@ The connection plugin manager has the following main functionalities:
 
 ## Load and Initialize Plugins
 
-The connection plugin manager initializes all plugins registered via either the `wrapperPlugins` or the `wrapperProfileNames` configuration parameters.
+The connection plugin manager initializes all plugins registered via either the `wrapperPlugins` or the `wrapperProfileName` configuration parameters.
 
 ## Initiate Pipelines
 

@@ -21,6 +21,7 @@ public class DialectCodes {
   public static final String AURORA_MYSQL = "aurora-mysql";
   public static final String RDS_MYSQL = "rds-mysql";
   public static final String MYSQL = "mysql";
+  public static final String AURORA_DB_CLUSTER_GROUP_MYSQL = "aurora-db-cluster-group-mysql";
   // https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/multi-az-db-clusters-concepts.html
   public static final String RDS_MULTI_AZ_MYSQL_CLUSTER = "rds-multi-az-mysql-cluster";
 
@@ -30,6 +31,7 @@ public class DialectCodes {
   // https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/multi-az-db-clusters-concepts.html
   public static final String RDS_MULTI_AZ_PG_CLUSTER = "rds-multi-az-pg-cluster";
   public static final String PG = "pg";
+  public static final String AURORA_DB_CLUSTER_GROUP_PG = "aurora-db-cluster-group-pg";
 
   public static final String MARIADB = "mariadb";
 

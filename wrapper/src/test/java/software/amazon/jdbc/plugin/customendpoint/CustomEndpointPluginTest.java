@@ -50,6 +50,7 @@ import software.amazon.jdbc.hostavailability.HostAvailabilityStrategy;
 import software.amazon.jdbc.hostavailability.SimpleHostAvailabilityStrategy;
 import software.amazon.jdbc.targetdriverdialect.TargetDriverDialect;
 import software.amazon.jdbc.util.FullServicesContainer;
+import software.amazon.jdbc.util.RdsUtils;
 import software.amazon.jdbc.util.monitoring.MonitorService;
 import software.amazon.jdbc.util.telemetry.TelemetryCounter;
 import software.amazon.jdbc.util.telemetry.TelemetryFactory;
@@ -122,6 +123,38 @@ public class CustomEndpointPluginTest {
 
     verify(spyPlugin, times(1)).createMonitorIfAbsent(eq(props));
     verify(mockConnectFunc, times(1)).call();
+  }
+
+  @Test
+  public void testConnect_upperCaseHostUsesLowerCaseEndpointIdAndRegion() throws SQLException {
+    final HostSpec upperCaseHost =
+        hostSpecBuilder.host("CUSTOM.CLUSTER-CUSTOM-XYZ.US-EAST-1.RDS.AMAZONAWS.COM").build();
+    CustomEndpointPlugin spyPlugin = getSpyPlugin();
+
+    spyPlugin.connect("", upperCaseHost, props, true, mockConnectFunc);
+
+    assertEquals("custom", spyPlugin.customEndpointId);
+    assertEquals(Region.US_EAST_1, spyPlugin.region);
+    verify(spyPlugin, times(1)).createMonitorIfAbsent(eq(props));
+    verify(mockConnectFunc, times(1)).call();
+  }
+
+  @Test
+  public void testConnect_prepareHostFuncReceivesHostAsGiven() throws SQLException {
+    final HostSpec suffixedHost =
+        hostSpecBuilder.host("CUSTOM.CLUSTER-CUSTOM-XYZ.US-EAST-1.RDS.AMAZONAWS.COM.Proxied").build();
+    RdsUtils.setPrepareHostFunc(
+        h -> h.endsWith(".Proxied") ? h.substring(0, h.length() - ".Proxied".length()) : h);
+    try {
+      CustomEndpointPlugin spyPlugin = getSpyPlugin();
+
+      spyPlugin.connect("", suffixedHost, props, true, mockConnectFunc);
+
+      assertEquals("custom", spyPlugin.customEndpointId);
+      assertEquals(Region.US_EAST_1, spyPlugin.region);
+    } finally {
+      RdsUtils.resetPrepareHostFunc();
+    }
   }
 
   @Test

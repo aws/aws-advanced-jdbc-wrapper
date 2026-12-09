@@ -1,5 +1,7 @@
 # Plugin Pipeline Performance Results
 
+> **Note:** These results were measured in 2023, with wrapper code up to version 2.0.0 and the original `failover` and `efm` plugins. They have not been re-measured with `failover2`, `efm2` or `efm3`.
+
 ## Benchmarks
 | Benchmark                                                         | Score    | Error   | Units |
 |-------------------------------------------------------------------|----------|---------|-------|

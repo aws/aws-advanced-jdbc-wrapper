@@ -23,6 +23,7 @@ import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -198,17 +199,26 @@ public class CustomEndpointPlugin extends AbstractConnectionPlugin implements St
         Messages.get(
             "CustomEndpointPlugin.connectionRequestToCustomEndpoint", new Object[] {hostSpec.getUrl()}));
 
-    final String endpointId = this.rdsUtils.getRdsClusterId(customEndpointHostSpec.getHost());
+    // Host names are case-insensitive, but RdsUtils keeps the case of the host. RDS stores endpoint identifiers in
+    // lower case and the SDK only knows lower-case region ids, so lower-case both after parsing. The host itself is
+    // passed as given, because a function set with Driver.setPrepareHostFunc() may depend on its case.
+    final String host = customEndpointHostSpec.getHost();
+    final String endpointId = this.rdsUtils.getRdsClusterId(host);
     if (StringUtils.isNullOrEmpty(endpointId)) {
       throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR,
           Messages.get(
               "CustomEndpointPlugin.errorParsingEndpointIdentifier",
-              new Object[] {customEndpointHostSpec.getHost()}));
+              new Object[] {host}));
     }
-    this.customEndpointId = endpointId;
+    this.customEndpointId = endpointId.toLowerCase(Locale.ROOT);
 
-    final Region resolvedRegion =
-        regionUtils.getRegion(this.customEndpointHostSpec.getHost(), props, REGION_PROPERTY.name);
+    Region resolvedRegion = regionUtils.getRegion(props, REGION_PROPERTY.name);
+    if (resolvedRegion == null) {
+      final String hostRegion = this.rdsUtils.getRdsRegion(host);
+      if (hostRegion != null) {
+        resolvedRegion = regionUtils.getRegionFromRegionString(hostRegion.toLowerCase(Locale.ROOT));
+      }
+    }
     if (resolvedRegion == null) {
       throw SqlExceptionFactory.create(SqlState.INVALID_ATTRIBUTE_VALUE,
           Messages.get(

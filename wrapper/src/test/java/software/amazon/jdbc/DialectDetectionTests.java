@@ -49,6 +49,8 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import software.amazon.jdbc.dialect.AuroraDbClusterGroupMysqlDialect;
+import software.amazon.jdbc.dialect.AuroraDbClusterGroupPgDialect;
 import software.amazon.jdbc.dialect.AuroraMysqlDialect;
 import software.amazon.jdbc.dialect.AuroraPgDialect;
 import software.amazon.jdbc.dialect.Dialect;
@@ -78,6 +80,8 @@ public class DialectDetectionTests {
   private static final String LOCALHOST = "localhost";
   private static final String RDS_DATABASE = "database-1.xyz.us-east-2.rds.amazonaws.com";
   private static final String RDS_AURORA_DATABASE = "database-2.cluster-xyz.us-east-2.rds.amazonaws.com";
+  private static final String CLUSTER_GROUP_WRITER = "group-1.rw-xyz.db-cluster-group.us-east-2.rds.amazonaws.com";
+  private static final String CLUSTER_GROUP_READER = "group-1.ro-xyz.db-cluster-group.us-east-2.rds.amazonaws.com";
   private static final String MYSQL_PROTOCOL = "jdbc:mysql://";
   private static final String PG_PROTOCOL = "jdbc:postgresql://";
   private static final String MARIA_PROTOCOL = "jdbc:mariadb://";
@@ -155,6 +159,10 @@ public class DialectDetectionTests {
         Arguments.of(PG_PROTOCOL, LOCALHOST, PgDialect.class),
         Arguments.of(PG_PROTOCOL, RDS_DATABASE, RdsPgDialect.class),
         Arguments.of(PG_PROTOCOL, RDS_AURORA_DATABASE, AuroraPgDialect.class),
+        Arguments.of(MYSQL_PROTOCOL, CLUSTER_GROUP_WRITER, AuroraDbClusterGroupMysqlDialect.class),
+        Arguments.of(MYSQL_PROTOCOL, CLUSTER_GROUP_READER, AuroraDbClusterGroupMysqlDialect.class),
+        Arguments.of(PG_PROTOCOL, CLUSTER_GROUP_WRITER, AuroraDbClusterGroupPgDialect.class),
+        Arguments.of(PG_PROTOCOL, CLUSTER_GROUP_READER, AuroraDbClusterGroupPgDialect.class),
         Arguments.of(MARIA_PROTOCOL, LOCALHOST, MariaDbDialect.class),
         Arguments.of(MARIA_PROTOCOL, RDS_DATABASE, MariaDbDialect.class),
         Arguments.of(MARIA_PROTOCOL, RDS_AURORA_DATABASE, MariaDbDialect.class)
@@ -223,6 +231,36 @@ public class DialectDetectionTests {
         Arguments.of(RDS_AURORA_DATABASE, PgServer.MULTI_AZ_CLUSTER, MultiAzClusterPgDialect.class, 2),
         Arguments.of(RDS_AURORA_DATABASE, PgServer.RDS, RdsPgDialect.class, 2)
     );
+  }
+
+  // --- DB cluster group routing endpoints ---
+
+  // The router forwards statements on a mapped database to a member cluster, so a fingerprint would
+  // describe the member, not the router. The endpoint keeps its cluster group dialect and is not queried.
+  @ParameterizedTest(name = "{0} + {1}")
+  @MethodSource("getClusterGroupArguments")
+  void testClusterGroupDialectIsNotUpdated(String protocol, String host, Class<?> expectedDialect) throws SQLException {
+    if (protocol.equals(PG_PROTOCOL)) {
+      stubPgServer(PgServer.AURORA);
+    } else {
+      stubMysqlServer(MysqlServer.AURORA);
+    }
+
+    final PluginServiceImpl target = getPluginService(host, protocol);
+    target.updateDialect(mockConnection);
+
+    assertEquals(expectedDialect, target.dialect.getClass());
+    assertTrue(target.isDialectConfirmed());
+    assertTrue(target.dialect.getDialectUpdateCandidates().isEmpty());
+    verify(mockStatement, never()).executeQuery(anyString());
+  }
+
+  static Stream<Arguments> getClusterGroupArguments() {
+    return Stream.of(
+        Arguments.of(MYSQL_PROTOCOL, CLUSTER_GROUP_WRITER, AuroraDbClusterGroupMysqlDialect.class),
+        Arguments.of(MYSQL_PROTOCOL, CLUSTER_GROUP_READER, AuroraDbClusterGroupMysqlDialect.class),
+        Arguments.of(PG_PROTOCOL, CLUSTER_GROUP_WRITER, AuroraDbClusterGroupPgDialect.class),
+        Arguments.of(PG_PROTOCOL, CLUSTER_GROUP_READER, AuroraDbClusterGroupPgDialect.class));
   }
 
   // --- Unknown protocol ---
