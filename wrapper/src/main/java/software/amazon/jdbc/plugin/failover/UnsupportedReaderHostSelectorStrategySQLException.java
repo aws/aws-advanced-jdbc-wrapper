@@ -16,9 +16,10 @@
 
 package software.amazon.jdbc.plugin.failover;
 
+import java.sql.SQLException;
 import software.amazon.jdbc.util.SqlState;
 
-public class UnsupportedReaderHostSelectorStrategySQLException extends FailoverSQLException {
+public class UnsupportedReaderHostSelectorStrategySQLException extends SQLException {
 
   public UnsupportedReaderHostSelectorStrategySQLException(final String message) {
     super(message, SqlState.INVALID_ATTRIBUTE_VALUE.getState());

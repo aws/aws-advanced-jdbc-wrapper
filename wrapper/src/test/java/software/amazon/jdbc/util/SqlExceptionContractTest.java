@@ -116,6 +116,9 @@ class SqlExceptionContractTest {
     final UnsupportedReaderHostSelectorStrategySQLException withCause =
         new UnsupportedReaderHostSelectorStrategySQLException("unsupported strategy", cause);
 
+    assertEquals(
+        SQLException.class,
+        UnsupportedReaderHostSelectorStrategySQLException.class.getSuperclass());
     assertEquals("HY024", withoutCause.getSQLState());
     assertEquals("HY024", withCause.getSQLState());
     assertSame(cause, withCause.getCause());

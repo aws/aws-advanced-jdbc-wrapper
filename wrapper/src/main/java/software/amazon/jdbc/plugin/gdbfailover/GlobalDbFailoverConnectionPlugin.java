@@ -35,7 +35,6 @@ import software.amazon.jdbc.HostRole;
 import software.amazon.jdbc.HostSpec;
 import software.amazon.jdbc.PropertyDefinition;
 import software.amazon.jdbc.plugin.failover.FailoverFailedSQLException;
-import software.amazon.jdbc.plugin.failover.FailoverSQLException;
 import software.amazon.jdbc.plugin.failover.FailoverSuccessSQLException;
 import software.amazon.jdbc.plugin.failover.UnsupportedReaderHostSelectorStrategySQLException;
 import software.amazon.jdbc.plugin.failover.XaFailoverNotSupportedSQLException;
@@ -502,8 +501,7 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
   }
 
   /**
-   * The failover exception for an unsupported reader strategy. It stays a {@link FailoverSQLException}, so the
-   * plugins that clean up after a failover still do, and carries SQLState HY024.
+   * The configuration exception for an unsupported reader strategy, with SQLState HY024.
    */
   private UnsupportedReaderHostSelectorStrategySQLException unsupportedReaderStrategyException() {
     final String message = Messages.get(
