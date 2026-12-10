@@ -20,6 +20,8 @@ This plugin requires the following runtime dependencies to be registered separat
   - org.apache.commons:commons-pool2 version 2.11.1 and newer
   - io.valkey:valkey-glide version 2.3.0 and newer
 
+If you repackage the wrapper into a shaded or fat JAR, keep `Multi-Release: true` in its manifest. On Java 9 and later, the plugin reads cached entries through a Java 9-specific class in `META-INF/versions/9`. Without that manifest entry, reading a cached entry fails with `NoClassDefFoundError: sun/misc/ObjectInputFilter`.
+
 ## Using the Remote Query Cache Plugin
 
 The Remote Query Cache Plugin is not loaded by default. To load the plugin, include it in the `wrapperPlugins` connection parameter before creating the connection and running queries.
@@ -88,6 +90,7 @@ tenant's pool must serve only that tenant. This approach does not depend on
 | `cacheName`                         | 3.3.0 | String  |    No    | Explicit cache name for ElastiCache IAM authentication.                                                                                                                                                                                                     | `null`        |
 | `cacheIamRegion`                    | 3.3.0 | String  |    No    | AWS region for ElastiCache IAM authentication.                                                                                                                                                                                                              | `null`        |
 | `cacheMaxQuerySize`                 | 3.3.0 | Integer |    No    | The max length of the query for remote caching.                                                                                                                                                                                                             | `16384`       |
+| `cacheDeserializationMaxDepth`      | 4.8.0 | Integer |    No    | Maximum object graph depth allowed when deserializing a cached value. Each nested object or array adds one level. Increase it only for a legitimate deeper custom value; larger values weaken protection against stack exhaustion.                         | `20`          |
 | `cacheEnableDatabaseMultiTenancy`   | 4.5.0 | Boolean |    No    | Adds supported PostgreSQL role/search-path state or MySQL/MariaDB account/role/database state to cache keys as best-effort hardening. Not a security boundary. | `false` |
 | `cacheConnectionTimeoutMs`          | 3.3.0 | Integer |    No    | Cache connection request timeout duration in milliseconds.                                                                                                                                                                                                  | `2000`        |
 | `cacheConnectionPoolSize`           | 3.3.0 | Integer |    No    | Cache connection pool size.                                                                                                                                                                                                                                 | `20`          |

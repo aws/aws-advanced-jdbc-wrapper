@@ -20,14 +20,18 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InvalidClassException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.io.ObjectStreamClass;
+import java.io.ObjectStreamConstants;
+import java.io.OutputStream;
 import java.io.Reader;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.net.MalformedURLException;
 import java.net.URL;
+import java.nio.ByteBuffer;
 import java.sql.Array;
 import java.sql.Blob;
 import java.sql.Clob;
@@ -54,7 +58,6 @@ import java.time.temporal.Temporal;
 import java.time.temporal.TemporalAmount;
 import java.util.ArrayList;
 import java.util.Calendar;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -106,34 +109,48 @@ public class CachedResultSet implements ResultSet {
       checkColumnIndex(columnIndex);
       // De-serialize the data object from raw bytes if needed.
       if (rowData[columnIndex - 1] == null && rawData[columnIndex - 1] != null) {
-        try (ByteArrayInputStream bis = new ByteArrayInputStream(rawData[columnIndex - 1]);
-             ObjectInputStream ois = new SafeObjectInputStream(bis, this.config)) {
-          Object inflated = ois.readObject();
-          // Inject the per-connection config so getSource(...) sees the correct opt-in state.
-          // The field on CachedSQLXML is transient, so any value present in the cache bytes
-          // was already reset to the safe default during readObject().
-          // Note: injection covers top-level CachedSQLXML column values only. A CachedSQLXML
-          // nested inside another value (e.g. inside a collection) would retain the STRICT
-          // fallback, but no JDBC driver returns SQLXML nested inside another value from
-          // ResultSet.getObject(), so this path is not currently reachable in practice.
-          if (inflated instanceof CachedSQLXML) {
-            ((CachedSQLXML) inflated).setDeserializationConfig(this.config);
-          }
-          rowData[columnIndex - 1] = inflated;
-          rawData[columnIndex - 1] = null;
-        } catch (ClassNotFoundException e) {
-          throw SqlExceptionFactory.create(
-              SqlState.GENERAL_ERROR,
-              Messages.get("CachedResultSet.classNotFoundDeserialize", new Object[] {columnIndex}),
-              e);
-        } catch (IOException e) {
-          throw SqlExceptionFactory.create(
-              SqlState.GENERAL_ERROR,
-              Messages.get("CachedResultSet.ioExceptionDeserialize", new Object[] {columnIndex}),
-              e);
-        }
+        rowData[columnIndex - 1] = deserializeCell(rawData[columnIndex - 1], columnIndex, this.config);
+        rawData[columnIndex - 1] = null;
       }
       return rowData[columnIndex - 1];
+    }
+  }
+
+  // Deserializes one cell value, limiting its arrays to the cell's length.
+  private static @Nullable Object deserializeCell(
+      final byte[] raw, final int columnIndex, final CacheDeserializationConfig config) throws SQLException {
+    try (ByteArrayInputStream bis = new ByteArrayInputStream(raw);
+         ObjectInputStream ois = new SafeObjectInputStream(bis, config)) {
+      ArrayLengthLimit.install(ois, raw.length, config.getMaxDepth());
+      // Unshared: nothing inside the value may refer back to the value itself.
+      Object inflated = ois.readUnshared();
+      // Inject the per-connection config so getSource(...) sees the correct opt-in state.
+      // The field on CachedSQLXML is transient, so any value present in the cache bytes
+      // was already reset to the safe default during readObject().
+      // Note: injection covers top-level CachedSQLXML column values only. A CachedSQLXML
+      // nested inside another value (e.g. inside a collection) would retain the STRICT
+      // fallback, but no JDBC driver returns SQLXML nested inside another value from
+      // ResultSet.getObject(), so this path is not currently reachable in practice.
+      if (inflated instanceof CachedSQLXML) {
+        ((CachedSQLXML) inflated).setDeserializationConfig(config);
+      }
+      return inflated;
+    } catch (ClassNotFoundException e) {
+      throw SqlExceptionFactory.create(
+          SqlState.GENERAL_ERROR,
+          Messages.get("CachedResultSet.classNotFoundDeserialize", new Object[]{columnIndex}),
+          e);
+    } catch (IOException e) {
+      throw SqlExceptionFactory.create(
+          SqlState.GENERAL_ERROR,
+          Messages.get("CachedResultSet.ioExceptionDeserialize", new Object[]{columnIndex}),
+          e);
+    } catch (RuntimeException | StackOverflowError | LinkageError e) {
+      // A value's own readObject or hashCode can fail, for example a set that contains itself.
+      throw SqlExceptionFactory.create(
+          SqlState.GENERAL_ERROR,
+          Messages.get("CachedResultSet.invalidCellValue", new Object[]{columnIndex}),
+          e);
     }
   }
 
@@ -169,6 +186,23 @@ public class CachedResultSet implements ResultSet {
       // from an untrusted cache. Prefer java.net.URI. URL deserialization can be re-enabled
       // per-connection via the cacheAllowUrl plugin property.
       allowed.add("java.net.URI");
+      // Collections whose readObject sizes its backing array through the serialization filter.
+      // Node-based types such as LinkedList and TreeSet allocate a node per element, even per
+      // one-byte null, so they are not accepted.
+      allowed.add("java.util.ArrayList");
+      allowed.add("java.util.HashMap");
+      allowed.add("java.util.LinkedHashMap");
+      allowed.add("java.util.HashSet");
+      allowed.add("java.util.LinkedHashSet");
+      // Read-only and empty views, which some drivers return (Trino's MAP and ARRAY, ClickHouse's empty Map).
+      // A view's wrapped collection is checked on its own.
+      allowed.add("java.util.Collections$UnmodifiableCollection");
+      allowed.add("java.util.Collections$UnmodifiableList");
+      allowed.add("java.util.Collections$UnmodifiableSet");
+      allowed.add("java.util.Collections$UnmodifiableMap");
+      allowed.add("java.util.Collections$EmptyList");
+      allowed.add("java.util.Collections$EmptySet");
+      allowed.add("java.util.Collections$EmptyMap");
       // Package-private JVM serialization proxy for java.time types; cannot be referenced by class literal
       allowed.add("java.time.Ser");
 
@@ -217,17 +251,7 @@ public class CachedResultSet implements ResultSet {
       // constructed object in some implementations.
       if (className.startsWith("java.") || className.startsWith("javax.")) {
         Class<?> cls = super.resolveClass(desc);
-        // Supported data types for deserialization. To support additional JDBC types
-        // (e.g. CLOB, BLOB, Array), add the corresponding base class or interface here.
-        if (Number.class.isAssignableFrom(cls)
-            || Collection.class.isAssignableFrom(cls)
-            || Map.class.isAssignableFrom(cls)
-            || java.util.Date.class.isAssignableFrom(cls)
-            || RowId.class.isAssignableFrom(cls)
-            || SQLXML.class.isAssignableFrom(cls)
-            || Temporal.class.isAssignableFrom(cls)
-            || TemporalAmount.class.isAssignableFrom(cls)
-            || ZoneId.class.isAssignableFrom(cls)) {
+        if (isSupportedJavaType(cls)) {
           return cls;
         }
       }
@@ -243,12 +267,43 @@ public class CachedResultSet implements ResultSet {
       }
       // Allow user-registered third-party classes and packages (via Driver.skipWrappingForType
       // or Driver.skipWrappingForPackage). See security note in UsingTheJdbcDriver.md.
-      if (WrapperUtils.skipWrappingForClasses.stream().anyMatch(c -> c.getName().equals(className))
-          || WrapperUtils.skipWrappingForPackages.stream().anyMatch(p -> className.startsWith(p + "."))) {
+      if (isRegisteredByUser(className)) {
         return super.resolveClass(desc);
       }
       throw new ClassNotFoundException(
           Messages.get("CachedResultSet.blockedDeserialization", new Object[]{className}));
+    }
+
+    // Supported data types for deserialization. To support additional JDBC types
+    // (e.g. CLOB, BLOB, Array), add the corresponding base class or interface here.
+    private static boolean isSupportedJavaType(final Class<?> cls) {
+      return Number.class.isAssignableFrom(cls)
+          || java.util.Date.class.isAssignableFrom(cls)
+          || RowId.class.isAssignableFrom(cls)
+          || SQLXML.class.isAssignableFrom(cls)
+          || Temporal.class.isAssignableFrom(cls)
+          || TemporalAmount.class.isAssignableFrom(cls)
+          || ZoneId.class.isAssignableFrom(cls);
+    }
+
+    private static boolean isRegisteredByUser(final String className) {
+      return WrapperUtils.skipWrappingForClasses.stream().anyMatch(c -> c.getName().equals(className))
+          || WrapperUtils.skipWrappingForPackages.stream().anyMatch(p -> className.startsWith(p + "."));
+    }
+
+    // The same decision as resolveClass, for a class the writer already holds.
+    static boolean accepts(final Class<?> cls, final CacheDeserializationConfig config) {
+      final String className = cls.getName();
+      if (ALLOWED_CLASSES.contains(className)) {
+        return true;
+      }
+      if ((className.startsWith("java.") || className.startsWith("javax.")) && isSupportedJavaType(cls)) {
+        return true;
+      }
+      if ("java.net.URL".equals(className)) {
+        return config.isAllowUrl();
+      }
+      return isRegisteredByUser(className);
     }
 
     // Dynamic proxies are not a data type produced by any driver's ResultSet.getObject(), so they
@@ -262,7 +317,40 @@ public class CachedResultSet implements ResultSet {
     }
   }
 
+  // Writes one cell value and refuses any class the reader would reject, so such a result is not cached.
+  private static final class ReadableObjectOutputStream extends ObjectOutputStream {
+    private final CacheDeserializationConfig config;
+
+    ReadableObjectOutputStream(final OutputStream out, final CacheDeserializationConfig config) throws IOException {
+      super(out);
+      this.config = config;
+    }
+
+    @Override
+    protected void annotateClass(final Class<?> cl) throws IOException {
+      if (!SafeObjectInputStream.accepts(cl, this.config)) {
+        throw new InvalidClassException(cl.getName(), Messages.get("CachedResultSet.unreadableClass"));
+      }
+    }
+
+    @Override
+    protected void annotateProxyClass(final Class<?> cl) throws IOException {
+      throw new InvalidClassException(cl.getName(), Messages.get("CachedResultSet.unreadableClass"));
+    }
+  }
+
+  // The smallest cell the writer produces is a serialized null: the stream header and TC_NULL.
+  private static final int MIN_CELL_BYTES = 5;
+
+  // Rows of a result read from a live ResultSet. A result read from the cache stores its cells
+  // flat instead, so that an entry cannot make the reader allocate an object per row.
   protected ArrayList<CachedRow> rows;
+  private final boolean readFromCache;
+  // Row count of a result read from the cache or with no columns, which keep no CachedRow per row.
+  private final int countedRows;
+  // Values of a result read from the cache in row-major order, decoded when the entry is read.
+  private final @Nullable Object[] cells;
+  private final CacheDeserializationConfig config;
   protected int currentRow;
   protected boolean wasNullFlag;
   private final CachedResultSetMetaData metadata;
@@ -293,45 +381,72 @@ public class CachedResultSet implements ResultSet {
     rows = new ArrayList<>();
     this.columnNames = new HashMap<>();
     for (int i = 1; i <= numColumns; i++) {
-      this.columnNames.put(srcMetadata.getColumnLabel(i), i);
+      this.columnNames.putIfAbsent(srcMetadata.getColumnLabel(i), i);
     }
-    while (resultSet.next()) {
-      final CachedRow row = new CachedRow(numColumns, config);
-      for (int i = 1; i <= numColumns; ++i) {
-        Object rowObj = resultSet.getObject(i);
-        // For SQLXML object, convert into CachedSQLXML object that is serializable
-        if (rowObj instanceof SQLXML) {
-          CachedSQLXML wrapped = new CachedSQLXML(((SQLXML) rowObj).getString());
-          wrapped.setDeserializationConfig(config);
-          rowObj = wrapped;
+    if (numColumns == 0) {
+      int count = 0;
+      while (resultSet.next()) {
+        if (count == Integer.MAX_VALUE) {
+          throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("CachedResultSet.invalidDimensions"));
         }
-        row.put(i, rowObj);
+        count++;
       }
-      rows.add(row);
+      countedRows = count;
+    } else {
+      while (resultSet.next()) {
+        if (rows.size() == Integer.MAX_VALUE) {
+          throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("CachedResultSet.invalidDimensions"));
+        }
+        final CachedRow row = new CachedRow(numColumns, config);
+        for (int i = 1; i <= numColumns; ++i) {
+          Object rowObj = resultSet.getObject(i);
+          // For SQLXML object, convert into CachedSQLXML object that is serializable
+          if (rowObj instanceof SQLXML) {
+            CachedSQLXML wrapped = new CachedSQLXML(((SQLXML) rowObj).getString());
+            wrapped.setDeserializationConfig(config);
+            rowObj = wrapped;
+          }
+          row.put(i, rowObj);
+        }
+        rows.add(row);
+      }
+      countedRows = 0;
     }
+    this.readFromCache = false;
+    this.cells = new @Nullable Object[0];
+    this.config = config;
     currentRow = -1;
     closed = false;
     wasNullFlag = false;
   }
 
-  private CachedResultSet(final CachedResultSetMetaData md, final ArrayList<CachedRow> resultRows) throws SQLException {
+  private CachedResultSet(final CachedResultSetMetaData md, final int numRows,
+      final @Nullable Object[] cells, final CacheDeserializationConfig config) throws SQLException {
     int numColumns = md.getColumnCount();
     this.columnNames = new HashMap<>();
     for (int i = 1; i <= numColumns; i++) {
-      this.columnNames.put(md.getColumnLabel(i), i);
+      this.columnNames.putIfAbsent(md.getColumnLabel(i), i);
     }
     currentRow = -1;
-    rows = resultRows;
+    rows = new ArrayList<>();
+    this.readFromCache = true;
+    this.countedRows = numRows;
+    this.cells = cells;
+    this.config = config;
     metadata = md;
     closed = false;
     wasNullFlag = false;
   }
 
-  // Shares the rows, metadata and column-name index of another result set, none of which is
+  // Shares the rows, cells, metadata and column-name index of another result set, none of which is
   // modified after construction.
   private CachedResultSet(final CachedResultSet source) {
     this.columnNames = source.columnNames;
     this.rows = source.rows;
+    this.readFromCache = source.readFromCache;
+    this.countedRows = source.countedRows;
+    this.cells = source.cells;
+    this.config = source.config;
     this.metadata = source.metadata;
     this.currentRow = -1;
     this.closed = false;
@@ -348,21 +463,41 @@ public class CachedResultSet implements ResultSet {
     return new CachedResultSet(this);
   }
 
+  private int rowCount() {
+    return countedRows == 0 ? rows.size() : countedRows;
+  }
+
+  // Text of a cell value; a value whose toString recurses without limit, such as a list that contains itself, fails.
+  private static String textOf(final Object value) throws SQLException {
+    try {
+      return value.toString();
+    } catch (StackOverflowError e) {
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("CachedResultSet.unprintableValue"), e);
+    }
+  }
+
+  // Returns the value of a cell.
+  private @Nullable Object valueAt(final int row, final int columnIndex) throws SQLException {
+    if (!readFromCache) {
+      return rows.get(row).get(columnIndex);
+    }
+    return cells[row * metadata.getColumnCount() + columnIndex - 1];
+  }
+
   // Serialize the content of metadata and data rows for the current CachedResultSet into a byte array
   public byte[] serializeIntoByteArray() throws SQLException {
     // Serialize the metadata and then the rows
     try (ByteArrayOutputStream baos = new ByteArrayOutputStream();
          ObjectOutputStream output = new ObjectOutputStream(baos)) {
       output.writeObject(metadata);
-      output.writeInt(rows.size());
+      output.writeInt(rowCount());
       int numColumns = metadata.getColumnCount();
-      while (this.next()) {
+      for (int row = 0; row < rowCount(); row++) {
         // serialize individual column fields in each row
-        CachedRow row = rows.get(currentRow);
         for (int i = 0; i < numColumns; i++) {
           try (ByteArrayOutputStream objBytes = new ByteArrayOutputStream();
-               ObjectOutputStream objStream = new ObjectOutputStream(objBytes)) {
-            objStream.writeObject(row.get(i + 1));
+               ObjectOutputStream objStream = new ReadableObjectOutputStream(objBytes, this.config)) {
+            objStream.writeObject(valueAt(row, i + 1));
             objStream.flush();
             byte[] dataByteArray = objBytes.toByteArray();
             int serializedLength = dataByteArray.length;
@@ -403,29 +538,41 @@ public class CachedResultSet implements ResultSet {
       throws SQLException {
     try (ByteArrayInputStream bis = new ByteArrayInputStream(data);
          ObjectInputStream ois = new SafeObjectInputStream(bis, config)) {
-      CachedResultSetMetaData metadata = (CachedResultSetMetaData) ois.readObject();
+      // The metadata holds an array of columns. Reject an array longer than the entry before the JVM allocates it.
+      // Its depth is fixed by our own classes, so cacheDeserializationMaxDepth applies only to cell values.
+      ArrayLengthLimit.install(ois, data.length, CacheDeserializationConfig.DEFAULT_MAX_DEPTH);
+      CachedResultSetMetaData metadata = (CachedResultSetMetaData) ois.readUnshared();
       int numRows = ois.readInt();
       int numColumns = metadata.getColumnCount();
-      ArrayList<CachedRow> resultRows = new ArrayList<>(numRows);
-      for (int i = 0; i < numRows; i++) {
-        // Store the raw bytes for each column object in CachedRow
-        final CachedRow row = new CachedRow(numColumns, config);
-        for (int j = 0; j < numColumns; j++) {
-          int nextObjSize = ois.readInt(); // The size of the next serialized object in its raw bytes form
-          byte[] objData = new byte[nextObjSize];
-          int lengthRead = 0;
-          while (lengthRead < nextObjSize) {
-            int bytesRead = ois.read(objData, lengthRead, nextObjSize - lengthRead);
-            if (bytesRead == -1) {
-              throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("CachedResultSet.endOfStream"));
-            }
-            lengthRead += bytesRead;
-          }
-          row.putRaw(j + 1, objData);
-        }
-        resultRows.add(row);
+      // Each cell is a four-byte length followed by at least a serialized null.
+      final long numCells = (long) numRows * numColumns;
+      if (numRows < 0 || numCells > data.length / (Integer.BYTES + MIN_CELL_BYTES)) {
+        throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("CachedResultSet.invalidDimensions"));
       }
-      return new CachedResultSet(metadata, resultRows);
+      // Decode every cell now, so that any entry this reader cannot use becomes a cache miss.
+      final @Nullable Object[] cells = new @Nullable Object[(int) numCells];
+      for (int cell = 0; cell < cells.length; cell++) {
+        int nextObjSize = ois.readInt(); // The size of the next serialized object in its raw bytes form
+        if (nextObjSize < MIN_CELL_BYTES || nextObjSize > data.length) {
+          throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("CachedResultSet.invalidDimensions"));
+        }
+        byte[] objData = new byte[nextObjSize];
+        int lengthRead = 0;
+        while (lengthRead < nextObjSize) {
+          int bytesRead = ois.read(objData, lengthRead, nextObjSize - lengthRead);
+          if (bytesRead == -1) {
+            throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("CachedResultSet.endOfStream"));
+          }
+          lengthRead += bytesRead;
+        }
+        final ByteBuffer header = ByteBuffer.wrap(objData);
+        if (header.getShort(0) != ObjectStreamConstants.STREAM_MAGIC
+            || header.getShort(2) != ObjectStreamConstants.STREAM_VERSION) {
+          throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("CachedResultSet.invalidDimensions"));
+        }
+        cells[cell] = deserializeCell(objData, cell % numColumns + 1, config);
+      }
+      return new CachedResultSet(metadata, numRows, cells, config);
     } catch (ClassNotFoundException | ClassCastException e) {
       throw SqlExceptionFactory.create(
           SqlState.GENERAL_ERROR,
@@ -436,15 +583,19 @@ public class CachedResultSet implements ResultSet {
           SqlState.GENERAL_ERROR,
           Messages.get("CachedResultSet.ioExceptionDeserializeResultSet"),
           e);
+    } catch (StackOverflowError | LinkageError e) {
+      // An allowed object's readObject or hashCode can recurse without limit, for example a set that contains itself.
+      throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("CachedResultSet.invalidEntry"), e);
     }
   }
 
   @Override
   public boolean next() throws SQLException {
-    if (rows.isEmpty()) {
+    final int rowCount = rowCount();
+    if (rowCount == 0) {
       return false;
     }
-    if (this.currentRow >= rows.size() - 1) {
+    if (this.currentRow >= rowCount - 1) {
       afterLast();
       return false;
     }
@@ -454,7 +605,7 @@ public class CachedResultSet implements ResultSet {
 
   @Override
   public void close() throws SQLException {
-    currentRow = rows.size() - 1;
+    currentRow = rowCount() - 1;
     closed = true;
   }
 
@@ -472,7 +623,7 @@ public class CachedResultSet implements ResultSet {
     if (value == null) {
       return null;
     }
-    return value.toString();
+    return textOf(value);
   }
 
   @Override
@@ -492,7 +643,7 @@ public class CachedResultSet implements ResultSet {
     if (val instanceof Number) {
       return ((Number) val).intValue() != 0;
     }
-    return Boolean.parseBoolean(val.toString());
+    return Boolean.parseBoolean(textOf(val));
   }
 
   @Override
@@ -512,7 +663,7 @@ public class CachedResultSet implements ResultSet {
     if (val instanceof Number) {
       return ((Number) val).byteValue();
     }
-    return Byte.parseByte(val.toString());
+    return Byte.parseByte(textOf(val));
   }
 
   @Override
@@ -532,7 +683,7 @@ public class CachedResultSet implements ResultSet {
     if (val instanceof Number) {
       return ((Number) val).shortValue();
     }
-    return Short.parseShort(val.toString());
+    return Short.parseShort(textOf(val));
   }
 
   @Override
@@ -557,7 +708,7 @@ public class CachedResultSet implements ResultSet {
     if (val instanceof Number) {
       return ((Number) val).intValue();
     }
-    return Integer.parseInt(val.toString());
+    return Integer.parseInt(textOf(val));
   }
 
   @Override
@@ -572,7 +723,7 @@ public class CachedResultSet implements ResultSet {
     if (val instanceof Number) {
       return ((Number) val).longValue();
     }
-    return Long.parseLong(val.toString());
+    return Long.parseLong(textOf(val));
   }
 
   @Override
@@ -592,7 +743,7 @@ public class CachedResultSet implements ResultSet {
     if (val instanceof Number) {
       return ((Number) val).floatValue();
     }
-    return Float.parseFloat(val.toString());
+    return Float.parseFloat(textOf(val));
   }
 
   @Override
@@ -612,7 +763,7 @@ public class CachedResultSet implements ResultSet {
     if (val instanceof Number) {
       return ((Number) val).doubleValue();
     }
-    return Double.parseDouble(val.toString());
+    return Double.parseDouble(textOf(val));
   }
 
   @Override
@@ -643,7 +794,7 @@ public class CachedResultSet implements ResultSet {
     if (val instanceof Number) {
       return new BigDecimal(((Number) val).doubleValue()).setScale(scale, RoundingMode.HALF_UP);
     }
-    return new BigDecimal(Double.parseDouble(val.toString())).setScale(scale, RoundingMode.HALF_UP);
+    return new BigDecimal(Double.parseDouble(textOf(val))).setScale(scale, RoundingMode.HALF_UP);
   }
 
   @Override
@@ -658,7 +809,7 @@ public class CachedResultSet implements ResultSet {
     if (val instanceof Number) {
       return BigDecimal.valueOf(((Number) val).doubleValue());
     }
-    return new BigDecimal(val.toString());
+    return new BigDecimal(textOf(val));
   }
 
   @Override
@@ -676,7 +827,7 @@ public class CachedResultSet implements ResultSet {
       return (byte[]) val;
     }
     // Convert non-byte data to string, then to bytes (standard JDBC behavior)
-    return val.toString().getBytes();
+    return textOf(val).getBytes();
   }
 
   @Override
@@ -724,7 +875,7 @@ public class CachedResultSet implements ResultSet {
     // stores a generic string in the DB column and wants to convert this into Date. We try to do a
     // best-effort string parsing into Date with standard format "YYYY-MM-DD". The user is then
     // expected to handle parsing failure and implement custom logic to fetch this as String.
-    return Date.valueOf(dateObj.toString());
+    return Date.valueOf(textOf(dateObj));
   }
 
   @Override
@@ -802,7 +953,7 @@ public class CachedResultSet implements ResultSet {
     // stores a generic string in the DB column and wants to convert this into Time. We try to do a
     // best-effort string parsing into Time with standard format "HH:MM:SS". The user is then
     // expected to handle parsing failure and implement custom logic to fetch this as String.
-    return Time.valueOf(timeObj.toString());
+    return Time.valueOf(textOf(timeObj));
   }
 
   @Override
@@ -826,7 +977,7 @@ public class CachedResultSet implements ResultSet {
   }
 
   private @Nullable Timestamp convertToTimestamp(final @Nullable Object timestampObj,
-      final @Nullable Calendar calendar) {
+      final @Nullable Calendar calendar) throws SQLException {
     if (timestampObj == null) {
       return null;
     }
@@ -861,7 +1012,7 @@ public class CachedResultSet implements ResultSet {
     // stores a generic string in the DB column and wants to convert this into Timestamp. We try to do a
     // best-effort string parsing into Timestamp with standard format "YYYY-MM-DD HH:MM:SS". The user is
     // then expected to handle parsing failure and implement custom logic to fetch this as String.
-    return Timestamp.valueOf(timestampObj.toString());
+    return Timestamp.valueOf(textOf(timestampObj));
   }
 
   @Override
@@ -940,10 +1091,10 @@ public class CachedResultSet implements ResultSet {
   }
 
   private void checkCurrentRow() throws SQLException {
-    if (this.currentRow < 0 || this.currentRow >= this.rows.size()) {
+    if (this.currentRow < 0 || this.currentRow >= rowCount()) {
       throw SqlExceptionFactory.create(
           SqlState.GENERAL_ERROR,
-          Messages.get("CachedResultSet.rowIndexOutOfRange", new Object[] {this.currentRow}));
+          Messages.get("CachedResultSet.rowIndexOutOfRange", new Object[]{this.currentRow}));
     }
   }
 
@@ -989,11 +1140,10 @@ public class CachedResultSet implements ResultSet {
 
   // Check the column index passed in is proper, and return the value of the column from the current row
   private @Nullable Object checkAndGetColumnValue(final int columnIndex) throws SQLException {
-    if (columnIndex == 0 || columnIndex > this.columnNames.size()) {
+    if (columnIndex < 1 || columnIndex > this.metadata.getColumnCount()) {
       throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, Messages.get("CachedResultSet.columnOutOfBounds"));
     }
-    final CachedRow row = this.rows.get(this.currentRow);
-    final Object val = row.get(columnIndex);
+    final Object val = valueAt(this.currentRow, columnIndex);
     this.wasNullFlag = (val == null);
     return val;
   }
@@ -1037,17 +1187,18 @@ public class CachedResultSet implements ResultSet {
 
   @Override
   public boolean isAfterLast() throws SQLException {
-    return this.currentRow >= this.rows.size();
+    return this.currentRow >= rowCount();
   }
 
   @Override
   public boolean isFirst() throws SQLException {
-    return this.currentRow == 0 && !this.rows.isEmpty();
+    return this.currentRow == 0 && rowCount() > 0;
   }
 
   @Override
   public boolean isLast() throws SQLException {
-    return this.currentRow == (this.rows.size() - 1) && !this.rows.isEmpty();
+    final int rowCount = rowCount();
+    return this.currentRow == (rowCount - 1) && rowCount > 0;
   }
 
   @Override
@@ -1057,24 +1208,24 @@ public class CachedResultSet implements ResultSet {
 
   @Override
   public void afterLast() throws SQLException {
-    this.currentRow = this.rows.size();
+    this.currentRow = rowCount();
   }
 
   @Override
   public boolean first() throws SQLException {
     this.currentRow = 0;
-    return this.currentRow < this.rows.size();
+    return this.currentRow < rowCount();
   }
 
   @Override
   public boolean last() throws SQLException {
-    this.currentRow = this.rows.size() - 1;
+    this.currentRow = rowCount() - 1;
     return this.currentRow >= 0;
   }
 
   @Override
   public int getRow() throws SQLException {
-    if (this.currentRow >= 0 && this.currentRow < this.rows.size()) {
+    if (this.currentRow >= 0 && this.currentRow < rowCount()) {
       return this.currentRow + 1;
     }
     return 0;
@@ -1086,7 +1237,7 @@ public class CachedResultSet implements ResultSet {
       this.beforeFirst();
       return false;
     } else {
-      int rowsSize = this.rows.size();
+      int rowsSize = rowCount();
       if (row < 0) {
         if (row < -rowsSize) {
           this.beforeFirst();
@@ -1106,14 +1257,15 @@ public class CachedResultSet implements ResultSet {
 
   @Override
   public boolean relative(final int rows) throws SQLException {
-    this.currentRow += rows;
-    if (this.currentRow < 0) {
+    final long targetRow = (long) this.currentRow + rows;
+    if (targetRow < 0) {
       this.beforeFirst();
       return false;
-    } else if (this.currentRow >= this.rows.size()) {
+    } else if (targetRow >= rowCount()) {
       this.afterLast();
       return false;
     }
+    this.currentRow = (int) targetRow;
     return true;
   }
 
@@ -1527,7 +1679,7 @@ public class CachedResultSet implements ResultSet {
       return (URL) val;
     }
     try {
-      return new URL(val.toString());
+      return new URL(textOf(val));
     } catch (MalformedURLException e) {
       throw SqlExceptionFactory.create(
           SqlState.GENERAL_ERROR,
@@ -1730,7 +1882,7 @@ public class CachedResultSet implements ResultSet {
     if (val instanceof SQLXML) {
       return (SQLXML) val;
     }
-    return new CachedSQLXML(val.toString());
+    return new CachedSQLXML(textOf(val));
   }
 
   @Override

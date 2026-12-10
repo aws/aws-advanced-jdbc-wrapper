@@ -161,6 +161,44 @@ java {
     }
 }
 
+// Compile Java 8-specific implementations against the current Java 8 API.
+val java8 = sourceSets.create("java8") {
+    java {
+        srcDir("src/main/java8")
+    }
+}
+
+tasks.named<JavaCompile>(java8.compileJavaTaskName) {
+    javaCompiler.set(javaToolchains.compilerFor {
+        languageVersion.set(JavaLanguageVersion.of(8))
+    })
+}
+
+sourceSets.main {
+    output.dir(java8.output.classesDirs, "builtBy" to java8.compileJavaTaskName)
+    compileClasspath += java8.output
+}
+
+tasks.compileJava {
+    dependsOn(tasks.named(java8.compileJavaTaskName))
+}
+
+// Create a separate source set for Java 9+ specific code.
+val java9 = sourceSets.create("java9") {
+    java {
+        srcDir("src/main/java9")
+    }
+    compileClasspath += sourceSets.main.get().output
+}
+
+tasks.named<JavaCompile>(java9.compileJavaTaskName) {
+    javaCompiler.set(javaToolchains.compilerFor {
+        languageVersion.set(JavaLanguageVersion.of(11))
+    })
+    options.release.set(9)
+    dependsOn(tasks.compileJava)
+}
+
 // Create a separate source set for Java 11+ specific code (e.g., java.lang.ref.Cleaner)
 val java11 = sourceSets.create("java11") {
     java {
@@ -237,6 +275,8 @@ tasks.named<JavaCompile>(hibernateTest.compileJavaTaskName) {
 }
 
 dependencies {
+    add(java8.compileOnlyConfigurationName, "org.checkerframework:checker-qual:3.55.1")
+    add(java9.compileOnlyConfigurationName, "org.checkerframework:checker-qual:3.55.1")
     add(java11.compileOnlyConfigurationName, "org.checkerframework:checker-qual:3.55.1")
     add(java17.compileOnlyConfigurationName, "org.checkerframework:checker-qual:3.55.1")
     add(java17.implementationConfigurationName, "tools.jackson.core:jackson-databind:3.3.0")
@@ -254,6 +294,9 @@ dependencies {
 }
 
 fun CopySpec.addMultiReleaseContents() {
+    into("META-INF/versions/9") {
+        from(java9.output)
+    }
     into("META-INF/versions/11") {
         from(java11.output)
     }
@@ -474,6 +517,8 @@ if (useJacoco) {
 }
 
 tasks.jar {
+    dependsOn(tasks.named(java8.compileJavaTaskName))
+    dependsOn(tasks.named(java9.compileJavaTaskName))
     dependsOn(tasks.named(java11.compileJavaTaskName))
     dependsOn(tasks.named(java17.compileJavaTaskName))
     dependsOn(tasks.named(java24.compileJavaTaskName))
@@ -488,6 +533,8 @@ tasks.jar {
     from("${layout.buildDirectory.get()}/META-INF/services/") {
         into("META-INF/services/")
     }
+
+    from(java8.output)
 
     bundle {
         bnd(
@@ -523,6 +570,14 @@ tasks.jar {
 
     // Add multi-release content after bnd processing
     doLast {
+        val java9Dir = java9.output.classesDirs.files.first()
+        if (java9Dir.exists()) {
+            ant.withGroovyBuilder {
+                "jar"("destfile" to archiveFile.get().asFile, "update" to true) {
+                    "zipfileset"("dir" to java9Dir, "prefix" to "META-INF/versions/9")
+                }
+            }
+        }
         val java11Dir = java11.output.classesDirs.files.first()
         if (java11Dir.exists()) {
             ant.withGroovyBuilder {
@@ -558,12 +613,15 @@ configurations {
 
 tasks.shadowJar {
 
+    dependsOn(tasks.named(java8.compileJavaTaskName))
+    dependsOn(tasks.named(java9.compileJavaTaskName))
     dependsOn(tasks.named(java11.compileJavaTaskName))
     dependsOn(tasks.named(java17.compileJavaTaskName))
     dependsOn(tasks.named(java24.compileJavaTaskName))
 
     configurations = listOf(project.configurations.federatedAuthBundleImplementation.get())
     from(sourceSets.main.get().output)
+    from(java8.output)
 
     archiveBaseName.set("aws-advanced-jdbc-wrapper")
     archiveClassifier.set("bundle-federated-auth")
@@ -596,6 +654,14 @@ tasks.shadowJar {
 
     // Add multi-release content after bnd processing
     doLast {
+        val java9Dir = java9.output.classesDirs.files.first()
+        if (java9Dir.exists()) {
+            ant.withGroovyBuilder {
+                "jar"("destfile" to archiveFile.get().asFile, "update" to true) {
+                    "zipfileset"("dir" to java9Dir, "prefix" to "META-INF/versions/9")
+                }
+            }
+        }
         val java11Dir = java11.output.classesDirs.files.first()
         if (java11Dir.exists()) {
             ant.withGroovyBuilder {
@@ -686,7 +752,7 @@ tasks.withType<Test> {
 
 val testJava17MultiRelease = tasks.register<Test>("testJava17MultiRelease") {
     group = "verification"
-    description = "Runs Secrets Manager cache identity coverage against the Java 17 multi-release JAR."
+    description = "Runs multi-release JAR coverage for Java 17-specific implementations."
     javaLauncher.set(javaToolchains.launcherFor {
         languageVersion.set(JavaLanguageVersion.of(17))
     })
@@ -696,6 +762,24 @@ val testJava17MultiRelease = tasks.register<Test>("testJava17MultiRelease") {
     filter.includeTestsMatching(
         "software.amazon.jdbc.plugin.AwsSecretsManagerConnectionPlugin2Test." +
             "testDifferentSecretKeyNamesUseSeparateCacheAndPendingRefreshEntries"
+    )
+    filter.includeTestsMatching(
+        "software.amazon.jdbc.plugin.cache.CachedResultSetTest.test_oversized_metadata_array_is_rejected"
+    )
+    filter.includeTestsMatching(
+        "software.amazon.jdbc.plugin.cache.CachedResultSetTest.test_oversized_cell_array_is_rejected"
+    )
+    filter.includeTestsMatching(
+        "software.amazon.jdbc.plugin.cache.CachedResultSetTest.test_deeply_nested_cell_uses_configured_limit"
+    )
+    filter.includeTestsMatching(
+        "software.amazon.jdbc.plugin.cache.CachedResultSetTest.test_primitive_array_longer_than_its_bytes_is_rejected"
+    )
+    filter.includeTestsMatching(
+        "software.amazon.jdbc.plugin.cache.CachedResultSetTest.test_nested_arrays_share_one_budget"
+    )
+    filter.includeTestsMatching(
+        "software.amazon.jdbc.plugin.cache.CachedResultSetTest.test_small_collections_still_read"
     )
 }
 

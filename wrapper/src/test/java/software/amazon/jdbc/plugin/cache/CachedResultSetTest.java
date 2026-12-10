@@ -49,15 +49,24 @@ import java.time.OffsetDateTime;
 import java.time.OffsetTime;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Calendar;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedList;
 import java.util.TimeZone;
+import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.WrapperUtils;
 
 @SuppressWarnings("unchecked")
@@ -288,6 +297,412 @@ public class CachedResultSetTest {
       throw new IllegalStateException("Expected an exception due to column doesn't exist");
     } catch (SQLException e) {
       // Expected an exception if the column doesn't exist
+    }
+  }
+
+  @Test
+  void test_duplicate_column_labels_round_trip() throws SQLException {
+    when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetadata);
+    when(mockResultSetMetadata.getColumnCount()).thenReturn(2);
+    when(mockResultSetMetadata.getColumnLabel(1)).thenReturn("id");
+    when(mockResultSetMetadata.getColumnLabel(2)).thenReturn("id");
+    when(mockResultSet.next()).thenReturn(true, false);
+    when(mockResultSet.getObject(1)).thenReturn(10);
+    when(mockResultSet.getObject(2)).thenReturn(20);
+    final CachedResultSet source = new CachedResultSet(mockResultSet);
+
+    try (ResultSet decoded = CachedResultSet.deserializeFromByteArray(source.serializeIntoByteArray())) {
+      assertTrue(decoded.next());
+      assertEquals(10, decoded.getInt(1));
+      assertEquals(20, decoded.getInt(2));
+      assertEquals(10, decoded.getInt("id"));
+      assertThrows(SQLException.class, () -> decoded.getInt(3));
+    }
+  }
+
+  @Test
+  void test_oversized_metadata_array_is_rejected() throws SQLException {
+    setUpDefaultTestResultSet();
+    final byte[] data = new CachedResultSet(testResultSet).serializeIntoByteArray();
+
+    // After the Field[] class name come: serialVersionUID (8), flags (1), field count (2),
+    // end-of-annotation (1), null superclass (1), then the array length.
+    final byte[] name = "[Lsoftware.amazon.jdbc.plugin.cache.CachedResultSetMetaData$Field;"
+        .getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+    int lengthOffset = -1;
+    for (int i = 0; i + name.length <= data.length && lengthOffset < 0; i++) {
+      if (java.util.Arrays.equals(java.util.Arrays.copyOfRange(data, i, i + name.length), name)) {
+        lengthOffset = i + name.length + 13;
+      }
+    }
+    assertTrue(lengthOffset > 0);
+    java.nio.ByteBuffer.wrap(data).putInt(lengthOffset, Integer.MAX_VALUE);
+
+    assertThrows(SQLException.class, () -> CachedResultSet.deserializeFromByteArray(data));
+  }
+
+  @Test
+  void test_oversized_cell_array_is_rejected() throws SQLException {
+    when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetadata);
+    when(mockResultSetMetadata.getColumnCount()).thenReturn(1);
+    when(mockResultSetMetadata.getColumnLabel(1)).thenReturn("value");
+    when(mockResultSet.next()).thenReturn(true, false);
+    when(mockResultSet.getObject(1)).thenReturn(new byte[]{1});
+    final byte[] data = new CachedResultSet(mockResultSet).serializeIntoByteArray();
+    // The entry ends with the cell, and a serialized byte array ends with its length and contents.
+    java.nio.ByteBuffer.wrap(data).putInt(data.length - Integer.BYTES - 1, Integer.MAX_VALUE);
+
+    // Cells are decoded when the entry is read, so the entry is refused and the plugin falls back.
+    assertThrows(SQLException.class, () -> CachedResultSet.deserializeFromByteArray(data));
+  }
+
+  @Test
+  void test_deeply_nested_cell_uses_configured_limit() throws SQLException {
+    when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetadata);
+    when(mockResultSetMetadata.getColumnCount()).thenReturn(1);
+    when(mockResultSetMetadata.getColumnLabel(1)).thenReturn("value");
+    when(mockResultSet.next()).thenReturn(true, false);
+    Object value = "leaf";
+    for (int i = 0; i < 21; i++) {
+      value = new Object[]{value};
+    }
+    when(mockResultSet.getObject(1)).thenReturn(value);
+    final CacheDeserializationConfig defaultConfig = CacheDeserializationConfig.STRICT;
+    final byte[] data = new CachedResultSet(mockResultSet, defaultConfig).serializeIntoByteArray();
+    assertThrows(SQLException.class, () -> CachedResultSet.deserializeFromByteArray(data, defaultConfig));
+
+    final CacheDeserializationConfig raisedLimit = new CacheDeserializationConfig(false, false, 64);
+    final CachedResultSet accepted =
+        (CachedResultSet) CachedResultSet.deserializeFromByteArray(data, raisedLimit);
+    assertTrue(accepted.next());
+    assertTrue(accepted.getObject(1) instanceof Object[]);
+  }
+
+  @Test
+  void test_truncated_result_cannot_fit_all_cell_lengths() throws SQLException {
+    final AtomicInteger rows = new AtomicInteger(600);
+    when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetadata);
+    when(mockResultSetMetadata.getColumnCount()).thenReturn(1);
+    when(mockResultSetMetadata.getColumnLabel(1)).thenReturn("id");
+    when(mockResultSet.next()).thenAnswer(call -> rows.getAndDecrement() > 0);
+    when(mockResultSet.getObject(1)).thenReturn(1);
+    final byte[] data = new CachedResultSet(mockResultSet).serializeIntoByteArray();
+    // The 600 cell lengths alone need 2,400 bytes.
+    final byte[] truncated = Arrays.copyOf(data, 2048);
+    final SQLException error = assertThrows(
+        SQLException.class, () -> CachedResultSet.deserializeFromByteArray(truncated));
+    assertEquals(Messages.get("CachedResultSet.invalidDimensions"), error.getMessage());
+  }
+
+  @Test
+  void test_truncated_result_cannot_fit_value_length() throws SQLException {
+    final AtomicInteger rows = new AtomicInteger(1);
+    final char[] value = new char[4000];
+    Arrays.fill(value, 'x');
+    when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetadata);
+    when(mockResultSetMetadata.getColumnCount()).thenReturn(1);
+    when(mockResultSetMetadata.getColumnLabel(1)).thenReturn("id");
+    when(mockResultSet.next()).thenAnswer(call -> rows.getAndDecrement() > 0);
+    when(mockResultSet.getObject(1)).thenReturn(new String(value));
+    final byte[] data = new CachedResultSet(mockResultSet).serializeIntoByteArray();
+    // The value alone is longer than half of the entry.
+    final byte[] truncated = Arrays.copyOf(data, data.length / 2);
+    final SQLException error = assertThrows(
+        SQLException.class, () -> CachedResultSet.deserializeFromByteArray(truncated));
+    assertEquals(Messages.get("CachedResultSet.invalidDimensions"), error.getMessage());
+  }
+
+  @Test
+  void test_relative_past_last_row_does_not_wrap() throws SQLException {
+    final AtomicInteger rows = new AtomicInteger(2);
+    when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetadata);
+    when(mockResultSetMetadata.getColumnCount()).thenReturn(1);
+    when(mockResultSetMetadata.getColumnLabel(1)).thenReturn("id");
+    when(mockResultSet.next()).thenAnswer(call -> rows.getAndDecrement() > 0);
+    when(mockResultSet.getObject(1)).thenReturn(1);
+    final CachedResultSet cached = new CachedResultSet(mockResultSet);
+    assertTrue(cached.next());
+    assertTrue(cached.next());
+    assertFalse(cached.relative(Integer.MAX_VALUE));
+    assertTrue(cached.isAfterLast());
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0, 1, 4097})
+  void test_zero_column_result_round_trip(int rowCount) throws SQLException {
+    final AtomicInteger remaining = new AtomicInteger(rowCount);
+    when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetadata);
+    when(mockResultSetMetadata.getColumnCount()).thenReturn(0);
+    when(mockResultSet.next()).thenAnswer(call -> remaining.getAndDecrement() > 0);
+    final CachedResultSet source = new CachedResultSet(mockResultSet);
+    final byte[] data = source.serializeIntoByteArray();
+    final CachedResultSet decoded = (CachedResultSet) CachedResultSet.deserializeFromByteArray(data);
+
+    assertEquals(0, decoded.getMetaData().getColumnCount());
+    assertTrue(decoded.isBeforeFirst());
+    assertEquals(rowCount > 0, decoded.last());
+    assertEquals(rowCount, decoded.getRow());
+    if (rowCount > 0) {
+      assertTrue(decoded.isLast());
+      assertThrows(SQLException.class, () -> decoded.getObject(1));
+      assertThrows(SQLException.class, () -> decoded.getObject(-1));
+      assertFalse(decoded.relative(Integer.MAX_VALUE));
+      assertTrue(decoded.isAfterLast());
+      assertTrue(decoded.previous());
+      assertEquals(rowCount, decoded.getRow());
+    }
+    assertFalse(decoded.next());
+    decoded.beforeFirst();
+    for (int row = 1; row <= rowCount; row++) {
+      assertTrue(decoded.next());
+      assertEquals(row, decoded.getRow());
+    }
+    assertFalse(decoded.next());
+    assertArrayEquals(data, decoded.serializeIntoByteArray());
+    // The row count alone represents all zero-column rows in both directions.
+    assertTrue(source.rows.isEmpty());
+    assertTrue(decoded.rows.isEmpty());
+  }
+
+  @Test
+  void test_cells_smaller_than_a_serialized_null_are_rejected() throws Exception {
+    final byte[][] zeroLengthCells = new byte[1000][];
+    Arrays.fill(zeroLengthCells, new byte[0]);
+    final byte[] cellWithoutStreamHeader = {0, 0, 0, 0, 0x70};
+    for (byte[] entry : new byte[][] {entryWithCells(zeroLengthCells), entryWithCells(cellWithoutStreamHeader)}) {
+      final SQLException error = assertThrows(
+          SQLException.class, () -> CachedResultSet.deserializeFromByteArray(entry));
+      assertEquals(Messages.get("CachedResultSet.invalidDimensions"), error.getMessage());
+    }
+  }
+
+  @Test
+  void test_only_array_backed_collections_are_deserialized() throws Exception {
+    final ArrayList<String> list = new ArrayList<>(Arrays.asList("a", null));
+    final HashMap<String, String> map = new HashMap<>();
+    map.put("k", null);
+    assertEquals(list, readCell(serialize(list)));
+    assertEquals(map, readCell(serialize(map)));
+    assertThrows(SQLException.class, () -> readCell(serialize(new LinkedList<>(list))));
+    assertThrows(SQLException.class, () -> readCell(serialize(new TreeSet<>(Arrays.asList("a")))));
+  }
+
+  @Test
+  void test_small_max_depth_still_reads_entries() throws Exception {
+    final CacheDeserializationConfig shallow = new CacheDeserializationConfig(false, false, 1);
+    final ResultSet decoded = CachedResultSet.deserializeFromByteArray(entryWithCells(serialize("hi")), shallow);
+    assertTrue(decoded.next());
+    assertEquals("hi", decoded.getObject(1));
+  }
+
+  @Test
+  void test_cell_that_fails_while_rebuilding_throws_sql_exception() throws Exception {
+    final ArrayList<Object> list = new ArrayList<>();
+    final HashSet<Object> set = new HashSet<>();
+    set.add(list); // added while empty, so writing never hashes the cycle
+    list.add(list);
+    final SQLException selfReference = assertThrows(SQLException.class, () -> readCell(serialize(set)));
+    assertTrue(selfReference.getCause() instanceof StackOverflowError);
+
+    final byte[] date = serialize(java.time.LocalDate.of(2024, 5, 17));
+    // java.time.Ser writes a LocalDate as type byte 3, int year, byte month, byte day, then the end-of-data marker.
+    date[date.length - 3] = 13;
+    final SQLException outOfRange = assertThrows(SQLException.class, () -> readCell(date));
+    assertTrue(outOfRange.getCause() instanceof java.time.DateTimeException);
+  }
+
+  @Test
+  void test_entry_that_fails_while_rebuilding_throws_sql_exception() throws Exception {
+    final ArrayList<Object> list = new ArrayList<>();
+    final HashSet<Object> set = new HashSet<>();
+    set.add(list); // added while empty, so writing never hashes the cycle
+    list.add(list);
+    // An entry that is a self-referencing set instead of a column description.
+    final SQLException error = assertThrows(
+        SQLException.class, () -> CachedResultSet.deserializeFromByteArray(serialize(set)));
+    assertTrue(error.getCause() instanceof StackOverflowError);
+  }
+
+  @Test
+  void test_read_only_and_empty_collections_are_cached() throws Exception {
+    final Object[] values = {
+        java.util.Collections.unmodifiableMap(
+            new java.util.LinkedHashMap<>(java.util.Collections.singletonMap("k", "v"))),
+        java.util.Collections.unmodifiableList(new ArrayList<>(Arrays.asList("a", "b"))),
+        java.util.Collections.unmodifiableSet(new HashSet<>(Arrays.asList("a"))),
+        java.util.Collections.emptyMap(), java.util.Collections.emptyList(), java.util.Collections.emptySet()};
+    for (Object value : values) {
+      assertEquals(value, readCellFromWriter(value), value.getClass().getName());
+    }
+    // The wrapped collection is still checked on its own.
+    final Object wrappedLinkedList = java.util.Collections.unmodifiableList(new LinkedList<>(Arrays.asList("a")));
+    assertThrows(SQLException.class, () -> readCell(serialize(wrappedLinkedList)));
+  }
+
+  @Test
+  void test_primitive_array_longer_than_its_bytes_is_rejected() throws Exception {
+    final byte[] cell = serialize(new long[] {1});
+    // A serialized long[] ends with its four-byte length and eight bytes per element.
+    final java.nio.ByteBuffer buffer = java.nio.ByteBuffer.wrap(cell);
+    assertEquals(1, buffer.getInt(cell.length - 12));
+    // As many elements as the cell has bytes, but each element needs eight.
+    buffer.putInt(cell.length - 12, cell.length);
+    final SQLException error = assertThrows(SQLException.class, () -> readCell(cell));
+    assertTrue(error.getCause() instanceof java.io.InvalidClassException, String.valueOf(error.getCause()));
+  }
+
+  @Test
+  void test_nested_arrays_share_one_budget() throws Exception {
+    final byte[] cell = serialize(new Object[] {new Object[0], new Object[0]});
+    // Each inner array is a new-array marker, a reference to the outer class, and a four-byte length.
+    assertEquals(0x75, cell[cell.length - 20]);
+    assertEquals(0x75, cell[cell.length - 10]);
+    final java.nio.ByteBuffer buffer = java.nio.ByteBuffer.wrap(cell);
+    // Each length alone fits in the cell; together they do not.
+    buffer.putInt(cell.length - 14, cell.length - 2);
+    buffer.putInt(cell.length - 4, cell.length - 2);
+    final SQLException error = assertThrows(SQLException.class, () -> readCell(cell));
+    assertTrue(error.getCause() instanceof java.io.InvalidClassException, String.valueOf(error.getCause()));
+  }
+
+  @Test
+  void test_small_collections_still_read() throws Exception {
+    final ArrayList<Object> maps = new ArrayList<>();
+    for (int i = 0; i < 100; i++) {
+      final HashMap<String, String> map = new HashMap<>();
+      map.put("k" + i, null);
+      maps.add(map);
+    }
+    maps.add(new HashSet<>(Arrays.asList("only")));
+    assertEquals(maps, readCell(serialize(maps)));
+  }
+
+  static class LinkageFailingValue implements Serializable {
+    private static final long serialVersionUID = 1L;
+
+    private void readObject(java.io.ObjectInputStream in) throws IOException, ClassNotFoundException {
+      in.defaultReadObject();
+      throw new NoClassDefFoundError("a class this value depends on is missing");
+    }
+  }
+
+  @Test
+  void test_linkage_error_while_rebuilding_throws_sql_exception() throws Exception {
+    WrapperUtils.skipWrappingForClasses.add(LinkageFailingValue.class);
+    try {
+      final byte[] value = serialize(new LinkageFailingValue());
+      final SQLException inCell = assertThrows(SQLException.class, () -> readCell(value));
+      assertTrue(inCell.getCause() instanceof NoClassDefFoundError);
+      final SQLException asEntry = assertThrows(
+          SQLException.class, () -> CachedResultSet.deserializeFromByteArray(value));
+      assertTrue(asEntry.getCause() instanceof NoClassDefFoundError);
+    } finally {
+      WrapperUtils.skipWrappingForClasses.remove(LinkageFailingValue.class);
+    }
+  }
+
+  @Test
+  void test_value_that_refers_back_to_itself_is_rejected() throws Exception {
+    final ArrayList<Object> list = new ArrayList<>();
+    list.add(list);
+    final SQLException inCell = assertThrows(SQLException.class, () -> readCell(serialize(list)));
+    assertTrue(inCell.getCause() instanceof java.io.InvalidObjectException, String.valueOf(inCell.getCause()));
+    final SQLException asEntry = assertThrows(
+        SQLException.class, () -> CachedResultSet.deserializeFromByteArray(serialize(list)));
+    assertTrue(asEntry.getCause() instanceof java.io.InvalidObjectException, String.valueOf(asEntry.getCause()));
+  }
+
+  @Test
+  void test_get_string_of_lists_that_contain_each_other_throws_sql_exception() throws Exception {
+    // ArrayList.toString prints a list that holds itself directly as "(this Collection)", but not a longer cycle.
+    // The cycle sits below the top-level value, so reading it unshared still succeeds.
+    final ArrayList<Object> first = new ArrayList<>();
+    final ArrayList<Object> second = new ArrayList<>();
+    first.add(second);
+    second.add(first);
+    final ArrayList<Object> top = new ArrayList<>(Arrays.asList(first));
+    final ResultSet decoded = CachedResultSet.deserializeFromByteArray(entryWithCells(serialize(top)));
+    assertTrue(decoded.next());
+    final SQLException error = assertThrows(SQLException.class, () -> decoded.getString(1));
+    assertTrue(error.getCause() instanceof StackOverflowError, String.valueOf(error.getCause()));
+  }
+
+  @Test
+  void test_cells_this_reader_cannot_use_make_the_entry_a_miss() throws Exception {
+    // A value an older writer cached, and a value deeper than this connection allows.
+    final byte[] olderEntry =
+        entryWithCells(serialize(new java.util.TreeMap<>(java.util.Collections.singletonMap("k", "v"))));
+    assertThrows(SQLException.class, () -> CachedResultSet.deserializeFromByteArray(olderEntry));
+    final byte[] decimal = entryWithCells(serialize(new BigDecimal("1.25")));
+    assertThrows(SQLException.class,
+        () -> CachedResultSet.deserializeFromByteArray(decimal, new CacheDeserializationConfig(false, false, 1)));
+  }
+
+  @Test
+  void test_writer_refuses_values_the_reader_rejects() throws Exception {
+    for (Object value : new Object[] {
+        new java.util.TreeMap<>(java.util.Collections.singletonMap("k", "v")),
+        new LinkedList<>(Arrays.asList("a")),
+        new URL("http://example.invalid/path")}) {
+      final SQLException error =
+          assertThrows(SQLException.class, () -> liveResultHolding(value).serializeIntoByteArray());
+      assertTrue(error.getCause() instanceof java.io.InvalidClassException, value.getClass() + ": " + error.getCause());
+    }
+    WrapperUtils.skipWrappingForClasses.add(ThirdPartyType.class);
+    try {
+      assertEquals("ok", ((ThirdPartyType) readCellFromWriter(new ThirdPartyType("ok"))).value);
+    } finally {
+      WrapperUtils.skipWrappingForClasses.remove(ThirdPartyType.class);
+    }
+  }
+
+  // A one-row, one-column result read from a live ResultSet.
+  private CachedResultSet liveResultHolding(final Object value) throws SQLException {
+    when(mockResultSet.getMetaData()).thenReturn(mockResultSetMetadata);
+    when(mockResultSetMetadata.getColumnCount()).thenReturn(1);
+    when(mockResultSetMetadata.getColumnLabel(1)).thenReturn("value");
+    when(mockResultSet.next()).thenReturn(true, false);
+    when(mockResultSet.getObject(1)).thenReturn(value);
+    return new CachedResultSet(mockResultSet);
+  }
+
+  private Object readCellFromWriter(final Object value) throws SQLException {
+    final byte[] entry = liveResultHolding(value).serializeIntoByteArray();
+    final ResultSet decoded = CachedResultSet.deserializeFromByteArray(entry);
+    assertTrue(decoded.next());
+    return decoded.getObject(1);
+  }
+
+  // Writes a one-column cache entry with one row per serialized cell.
+  private byte[] entryWithCells(final byte[]... cells) throws SQLException, IOException {
+    final CachedResultSetMetaData metadata = new CachedResultSetMetaData(
+        new CachedResultSetMetaData.Field[] {new CachedResultSetMetaData.Field(mockResultSetMetadata, 1)});
+    try (ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+         ObjectOutputStream out = new ObjectOutputStream(bytes)) {
+      out.writeObject(metadata);
+      out.writeInt(cells.length);
+      for (byte[] cell : cells) {
+        out.writeInt(cell.length);
+        out.write(cell);
+      }
+      out.flush();
+      return bytes.toByteArray();
+    }
+  }
+
+  // Reads one serialized cell back through a cache entry.
+  private Object readCell(final byte[] serializedCell) throws SQLException, IOException {
+    final ResultSet decoded = CachedResultSet.deserializeFromByteArray(entryWithCells(serializedCell));
+    assertTrue(decoded.next());
+    return decoded.getObject(1);
+  }
+
+  private static byte[] serialize(final Object value) throws IOException {
+    try (ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+         ObjectOutputStream out = new ObjectOutputStream(bytes)) {
+      out.writeObject(value);
+      out.flush();
+      return bytes.toByteArray();
     }
   }
 

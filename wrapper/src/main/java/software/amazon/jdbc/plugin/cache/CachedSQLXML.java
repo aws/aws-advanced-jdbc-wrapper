@@ -56,7 +56,7 @@ public class CachedSQLXML implements SQLXML, Serializable {
 
   // Per-connection configuration used by getSource(...) to decide whether StreamSource is
   // permitted. Marked transient so that a serialized CachedSQLXML in the cache cannot supply
-  // its own config: after readObject() the field is null, and CachedRow.get() injects the
+  // its own config: after readObject() the field is null, and CachedResultSet injects the
   // real per-connection config before any caller can consult it. Any code path that reaches
   // getSource() without an injected config falls back to CacheDeserializationConfig.STRICT.
   private transient @Nullable CacheDeserializationConfig config;
