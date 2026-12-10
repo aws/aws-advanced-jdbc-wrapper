@@ -88,13 +88,13 @@ tenant's pool must serve only that tenant. This approach does not depend on
 | `cacheUsername`                     | 3.3.0 | String  |    No    | Username for Valkey cache regular authentication.                                                                                                                                                                                                           | `null`        |
 | `cachePassword`                     | 3.3.0 | String  |    No    | Password for Valkey cache regular authentication.                                                                                                                                                                                                           | `null`        |
 | `cacheName`                         | 3.3.0 | String  |    No    | Explicit cache name for ElastiCache IAM authentication.                                                                                                                                                                                                     | `null`        |
-| `cacheIamRegion`                    | 3.3.0 | String  |    No    | AWS region for ElastiCache IAM authentication.                                                                                                                                                                                                              | `null`        |
+| `cacheIamRegion`                    | 3.3.0 | String  |    No    | AWS region for ElastiCache IAM authentication. Setting it turns on IAM authentication. See [Securing the cache with IAM authentication and access control](#securing-the-cache-with-iam-authentication-and-access-control). | `null`        |
 | `cacheMaxQuerySize`                 | 3.3.0 | Integer |    No    | The max length of the query for remote caching.                                                                                                                                                                                                             | `16384`       |
 | `cacheDeserializationMaxDepth`      | 4.8.0 | Integer |    No    | Maximum object graph depth allowed when deserializing a cached value. Each nested object or array adds one level. Increase it only for a legitimate deeper custom value; larger values weaken protection against stack exhaustion.                         | `20`          |
 | `cacheEnableDatabaseMultiTenancy`   | 4.5.0 | Boolean |    No    | Adds supported PostgreSQL role/search-path state or MySQL/MariaDB account/role/database state to cache keys as best-effort hardening. Not a security boundary. | `false` |
 | `cacheConnectionTimeoutMs`          | 3.3.0 | Integer |    No    | Cache connection request timeout duration in milliseconds.                                                                                                                                                                                                  | `2000`        |
 | `cacheConnectionPoolSize`           | 3.3.0 | Integer |    No    | Cache connection pool size.                                                                                                                                                                                                                                 | `20`          |
-| `cacheKeyPrefix`                    | 3.3.0 | String  |    No    | Optional static prefix for separating cache keyspaces (max 10 characters). Use a distinct prefix per tenant to separate tenant cache entries; see [Recommended: separate tenants with `cacheKeyPrefix`](#recommended-separate-tenants-with-cachekeyprefix). | `null`        |
+| `cacheKeyPrefix`                    | 3.3.0 | String  |    No    | Optional static prefix for separating cache keyspaces (max 10 characters). Use a distinct prefix per tenant to separate tenant cache entries; see [Recommended: separate tenants with `cacheKeyPrefix`](#recommended-separate-tenants-with-cachekeyprefix). An ElastiCache access string needs the prefix to restrict the cache user to the plugin's keys; see [Securing the cache with IAM authentication and access control](#securing-the-cache-with-iam-authentication-and-access-control). | `null`        |
 | `failWhenCacheDown`                 | 3.3.0 | Boolean |    No    | Whether to throw SQLException on cache failures under Degraded mode or make queries fall back to the database.                                                                                                                                              | `false`       |
 | `cacheInFlightWriteSizeLimitBytes`  | 3.3.0 | Integer |    No    | Maximum in-flight write size in Bytes to the cache server before triggering degraded mode.                                                                                                                                                                  | `50MB`        |
 | `cacheHealthCheckInHealthyState`    | 3.3.0 | Boolean |    No    | Whether to run health checks (pings) in healthy state.                                                                                                                                                                                                      | `false`       |
@@ -301,7 +301,8 @@ cache reads but may write their database results to the cache.
 >
 > Anyone who can connect to the cache cluster can read and overwrite every cached result.
 > `cacheKeyPrefix` only separates keys; it does not restrict access. Protect the cache cluster as
-> you would the database.
+> you would the database. See
+> [Securing the cache with IAM authentication and access control](#securing-the-cache-with-iam-authentication-and-access-control).
 
 > [!WARNING]
 > Cache hits do not query the database to revalidate authorization. External changes such as
@@ -321,7 +322,136 @@ The plugin uses a dedicated connection pool to Valkey server with configurable c
 
 ### Cache Authentication
 
-The plugin supports plain username/password authentication for generic Valkey deployments, and IAM authentication for AWS ElastiCache.
+The plugin supports plain username/password authentication for generic Valkey deployments, and IAM authentication for AWS ElastiCache. For production on AWS, use IAM authentication with a cache user that can reach only the plugin's keys and commands. See [Securing the cache with IAM authentication and access control](#securing-the-cache-with-iam-authentication-and-access-control).
+
+### Securing the cache with IAM authentication and access control
+
+Any client that can authenticate to the cache can read and overwrite every cached result that its cache user can reach. Follow these steps to give the plugin an ElastiCache user that authenticates with IAM and has access to only the plugin's keys and commands. For background, see [Role-Based Access Control (RBAC)](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Clusters.RBAC.html) and [Authenticating with IAM](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/auth-iam.html) in the Amazon ElastiCache User Guide.
+
+1. Check the prerequisites. IAM authentication requires ElastiCache for Valkey 7.2 or later, or Redis OSS 7.0 or later. In-transit encryption (TLS) must be enabled on the cache. For a replication group, do not set the transit encryption mode to `preferred`.
+
+2. Choose a `cacheKeyPrefix` for the application, for example `orders:`. The prefix can have at most 10 characters. Every key the plugin writes is the prefix followed by the SHA-384 hash of the key parts in [Query result correctness](#query-result-correctness). Without a prefix, the keys are raw hashes, and no ACL key pattern can match only the plugin's keys. Use letters, digits, and a final `:`. Do not use the glob characters `*`, `?`, `[`, `]`, or `\`. Make sure that no prefix on the cache begins with another prefix, because the pattern `~orders:*` also matches the keys of a prefix `orders:eu`.
+
+3. Create an IAM-enabled ElastiCache user. For IAM users, the user ID and the user name must be the same. The user ID can have at most 40 characters. It must start with a letter and can contain only ASCII letters, digits, and single hyphens. Use lowercase letters, because ElastiCache stores the user ID in lowercase. For a Redis OSS cache, use `--engine redis`.
+
+   ```bash
+   aws elasticache create-user \
+     --user-id jdbc-orders \
+     --user-name jdbc-orders \
+     --engine VALKEY \
+     --authentication-mode Type=iam \
+     --access-string "on ~orders:* -@all +get +set +ping +info +cluster|slots +readonly"
+   ```
+
+   The access string turns the user on, allows only keys that start with the prefix, removes all commands, and then adds the commands in the following table one by one.
+
+   | Command                         | Sent by | Purpose                                                                             |
+   |---------------------------------|---------|-------------------------------------------------------------------------------------|
+   | `GET`                           | Plugin  | Reads a cached result.                                                              |
+   | `SET`                           | Plugin  | Writes a cached result with an `EX` expiry.                                         |
+   | `PING`                          | Plugin and GLIDE | Runs the health checks that return the plugin to healthy mode, and checks new connections in cluster mode. |
+   | `INFO`                          | Plugin and GLIDE | The plugin runs `INFO CLUSTER` to detect cluster mode. GLIDE runs `INFO REPLICATION` to find the primary. Without `INFO`, the plugin cannot write to the cache. |
+   | `CLUSTER SLOTS`                 | GLIDE   | Discovers the cluster topology. Required in cluster mode and on serverless caches.  |
+   | `READONLY`                      | GLIDE   | Allows reads from replicas. Required in cluster mode.                               |
+
+   GLIDE also sends `AUTH` and `HELLO` to authenticate. Valkey always allows these two commands, so the access string does not list them. GLIDE also tries `CLIENT SETINFO` and `CLIENT SETNAME` on new connections and continues when they are denied, so the plugin does not need them.
+
+   Do not use command categories such as `+@write` or `+@read` in place of the list. A key pattern limits only the keys that a command names, so it does not limit a command that names no key. The `@write` category includes `FLUSHALL` and `FLUSHDB`, which delete every key on the cache.
+
+4. Create a user group that contains the user, and attach the group to the cache. A `VALKEY` user group turns off the `default` user when you attach it to a cache.
+
+   Attaching the group changes who can connect to the cache. Put every user that needs the cache in the group first, including an administrator user. If the cache already has a user group, add `jdbc-orders` to that group with `aws elasticache modify-user-group --user-group-id <existing-group> --user-ids-to-add jdbc-orders` instead.
+
+   ```bash
+   aws elasticache create-user-group \
+     --user-group-id jdbc-orders-group \
+     --engine VALKEY \
+     --user-ids jdbc-orders
+
+   # Replication group
+   aws elasticache modify-replication-group \
+     --replication-group-id my-cache \
+     --user-group-ids-to-add jdbc-orders-group
+
+   # Serverless cache
+   aws elasticache modify-serverless-cache \
+     --serverless-cache-name my-cache \
+     --user-group-id jdbc-orders-group
+   ```
+
+   A Redis OSS cache accepts only `REDIS` user groups, and every `REDIS` user group contains a user named `default`. Replace the built-in `default` user with one that is turned off, and put that user in the group:
+
+   ```bash
+   aws elasticache create-user \
+     --user-id jdbc-orders-default \
+     --user-name default \
+     --engine redis \
+     --passwords "<a password of 16 to 128 characters>" \
+     --access-string "off -@all"
+
+   aws elasticache create-user-group \
+     --user-group-id jdbc-orders-group \
+     --engine redis \
+     --user-ids jdbc-orders-default jdbc-orders
+   ```
+
+5. Grant `elasticache:Connect` on the cache and on the user to the application's IAM role only. For a serverless cache, use the resource type `serverlesscache:my-cache` in place of `replicationgroup:my-cache`.
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {
+         "Effect": "Allow",
+         "Action": "elasticache:Connect",
+         "Resource": [
+           "arn:aws:elasticache:us-east-1:123456789012:replicationgroup:my-cache",
+           "arn:aws:elasticache:us-east-1:123456789012:user:jdbc-orders"
+         ]
+       }
+     ]
+   }
+   ```
+
+   ```bash
+   aws iam put-role-policy \
+     --role-name my-application-role \
+     --policy-name jdbc-orders-cache-connect \
+     --policy-document file://jdbc-orders-cache-connect.json
+   ```
+
+   To limit where connections can come from, add a condition. Replication groups support `aws:SourceIp`. Serverless caches with a VPC endpoint support `aws:SourceVpc` and `aws:SourceVpce`.
+
+   Grant `elasticache:CreateUser`, `elasticache:ModifyUser`, `elasticache:CreateUserGroup`, `elasticache:ModifyUserGroup`, `elasticache:ModifyReplicationGroup`, and `elasticache:ModifyServerlessCache` only to the administrators of the cache. With these actions, a principal can change the user's access string, add a broader user to the group, or replace the group on the cache.
+
+6. Set the wrapper properties. Run the application with the IAM role from step 5. GLIDE generates the IAM authentication tokens from the AWS credentials of the application process, and it refreshes them before they expire.
+
+   ```java
+   props.setProperty("cacheEndpointAddrRw", "<primary or configuration endpoint>:6379");
+   props.setProperty("cacheEndpointAddrRo", "<reader endpoint>:6379"); // optional
+   props.setProperty("cacheName", "my-cache");          // replication group ID or serverless cache name, in lowercase
+   props.setProperty("cacheUsername", "jdbc-orders");   // the user ID from step 3
+   props.setProperty("cacheIamRegion", "us-east-1");    // setting this property turns on IAM authentication
+   props.setProperty("cacheKeyPrefix", "orders:");      // must match the key pattern in the access string
+   ```
+
+   Do not set `cachePassword`. The plugin rejects a configuration that sets both `cachePassword` and `cacheIamRegion`. Leave `cacheUseSSL` at its default, `true`. ElastiCache converts cache names to lowercase, so give `cacheName` in lowercase. An IAM authentication token is valid for 15 minutes. ElastiCache disconnects an IAM-authenticated connection after 12 hours unless the client authenticates again with a new token.
+
+7. Know what this setup protects against. It stops:
+
+   - Other cache users whose access strings exclude the prefix from reading or overwriting the plugin's entries.
+   - Use of a leaked password, because the plugin's user has no password and each token expires after 15 minutes.
+   - Connections as the `default` user.
+   - The plugin's user from running any command outside the list, such as `FLUSHALL`, `KEYS`, `SCAN`, `DEL`, or `CONFIG`.
+
+   It does not stop:
+
+   - Any code that runs with the application's IAM role. That code can connect as the plugin's user and read or overwrite every entry under the prefix.
+   - Any IAM principal whose policies allow `elasticache:Connect` on the cache and the user, for example through `elasticache:*` or `"Resource": "*"`.
+   - Any principal that can change ElastiCache users, user groups, or the cache, or the IAM policies in step 5.
+   - An attacker who controls a cache node.
+
+   The plugin's user cannot delete keys. To remove cached entries, as described in [Invalidation of cached entries](#invalidation-of-cached-entries), connect as a separate administrator user.
 
 ### Cache Health Monitoring and Failure Handling
 
