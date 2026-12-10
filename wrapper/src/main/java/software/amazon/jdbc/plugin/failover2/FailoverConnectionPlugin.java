@@ -51,6 +51,7 @@ import software.amazon.jdbc.plugin.failover.FailoverFailedSQLException;
 import software.amazon.jdbc.plugin.failover.FailoverMode;
 import software.amazon.jdbc.plugin.failover.FailoverSuccessSQLException;
 import software.amazon.jdbc.plugin.failover.TransactionStateUnknownSQLException;
+import software.amazon.jdbc.plugin.failover.UnsupportedReaderHostSelectorStrategySQLException;
 import software.amazon.jdbc.plugin.failover.XaFailoverNotSupportedSQLException;
 import software.amazon.jdbc.plugin.staledns.AuroraStaleDnsHelper;
 import software.amazon.jdbc.targetdriverdialect.TargetDriverDialect;
@@ -418,7 +419,7 @@ public class FailoverConnectionPlugin extends AbstractConnectionPlugin implement
             "Failover.unsupportedReaderHostSelectorStrategy",
             new Object[] {this.failoverReaderHostSelectorStrategySetting});
         LOGGER.severe(message);
-        throw SqlExceptionFactory.create(SqlState.INVALID_ATTRIBUTE_VALUE, message);
+        throw new UnsupportedReaderHostSelectorStrategySQLException(message);
       }
 
       // When we pass a timeout of 0, we inform the plugin service that it should update its topology without waiting

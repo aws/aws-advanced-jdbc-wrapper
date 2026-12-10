@@ -62,12 +62,13 @@ import software.amazon.jdbc.PluginService;
 import software.amazon.jdbc.RandomHostSelector;
 import software.amazon.jdbc.hostavailability.SimpleHostAvailabilityStrategy;
 import software.amazon.jdbc.plugin.failover.FailoverFailedSQLException;
-import software.amazon.jdbc.plugin.failover.FailoverSQLException;
 import software.amazon.jdbc.plugin.failover.FailoverSuccessSQLException;
+import software.amazon.jdbc.plugin.failover.UnsupportedReaderHostSelectorStrategySQLException;
 import software.amazon.jdbc.plugin.failover2.FailoverConnectionPlugin;
 import software.amazon.jdbc.targetdriverdialect.TargetDriverDialect;
 import software.amazon.jdbc.util.FullServicesContainer;
 import software.amazon.jdbc.util.Utils;
+import software.amazon.jdbc.util.telemetry.TelemetryContext;
 import software.amazon.jdbc.util.telemetry.TelemetryCounter;
 import software.amazon.jdbc.util.telemetry.TelemetryFactory;
 
@@ -311,13 +312,28 @@ class GlobalDbFailoverConnectionPluginTest {
   }
 
   @ParameterizedTest
-  @EnumSource(value = GlobalDbFailoverMode.class, names = {"STRICT_HOME_READER", "HOME_READER_OR_WRITER"})
+  @EnumSource(
+      value = GlobalDbFailoverMode.class,
+      names = {
+          "STRICT_HOME_READER",
+          "STRICT_OUT_OF_HOME_READER",
+          "STRICT_ANY_READER",
+          "HOME_READER_OR_WRITER",
+          "OUT_OF_HOME_READER_OR_WRITER",
+          "ANY_READER_OR_WRITER"
+      })
   void testUnsupportedReaderStrategyFailsBeforeTopologyRefresh(final GlobalDbFailoverMode mode)
       throws SQLException {
-    final HostRole selectionRole = mode == GlobalDbFailoverMode.STRICT_HOME_READER ? HostRole.READER : null;
+    final HostRole selectionRole = mode == GlobalDbFailoverMode.STRICT_HOME_READER
+            || mode == GlobalDbFailoverMode.STRICT_OUT_OF_HOME_READER
+            || mode == GlobalDbFailoverMode.STRICT_ANY_READER
+        ? HostRole.READER
+        : null;
     final TelemetryCounter readerTriggered = mock(TelemetryCounter.class);
+    final TelemetryCounter readerSuccess = mock(TelemetryCounter.class);
     final TelemetryCounter readerFailed = mock(TelemetryCounter.class);
-    stubReaderCounters(readerTriggered, readerFailed);
+    final TelemetryContext telemetryContext = mock(TelemetryContext.class);
+    stubReaderTelemetry(readerTriggered, readerSuccess, readerFailed, telemetryContext);
     when(this.pluginService.acceptsStrategy(selectionRole, UNSUPPORTED_STRATEGY)).thenReturn(false);
     // What ConnectionPluginManager does with an unsupported strategy. RetryUtil takes it for "no host" and retries.
     when(this.pluginService.getHostSpecByStrategy(anyList(), any(), eq(UNSUPPORTED_STRATEGY)))
@@ -325,8 +341,8 @@ class GlobalDbFailoverConnectionPluginTest {
     this.topology.set(Arrays.asList(OHIO_1_WRITER, OHIO_2));
     final GlobalDbFailoverConnectionPlugin plugin = newPlugin(mode, mode, UNSUPPORTED_STRATEGY);
 
-    // The exception stays a failover exception, so the plugins that clean up after a failover still do.
-    final FailoverSQLException exception = assertThrowsExactly(FailoverSQLException.class, plugin::failover);
+    final UnsupportedReaderHostSelectorStrategySQLException exception = assertThrowsExactly(
+        UnsupportedReaderHostSelectorStrategySQLException.class, plugin::failover);
 
     assertTrue(exception.getMessage().contains(UNSUPPORTED_STRATEGY), exception.getMessage());
     assertEquals("HY024", exception.getSQLState());
@@ -334,7 +350,12 @@ class GlobalDbFailoverConnectionPluginTest {
     verify(this.pluginService, never()).getHostSpecByStrategy(anyList(), any(), anyString());
     verify(this.pluginService, never()).connect(any(HostSpec.class), any(Properties.class), any());
     verify(readerTriggered).inc();
+    verify(readerSuccess, never()).inc();
     verify(readerFailed).inc();
+    verify(telemetryContext, never()).setSuccess(true);
+    verify(telemetryContext).setSuccess(false);
+    verify(telemetryContext).setException(exception);
+    verify(telemetryContext).closeContext();
   }
 
   @Test
@@ -349,7 +370,8 @@ class GlobalDbFailoverConnectionPluginTest {
     final GlobalDbFailoverConnectionPlugin plugin = newPlugin(
         GlobalDbFailoverMode.STRICT_WRITER, GlobalDbFailoverMode.STRICT_HOME_READER, UNSUPPORTED_STRATEGY);
 
-    final FailoverSQLException exception = assertThrowsExactly(FailoverSQLException.class, plugin::failover);
+    final UnsupportedReaderHostSelectorStrategySQLException exception = assertThrowsExactly(
+        UnsupportedReaderHostSelectorStrategySQLException.class, plugin::failover);
 
     assertEquals("HY024", exception.getSQLState());
     final InOrder order = inOrder(this.pluginService);
@@ -371,7 +393,7 @@ class GlobalDbFailoverConnectionPluginTest {
         GlobalDbFailoverMode.STRICT_HOME_READER, GlobalDbFailoverMode.HOME_READER_OR_WRITER, UNSUPPORTED_STRATEGY);
 
     // The writer is in the home region, so the strict home reader mode applies and refuses the strategy.
-    assertThrowsExactly(FailoverSQLException.class, plugin::failover);
+    assertThrowsExactly(UnsupportedReaderHostSelectorStrategySQLException.class, plugin::failover);
 
     verify(this.pluginService).forceRefreshHostList(true, 1000);
   }
@@ -385,7 +407,7 @@ class GlobalDbFailoverConnectionPluginTest {
     final GlobalDbFailoverConnectionPlugin plugin = newPlugin(
         GlobalDbFailoverMode.STRICT_HOME_READER, GlobalDbFailoverMode.HOME_READER_OR_WRITER, UNSUPPORTED_STRATEGY);
 
-    assertThrowsExactly(FailoverSQLException.class, plugin::failover);
+    assertThrowsExactly(UnsupportedReaderHostSelectorStrategySQLException.class, plugin::failover);
 
     verify(this.pluginService, never()).forceRefreshHostList(anyBoolean(), anyLong());
   }
@@ -456,6 +478,19 @@ class GlobalDbFailoverConnectionPluginTest {
     final TelemetryFactory telemetryFactory = mock(TelemetryFactory.class);
     when(telemetryFactory.createCounter("readerFailover.triggered.count")).thenReturn(triggered);
     when(telemetryFactory.createCounter("readerFailover.completed.failed.count")).thenReturn(failed);
+    when(this.pluginService.getTelemetryFactory()).thenReturn(telemetryFactory);
+  }
+
+  private void stubReaderTelemetry(
+      final TelemetryCounter triggered,
+      final TelemetryCounter success,
+      final TelemetryCounter failed,
+      final TelemetryContext telemetryContext) {
+    final TelemetryFactory telemetryFactory = mock(TelemetryFactory.class);
+    when(telemetryFactory.createCounter("readerFailover.triggered.count")).thenReturn(triggered);
+    when(telemetryFactory.createCounter("readerFailover.completed.success.count")).thenReturn(success);
+    when(telemetryFactory.createCounter("readerFailover.completed.failed.count")).thenReturn(failed);
+    when(telemetryFactory.openTelemetryContext(anyString(), any())).thenReturn(telemetryContext);
     when(this.pluginService.getTelemetryFactory()).thenReturn(telemetryFactory);
   }
 
