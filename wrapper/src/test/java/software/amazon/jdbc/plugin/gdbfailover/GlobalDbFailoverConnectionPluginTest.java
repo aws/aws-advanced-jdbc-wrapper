@@ -31,6 +31,7 @@ import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -347,6 +348,7 @@ class GlobalDbFailoverConnectionPluginTest {
     assertTrue(exception.getMessage().contains(UNSUPPORTED_STRATEGY), exception.getMessage());
     assertEquals("HY024", exception.getSQLState());
     verify(this.pluginService, never()).forceRefreshHostList(anyBoolean(), anyLong());
+    verify(this.pluginService).acceptsStrategy(selectionRole, UNSUPPORTED_STRATEGY);
     verify(this.pluginService, never()).getHostSpecByStrategy(anyList(), any(), anyString());
     verify(this.pluginService, never()).connect(any(HostSpec.class), any(Properties.class), any());
     verify(readerTriggered).inc();
@@ -396,6 +398,8 @@ class GlobalDbFailoverConnectionPluginTest {
     assertThrowsExactly(UnsupportedReaderHostSelectorStrategySQLException.class, plugin::failover);
 
     verify(this.pluginService).forceRefreshHostList(true, 1000);
+    verify(this.pluginService, times(2)).acceptsStrategy(HostRole.READER, UNSUPPORTED_STRATEGY);
+    verify(this.pluginService).acceptsStrategy(null, UNSUPPORTED_STRATEGY);
   }
 
   @Test
@@ -410,6 +414,8 @@ class GlobalDbFailoverConnectionPluginTest {
     assertThrowsExactly(UnsupportedReaderHostSelectorStrategySQLException.class, plugin::failover);
 
     verify(this.pluginService, never()).forceRefreshHostList(anyBoolean(), anyLong());
+    verify(this.pluginService).acceptsStrategy(HostRole.READER, UNSUPPORTED_STRATEGY);
+    verify(this.pluginService).acceptsStrategy(null, UNSUPPORTED_STRATEGY);
   }
 
   @ParameterizedTest

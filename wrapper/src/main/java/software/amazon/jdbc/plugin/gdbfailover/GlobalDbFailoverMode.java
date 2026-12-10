@@ -19,15 +19,26 @@ package software.amazon.jdbc.plugin.gdbfailover;
 import java.util.HashMap;
 import java.util.Map;
 import org.checkerframework.checker.nullness.qual.Nullable;
+import software.amazon.jdbc.HostRole;
 
 public enum GlobalDbFailoverMode {
-  STRICT_WRITER,
-  STRICT_HOME_READER,
-  STRICT_OUT_OF_HOME_READER,
-  STRICT_ANY_READER,
-  HOME_READER_OR_WRITER,
-  OUT_OF_HOME_READER_OR_WRITER,
-  ANY_READER_OR_WRITER;
+  STRICT_WRITER(null),
+  STRICT_HOME_READER(HostRole.READER),
+  STRICT_OUT_OF_HOME_READER(HostRole.READER),
+  STRICT_ANY_READER(HostRole.READER),
+  HOME_READER_OR_WRITER(null),
+  OUT_OF_HOME_READER_OR_WRITER(null),
+  ANY_READER_OR_WRITER(null);
+
+  private final @Nullable HostRole readerSelectionRole;
+
+  GlobalDbFailoverMode(final @Nullable HostRole readerSelectionRole) {
+    this.readerSelectionRole = readerSelectionRole;
+  }
+
+  public @Nullable HostRole getReaderSelectionRole() {
+    return this.readerSelectionRole;
+  }
 
   private static final Map<String, GlobalDbFailoverMode> nameToValue = new HashMap<String, GlobalDbFailoverMode>() {
     {
