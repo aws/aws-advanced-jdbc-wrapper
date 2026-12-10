@@ -19,12 +19,16 @@ package software.amazon.jdbc.plugin.gdbfailover;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertThrowsExactly;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -41,17 +45,26 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.InOrder;
 import software.amazon.jdbc.ConnectionPlugin;
 import software.amazon.jdbc.HostRole;
 import software.amazon.jdbc.HostSpec;
 import software.amazon.jdbc.HostSpecBuilder;
 import software.amazon.jdbc.PluginService;
+import software.amazon.jdbc.RandomHostSelector;
 import software.amazon.jdbc.hostavailability.SimpleHostAvailabilityStrategy;
 import software.amazon.jdbc.plugin.failover.FailoverFailedSQLException;
+import software.amazon.jdbc.plugin.failover.FailoverSQLException;
 import software.amazon.jdbc.plugin.failover.FailoverSuccessSQLException;
+import software.amazon.jdbc.plugin.failover2.FailoverConnectionPlugin;
 import software.amazon.jdbc.targetdriverdialect.TargetDriverDialect;
 import software.amazon.jdbc.util.FullServicesContainer;
 import software.amazon.jdbc.util.Utils;
@@ -59,6 +72,8 @@ import software.amazon.jdbc.util.telemetry.TelemetryCounter;
 import software.amazon.jdbc.util.telemetry.TelemetryFactory;
 
 class GlobalDbFailoverConnectionPluginTest {
+
+  private static final String UNSUPPORTED_STRATEGY = "roundRobbin";
 
   private static final HostSpec OHIO_1 = host("global-ohio-mysql-instance-1.abc.us-east-2.rds.amazonaws.com",
       HostRole.READER);
@@ -88,6 +103,7 @@ class GlobalDbFailoverConnectionPluginTest {
     when(this.pluginService.forceRefreshHostList(anyBoolean(), anyLong())).thenReturn(true);
     when(this.pluginService.getAllHosts()).thenAnswer(i -> this.topology.get());
     when(this.pluginService.getHosts()).thenAnswer(i -> this.topology.get());
+    when(this.pluginService.acceptsStrategy(any(), anyString())).thenReturn(true);
   }
 
   /** Records the attempts and lets each test decide what happens during them. */
@@ -292,5 +308,182 @@ class GlobalDbFailoverConnectionPluginTest {
     verify(writerTriggered).inc();
     verify(writerSuccess).inc();
     verify(writerFailed, never()).inc();
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = GlobalDbFailoverMode.class, names = {"STRICT_HOME_READER", "HOME_READER_OR_WRITER"})
+  void testUnsupportedReaderStrategyFailsBeforeTopologyRefresh(final GlobalDbFailoverMode mode)
+      throws SQLException {
+    final HostRole selectionRole = mode == GlobalDbFailoverMode.STRICT_HOME_READER ? HostRole.READER : null;
+    final TelemetryCounter readerTriggered = mock(TelemetryCounter.class);
+    final TelemetryCounter readerFailed = mock(TelemetryCounter.class);
+    stubReaderCounters(readerTriggered, readerFailed);
+    when(this.pluginService.acceptsStrategy(selectionRole, UNSUPPORTED_STRATEGY)).thenReturn(false);
+    // What ConnectionPluginManager does with an unsupported strategy. RetryUtil takes it for "no host" and retries.
+    when(this.pluginService.getHostSpecByStrategy(anyList(), any(), eq(UNSUPPORTED_STRATEGY)))
+        .thenThrow(new SQLException(new UnsupportedOperationException("unsupported strategy")));
+    this.topology.set(Arrays.asList(OHIO_1_WRITER, OHIO_2));
+    final GlobalDbFailoverConnectionPlugin plugin = newPlugin(mode, mode, UNSUPPORTED_STRATEGY);
+
+    // The exception stays a failover exception, so the plugins that clean up after a failover still do.
+    final FailoverSQLException exception = assertThrowsExactly(FailoverSQLException.class, plugin::failover);
+
+    assertTrue(exception.getMessage().contains(UNSUPPORTED_STRATEGY), exception.getMessage());
+    assertEquals("HY024", exception.getSQLState());
+    verify(this.pluginService, never()).forceRefreshHostList(anyBoolean(), anyLong());
+    verify(this.pluginService, never()).getHostSpecByStrategy(anyList(), any(), anyString());
+    verify(this.pluginService, never()).connect(any(HostSpec.class), any(Properties.class), any());
+    verify(readerTriggered).inc();
+    verify(readerFailed).inc();
+  }
+
+  @Test
+  void testUnsupportedReaderStrategyInMixedConfigurationFailsAfterTopologyRefresh() throws SQLException {
+    // The writer is outside the home region, so the inactive mode (a reader mode) applies. Which mode applies is
+    // only known after the first refresh, so that is when the strategy is checked.
+    final TelemetryCounter readerTriggered = mock(TelemetryCounter.class);
+    final TelemetryCounter readerFailed = mock(TelemetryCounter.class);
+    stubReaderCounters(readerTriggered, readerFailed);
+    when(this.pluginService.acceptsStrategy(any(), eq(UNSUPPORTED_STRATEGY))).thenReturn(false);
+    this.topology.set(Arrays.asList(OREGON_1, OHIO_1, OHIO_2));
+    final GlobalDbFailoverConnectionPlugin plugin = newPlugin(
+        GlobalDbFailoverMode.STRICT_WRITER, GlobalDbFailoverMode.STRICT_HOME_READER, UNSUPPORTED_STRATEGY);
+
+    final FailoverSQLException exception = assertThrowsExactly(FailoverSQLException.class, plugin::failover);
+
+    assertEquals("HY024", exception.getSQLState());
+    final InOrder order = inOrder(this.pluginService);
+    order.verify(this.pluginService).forceRefreshHostList(true, 1000);
+    order.verify(this.pluginService).acceptsStrategy(HostRole.READER, UNSUPPORTED_STRATEGY);
+    verify(this.pluginService, never()).getHostSpecByStrategy(anyList(), any(), anyString());
+    verify(readerTriggered).inc();
+    verify(readerFailed).inc();
+  }
+
+  @Test
+  void testUnsupportedStrategyForOnlyOneModeRoleDoesNotFailBeforeTopologyRefresh() throws SQLException {
+    // The two modes select with different roles. Only one of them is refused, so it is not yet certain that no
+    // reader can be selected, and the check waits for the mode in effect.
+    when(this.pluginService.acceptsStrategy(HostRole.READER, UNSUPPORTED_STRATEGY)).thenReturn(false);
+    when(this.pluginService.acceptsStrategy(null, UNSUPPORTED_STRATEGY)).thenReturn(true);
+    this.topology.set(Arrays.asList(OHIO_1_WRITER, OHIO_2));
+    final GlobalDbFailoverConnectionPlugin plugin = newPlugin(
+        GlobalDbFailoverMode.STRICT_HOME_READER, GlobalDbFailoverMode.HOME_READER_OR_WRITER, UNSUPPORTED_STRATEGY);
+
+    // The writer is in the home region, so the strict home reader mode applies and refuses the strategy.
+    assertThrowsExactly(FailoverSQLException.class, plugin::failover);
+
+    verify(this.pluginService).forceRefreshHostList(true, 1000);
+  }
+
+  @Test
+  void testUnsupportedStrategyForBothModeRolesFailsBeforeTopologyRefresh() throws SQLException {
+    // The two modes select with different roles and the strategy is refused for both, so no mode can select a
+    // reader and there is nothing to wait for.
+    when(this.pluginService.acceptsStrategy(any(), eq(UNSUPPORTED_STRATEGY))).thenReturn(false);
+    this.topology.set(Arrays.asList(OHIO_1_WRITER, OHIO_2));
+    final GlobalDbFailoverConnectionPlugin plugin = newPlugin(
+        GlobalDbFailoverMode.STRICT_HOME_READER, GlobalDbFailoverMode.HOME_READER_OR_WRITER, UNSUPPORTED_STRATEGY);
+
+    assertThrowsExactly(FailoverSQLException.class, plugin::failover);
+
+    verify(this.pluginService, never()).forceRefreshHostList(anyBoolean(), anyLong());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void testUnsupportedReaderStrategyDoesNotAffectStrictWriter(final boolean strictWriterIsActiveMode)
+      throws SQLException {
+    // Strict-writer applies in the home region as the active mode and outside it as the inactive mode. Writer
+    // failover selects with its own default strategy, so the reader strategy is never checked, even though the
+    // other mode selects readers.
+    when(this.pluginService.acceptsStrategy(any(), eq(UNSUPPORTED_STRATEGY))).thenReturn(false);
+    final Connection connection = stubReaderFailoverTargets(HostRole.WRITER);
+    final GlobalDbFailoverConnectionPlugin plugin;
+    if (strictWriterIsActiveMode) {
+      this.topology.set(Arrays.asList(OHIO_1_WRITER, OHIO_2));
+      plugin = newPlugin(GlobalDbFailoverMode.STRICT_WRITER, GlobalDbFailoverMode.STRICT_HOME_READER,
+          UNSUPPORTED_STRATEGY);
+    } else {
+      this.topology.set(Arrays.asList(OREGON_1, OHIO_1, OHIO_2));
+      plugin = newPlugin(GlobalDbFailoverMode.STRICT_HOME_READER, GlobalDbFailoverMode.STRICT_WRITER,
+          UNSUPPORTED_STRATEGY);
+    }
+
+    assertThrows(FailoverSuccessSQLException.class, plugin::failover);
+
+    verify(this.pluginService).setCurrentConnection(eq(connection), any(HostSpec.class));
+    verify(this.pluginService, never()).acceptsStrategy(any(), eq(UNSUPPORTED_STRATEGY));
+  }
+
+  @Test
+  void testEmptyReaderStrategyFallsBackToRandom() throws SQLException {
+    // RetryUtil reads an empty value as random, so the check has to as well. It must not reject the empty string.
+    when(this.pluginService.acceptsStrategy(any(), eq(""))).thenReturn(false);
+    final Connection connection = stubReaderFailoverTargets(HostRole.READER);
+    this.topology.set(Arrays.asList(OHIO_1_WRITER, OHIO_2));
+    final GlobalDbFailoverConnectionPlugin plugin = newPlugin(
+        GlobalDbFailoverMode.STRICT_HOME_READER, GlobalDbFailoverMode.STRICT_HOME_READER, "");
+
+    assertThrows(FailoverSuccessSQLException.class, plugin::failover);
+
+    verify(this.pluginService).setCurrentConnection(eq(connection), any(HostSpec.class));
+    verify(this.pluginService, never()).acceptsStrategy(any(), eq(""));
+    verify(this.pluginService, atLeastOnce()).acceptsStrategy(HostRole.READER, RandomHostSelector.STRATEGY_RANDOM);
+  }
+
+  static Stream<Throwable> strategyCheckFailures() {
+    return Stream.of(new SQLException("check failed"), new IllegalStateException("check failed"));
+  }
+
+  @ParameterizedTest
+  @MethodSource("strategyCheckFailures")
+  void testFailedStrategyCheckDoesNotEndFailover(final Throwable failure) throws SQLException {
+    // Not being able to ask whether the strategy is supported is not the same as being told it is not.
+    when(this.pluginService.acceptsStrategy(any(), anyString())).thenThrow(failure);
+    final Connection connection = stubReaderFailoverTargets(HostRole.READER);
+    this.topology.set(Arrays.asList(OHIO_1_WRITER, OHIO_2));
+    final GlobalDbFailoverConnectionPlugin plugin = newPlugin(
+        GlobalDbFailoverMode.STRICT_HOME_READER, GlobalDbFailoverMode.STRICT_HOME_READER,
+        RandomHostSelector.STRATEGY_RANDOM);
+
+    assertThrows(FailoverSuccessSQLException.class, plugin::failover);
+
+    verify(this.pluginService).setCurrentConnection(eq(connection), any(HostSpec.class));
+  }
+
+  private void stubReaderCounters(final TelemetryCounter triggered, final TelemetryCounter failed) {
+    final TelemetryFactory telemetryFactory = mock(TelemetryFactory.class);
+    when(telemetryFactory.createCounter("readerFailover.triggered.count")).thenReturn(triggered);
+    when(telemetryFactory.createCounter("readerFailover.completed.failed.count")).thenReturn(failed);
+    when(this.pluginService.getTelemetryFactory()).thenReturn(telemetryFactory);
+  }
+
+  /** Lets host selection pick the first allowed host and opens a connection that reports the given role. */
+  @SuppressWarnings("unchecked")
+  private Connection stubReaderFailoverTargets(final HostRole connectionRole) throws SQLException {
+    when(this.pluginService.getHostSpecBuilder())
+        .thenAnswer(i -> new HostSpecBuilder(new SimpleHostAvailabilityStrategy()));
+    when(this.pluginService.getHostSpecByStrategy(anyList(), any(), anyString()))
+        .thenAnswer(i -> ((List<HostSpec>) i.getArgument(0)).get(0));
+    final Connection connection = mock(Connection.class);
+    when(this.pluginService.connect(any(HostSpec.class), any(Properties.class), any(ConnectionPlugin.class)))
+        .thenReturn(connection);
+    when(this.pluginService.getHostRole(connection)).thenReturn(connectionRole);
+    return connection;
+  }
+
+  private GlobalDbFailoverConnectionPlugin newPlugin(
+      final GlobalDbFailoverMode activeMode, final GlobalDbFailoverMode inactiveMode, final String strategy) {
+    final Properties props = new Properties();
+    props.setProperty(FailoverConnectionPlugin.FAILOVER_TIMEOUT_MS.name, "1000");
+    props.setProperty(FailoverConnectionPlugin.FAILOVER_READER_HOST_SELECTOR_STRATEGY.name, strategy);
+    return new GlobalDbFailoverConnectionPlugin(this.servicesContainer, props) {
+      {
+        this.homeRegion = "us-east-2";
+        this.activeHomeFailoverMode = activeMode;
+        this.inactiveHomeFailoverMode = inactiveMode;
+      }
+    };
   }
 }

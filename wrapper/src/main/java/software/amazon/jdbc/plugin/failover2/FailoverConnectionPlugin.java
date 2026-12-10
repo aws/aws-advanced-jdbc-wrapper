@@ -43,6 +43,7 @@ import software.amazon.jdbc.NodeChangeOptions;
 import software.amazon.jdbc.PluginManagerService;
 import software.amazon.jdbc.PluginService;
 import software.amazon.jdbc.PropertyDefinition;
+import software.amazon.jdbc.RandomHostSelector;
 import software.amazon.jdbc.hostavailability.HostAvailability;
 import software.amazon.jdbc.hostlistprovider.HostListProviderService;
 import software.amazon.jdbc.plugin.AbstractConnectionPlugin;
@@ -64,6 +65,7 @@ import software.amazon.jdbc.util.RetryUtil;
 import software.amazon.jdbc.util.SqlExceptionFactory;
 import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StateSnapshotProvider;
+import software.amazon.jdbc.util.StringUtils;
 import software.amazon.jdbc.util.Utils;
 import software.amazon.jdbc.util.WrapperUtils;
 import software.amazon.jdbc.util.telemetry.TelemetryContext;
@@ -187,12 +189,11 @@ public class FailoverConnectionPlugin extends AbstractConnectionPlugin implement
     this.subscribedMethods = Collections.unmodifiableSet(methods);
   }
 
-  // FAILOVER_READER_HOST_SELECTOR_STRATEGY declares a non-null default ("random"), so getString never
-  // returns null here. The setting stays @NonNull because PluginService.getHostSpecByStrategy requires a
-  // non-null strategy name.
-  @SuppressWarnings("return")
+  // An empty value (failoverReaderHostSelectorStrategy=) is treated as absent, the way RetryUtil does, so the
+  // value that is validated is the value that is used.
   private static String resolveReaderHostSelectorStrategy(final Properties properties) {
-    return FAILOVER_READER_HOST_SELECTOR_STRATEGY.getString(properties);
+    final String strategy = FAILOVER_READER_HOST_SELECTOR_STRATEGY.getString(properties);
+    return StringUtils.isNullOrEmpty(strategy) ? RandomHostSelector.STRATEGY_RANDOM : strategy;
   }
 
   protected @NonNull HashSet<String> getSubscribedMethodNames() {
