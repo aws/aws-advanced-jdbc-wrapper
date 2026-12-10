@@ -25,6 +25,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -34,6 +35,7 @@ import software.amazon.jdbc.HostRole;
 import software.amazon.jdbc.HostSpec;
 import software.amazon.jdbc.PropertyDefinition;
 import software.amazon.jdbc.plugin.failover.FailoverFailedSQLException;
+import software.amazon.jdbc.plugin.failover.FailoverSQLException;
 import software.amazon.jdbc.plugin.failover.FailoverSuccessSQLException;
 import software.amazon.jdbc.plugin.failover.XaFailoverNotSupportedSQLException;
 import software.amazon.jdbc.plugin.failover2.FailoverConnectionPlugin;
@@ -209,6 +211,8 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
 
     try {
       LOGGER.info(() -> Messages.get("GlobalDbFailoverConnectionPlugin.startFailover"));
+
+      this.failFastIfNoModeCanSelectAReader();
 
       // It's expected that this method synchronously returns when topology is stabilized,
       // i.e. when cluster control plane has already chosen a new writer.
@@ -454,6 +458,70 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
     }
   }
 
+  /**
+   * Fails before the topology refresh when both failover modes select readers and none of them can use the
+   * configured strategy. The refresh can take the whole failover timeout, and a failed one would hide this error.
+   *
+   * <p>When one mode is strict-writer, the mode in effect depends on the region of the writer in the refreshed
+   * topology, so {@link #failoverToAllowedHost} checks once the mode is known.
+   */
+  private void failFastIfNoModeCanSelectAReader() throws SQLException {
+    if (this.activeHomeFailoverMode == GlobalDbFailoverMode.STRICT_WRITER
+        || this.inactiveHomeFailoverMode == GlobalDbFailoverMode.STRICT_WRITER) {
+      return;
+    }
+
+    if (this.isReaderStrategyUnsupported(readerSelectionRole(this.activeHomeFailoverMode))
+        && this.isReaderStrategyUnsupported(readerSelectionRole(this.inactiveHomeFailoverMode))) {
+      if (this.failoverReaderTriggeredCounter != null) {
+        this.failoverReaderTriggeredCounter.inc();
+      }
+      if (this.failoverReaderFailedCounter != null) {
+        this.failoverReaderFailedCounter.inc();
+      }
+      throw this.unsupportedReaderStrategyException();
+    }
+  }
+
+  /** The role {@link RetryUtil} passes to the host selection for a failover mode that selects readers. */
+  private static @Nullable HostRole readerSelectionRole(final GlobalDbFailoverMode mode) {
+    switch (mode) {
+      case STRICT_HOME_READER:
+      case STRICT_OUT_OF_HOME_READER:
+      case STRICT_ANY_READER:
+        return HostRole.READER;
+      default:
+        return null;
+    }
+  }
+
+  /**
+   * Tells whether the plugin manager reported that nothing accepts the configured reader strategy. Only a clean
+   * "no" counts: when the question can't be answered, the failover goes on as it did before.
+   */
+  private boolean isReaderStrategyUnsupported(final @Nullable HostRole role) {
+    try {
+      return !this.pluginService.acceptsStrategy(role, this.failoverReaderHostSelectorStrategySetting);
+    } catch (final SQLException | RuntimeException ex) {
+      LOGGER.log(Level.FINE, ex, () -> Messages.get(
+          "GlobalDbFailoverConnectionPlugin.unableToCheckReaderStrategy",
+          new Object[] {this.failoverReaderHostSelectorStrategySetting}));
+      return false;
+    }
+  }
+
+  /**
+   * The failover exception for an unsupported reader strategy. It stays a {@link FailoverSQLException}, so the
+   * plugins that clean up after a failover still do, and carries SQLState HY024.
+   */
+  private FailoverSQLException unsupportedReaderStrategyException() {
+    final String message = Messages.get(
+        "Failover.unsupportedReaderHostSelectorStrategy",
+        new Object[] {this.failoverReaderHostSelectorStrategySetting});
+    LOGGER.severe(message);
+    return new FailoverSQLException(message, SqlState.INVALID_ATTRIBUTE_VALUE.getState());
+  }
+
   protected void failoverToWriter(final HostSpec writerCandidate, final long failoverEndNano)
       throws SQLException {
     this.failoverToWriter(writerCandidate, failoverEndNano, null);
@@ -558,12 +626,8 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
     try {
       // An unsupported strategy can never select a host, so retrying until the timeout cannot help.
       // The role matches the one RetryUtil passes to getHostSpecByStrategy.
-      if (!this.pluginService.acceptsStrategy(verifyRole, this.failoverReaderHostSelectorStrategySetting)) {
-        final String message = Messages.get(
-            "Failover.unsupportedReaderHostSelectorStrategy",
-            new Object[] {this.failoverReaderHostSelectorStrategySetting});
-        LOGGER.severe(message);
-        throw SqlExceptionFactory.create(SqlState.INVALID_ATTRIBUTE_VALUE, message);
+      if (this.isReaderStrategyUnsupported(verifyRole)) {
+        throw this.unsupportedReaderStrategyException();
       }
 
       result = this.retryUtil.getAllowedConnection(

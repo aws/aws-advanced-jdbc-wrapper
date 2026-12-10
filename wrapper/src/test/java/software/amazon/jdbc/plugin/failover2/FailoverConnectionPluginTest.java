@@ -50,6 +50,7 @@ import software.amazon.jdbc.HostSpec;
 import software.amazon.jdbc.HostSpecBuilder;
 import software.amazon.jdbc.JdbcCallable;
 import software.amazon.jdbc.PluginService;
+import software.amazon.jdbc.RandomHostSelector;
 import software.amazon.jdbc.hostavailability.SimpleHostAvailabilityStrategy;
 import software.amazon.jdbc.plugin.failover.FailoverMode;
 import software.amazon.jdbc.plugin.failover.FailoverSuccessSQLException;
@@ -191,6 +192,23 @@ class FailoverConnectionPluginTest {
 
     assertThrows(FailoverSuccessSQLException.class, plugin::failoverReader);
 
+    verify(mockPluginService).setCurrentConnection(eq(readerConnection), any(HostSpec.class));
+  }
+
+  @Test
+  void test_failoverReader_emptyStrategy_isTreatedAsRandom() throws SQLException {
+    final FailoverConnectionPlugin plugin = initReaderFailover(FailoverMode.STRICT_READER, "");
+    // Only random is accepted, so the empty string would be rejected if it reached the check as it is.
+    when(mockPluginService.acceptsStrategy(HostRole.READER, RandomHostSelector.STRATEGY_RANDOM)).thenReturn(true);
+    when(mockPluginService.getHostSpecByStrategy(
+        anyList(), eq(HostRole.READER), eq(RandomHostSelector.STRATEGY_RANDOM))).thenReturn(READER_1);
+    final Connection readerConnection = mock(Connection.class);
+    when(mockPluginService.connect(eq(READER_1), any(Properties.class), any())).thenReturn(readerConnection);
+    when(mockPluginService.getHostRole(readerConnection)).thenReturn(HostRole.READER);
+
+    assertThrows(FailoverSuccessSQLException.class, plugin::failoverReader);
+
+    verify(mockPluginService, never()).acceptsStrategy(any(), eq(""));
     verify(mockPluginService).setCurrentConnection(eq(readerConnection), any(HostSpec.class));
   }
 
