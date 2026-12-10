@@ -328,11 +328,11 @@ The plugin supports plain username/password authentication for generic Valkey de
 
 Any client that can authenticate to the cache can read and overwrite every cached result that its cache user can reach. Follow these steps to give the plugin an ElastiCache user that authenticates with IAM and has access to only the plugin's keys and commands. For background, see [Role-Based Access Control (RBAC)](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Clusters.RBAC.html) and [Authenticating with IAM](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/auth-iam.html) in the Amazon ElastiCache User Guide.
 
-1. Check the prerequisites. IAM authentication requires ElastiCache for Valkey 7.2 or later, or Redis OSS 7.0 or later. In-transit encryption (TLS) must be enabled on the cache. For a replication group, do not set the transit encryption mode to `preferred`.
+Before you start, make sure that the cache meets the [IAM authentication limitations](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/auth-iam.html#auth-iam-limits), including the engine version and in-transit encryption (TLS). The plugin requires TLS. For a replication group, do not set the transit encryption mode to `preferred`. See [Enabling in-transit encryption](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/in-transit-encryption-enable.html).
 
-2. Choose a `cacheKeyPrefix` for the application, for example `orders:`. The prefix can have at most 10 characters. Every key the plugin writes is the prefix followed by the SHA-384 hash of the key parts in [Query result correctness](#query-result-correctness). Without a prefix, the keys are raw hashes, and no ACL key pattern can match only the plugin's keys. Use letters, digits, and a final `:`. Do not use the glob characters `*`, `?`, `[`, `]`, or `\`. Make sure that no prefix on the cache begins with another prefix, because the pattern `~orders:*` also matches the keys of a prefix `orders:eu`.
+1. Choose a `cacheKeyPrefix` for the application, for example `orders:`. The prefix can have at most 10 characters. Every key the plugin writes is the prefix followed by the SHA-384 hash of the key parts in [Query result correctness](#query-result-correctness). Without a prefix, the keys are raw hashes, and no ACL key pattern can match only the plugin's keys. Use letters, digits, and a final `:`. Do not use the glob characters `*`, `?`, `[`, `]`, or `\`. Make sure that no prefix on the cache begins with another prefix, because the pattern `~orders:*` also matches the keys of a prefix `orders:eu`.
 
-3. Create an IAM-enabled ElastiCache user. For IAM users, the user ID and the user name must be the same. The user ID can have at most 40 characters. It must start with a letter and can contain only ASCII letters, digits, and single hyphens. Use lowercase letters, because ElastiCache stores the user ID in lowercase. For a Redis OSS cache, use `--engine redis`.
+2. Create an IAM-enabled ElastiCache user. For IAM users, the user ID and the user name must be the same. The user ID can have at most 40 characters. It must start with a letter and can contain only ASCII letters, digits, and single hyphens. Use lowercase letters, because ElastiCache stores the user ID in lowercase. For a Redis OSS cache, use `--engine redis`.
 
    ```bash
    aws elasticache create-user \
@@ -358,97 +358,37 @@ Any client that can authenticate to the cache can read and overwrite every cache
 
    Do not use command categories such as `+@write` or `+@read` in place of the list. A key pattern limits only the keys that a command names, so it does not limit a command that names no key. The `@write` category includes `FLUSHALL` and `FLUSHDB`, which delete every key on the cache.
 
-4. Create a user group that contains the user, and attach the group to the cache. A `VALKEY` user group turns off the `default` user when you attach it to a cache.
+3. Add the user to a user group, and attach the group to the cache, as described in [Applying RBAC to a cache](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Clusters.RBAC.html#rbac-using). If the cache already has a user group, add the user to that group instead. Attaching a group changes who can connect to the cache, so put every user that needs the cache in the group first, including an administrator user. A `VALKEY` user group turns off the `default` user when you attach it to a cache. Every `REDIS` user group contains a user named `default`. The built-in `default` user can run every command, so put a `default` user that is turned off in the group instead, as described in [Creating users and user groups](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Clusters.RBAC.html#Users-management).
 
-   Attaching the group changes who can connect to the cache. Put every user that needs the cache in the group first, including an administrator user. If the cache already has a user group, add `jdbc-orders` to that group with `aws elasticache modify-user-group --user-group-id <existing-group> --user-ids-to-add jdbc-orders` instead.
-
-   ```bash
-   aws elasticache create-user-group \
-     --user-group-id jdbc-orders-group \
-     --engine VALKEY \
-     --user-ids jdbc-orders
-
-   # Replication group
-   aws elasticache modify-replication-group \
-     --replication-group-id my-cache \
-     --user-group-ids-to-add jdbc-orders-group
-
-   # Serverless cache
-   aws elasticache modify-serverless-cache \
-     --serverless-cache-name my-cache \
-     --user-group-id jdbc-orders-group
-   ```
-
-   A Redis OSS cache accepts only `REDIS` user groups, and every `REDIS` user group contains a user named `default`. Replace the built-in `default` user with one that is turned off, and put that user in the group:
-
-   ```bash
-   aws elasticache create-user \
-     --user-id jdbc-orders-default \
-     --user-name default \
-     --engine redis \
-     --passwords "<a password of 16 to 128 characters>" \
-     --access-string "off -@all"
-
-   aws elasticache create-user-group \
-     --user-group-id jdbc-orders-group \
-     --engine redis \
-     --user-ids jdbc-orders-default jdbc-orders
-   ```
-
-5. Grant `elasticache:Connect` on the cache and on the user to the application's IAM role only. For a serverless cache, use the resource type `serverlesscache:my-cache` in place of `replicationgroup:my-cache`.
-
-   ```json
-   {
-     "Version": "2012-10-17",
-     "Statement": [
-       {
-         "Effect": "Allow",
-         "Action": "elasticache:Connect",
-         "Resource": [
-           "arn:aws:elasticache:us-east-1:123456789012:replicationgroup:my-cache",
-           "arn:aws:elasticache:us-east-1:123456789012:user:jdbc-orders"
-         ]
-       }
-     ]
-   }
-   ```
-
-   ```bash
-   aws iam put-role-policy \
-     --role-name my-application-role \
-     --policy-name jdbc-orders-cache-connect \
-     --policy-document file://jdbc-orders-cache-connect.json
-   ```
-
-   To limit where connections can come from, add a condition. Replication groups support `aws:SourceIp`. Serverless caches with a VPC endpoint support `aws:SourceVpc` and `aws:SourceVpce`.
+4. Grant `elasticache:Connect` on the cache and on the user from step 2 to the application's IAM role only, as described in [Setup](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/auth-iam.html#auth-iam-setup). To limit where connections can come from, add a condition with one of the condition keys in [Limitations](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/auth-iam.html#auth-iam-limits).
 
    Grant `elasticache:CreateUser`, `elasticache:ModifyUser`, `elasticache:CreateUserGroup`, `elasticache:ModifyUserGroup`, `elasticache:ModifyReplicationGroup`, and `elasticache:ModifyServerlessCache` only to the administrators of the cache. With these actions, a principal can change the user's access string, add a broader user to the group, or replace the group on the cache.
 
-6. Set the wrapper properties. Run the application with the IAM role from step 5. GLIDE generates the IAM authentication tokens from the AWS credentials of the application process, and it refreshes them before they expire.
+5. Set the wrapper properties. Run the application with the IAM role from step 4. GLIDE generates the IAM authentication tokens from the AWS credentials of the application process, and it refreshes them before they expire.
 
    ```java
-   props.setProperty("cacheEndpointAddrRw", "<primary or configuration endpoint>:6379");
-   props.setProperty("cacheEndpointAddrRo", "<reader endpoint>:6379"); // optional
+   props.setProperty("cacheEndpointAddrRw", "<primary or configuration endpoint>:<port>");
+   props.setProperty("cacheEndpointAddrRo", "<reader endpoint>:<port>"); // optional
    props.setProperty("cacheName", "my-cache");          // replication group ID or serverless cache name, in lowercase
-   props.setProperty("cacheUsername", "jdbc-orders");   // the user ID from step 3
+   props.setProperty("cacheUsername", "jdbc-orders");   // the user ID from step 2
    props.setProperty("cacheIamRegion", "us-east-1");    // setting this property turns on IAM authentication
    props.setProperty("cacheKeyPrefix", "orders:");      // must match the key pattern in the access string
    ```
 
    Do not set `cachePassword`. The plugin rejects a configuration that sets both `cachePassword` and `cacheIamRegion`. Leave `cacheUseSSL` at its default, `true`. ElastiCache converts cache names to lowercase, so give `cacheName` in lowercase. An IAM authentication token is valid for 15 minutes. ElastiCache disconnects an IAM-authenticated connection after 12 hours unless the client authenticates again with a new token.
 
-7. Know what this setup protects against. It stops:
+6. Know what this setup protects against. The following lists are examples, not a complete threat model. It helps protect against:
 
-   - Other cache users whose access strings exclude the prefix from reading or overwriting the plugin's entries.
+   - Reads and writes of the plugin's entries by other cache users whose access strings exclude the prefix.
    - Use of a leaked password, because the plugin's user has no password and each token expires after 15 minutes.
    - Connections as the `default` user.
-   - The plugin's user from running any command outside the list, such as `FLUSHALL`, `KEYS`, `SCAN`, `DEL`, or `CONFIG`.
+   - Commands from the plugin's user outside the list, such as `FLUSHALL`, `KEYS`, `SCAN`, `DEL`, or `CONFIG`.
 
-   It does not stop:
+   It does not protect against:
 
    - Any code that runs with the application's IAM role. That code can connect as the plugin's user and read or overwrite every entry under the prefix.
    - Any IAM principal whose policies allow `elasticache:Connect` on the cache and the user, for example through `elasticache:*` or `"Resource": "*"`.
-   - Any principal that can change ElastiCache users, user groups, or the cache, or the IAM policies in step 5.
+   - Any principal that can change ElastiCache users, user groups, or the cache, or the IAM policies in step 4.
    - An attacker who controls a cache node.
 
    The plugin's user cannot delete keys. To remove cached entries, as described in [Invalidation of cached entries](#invalidation-of-cached-entries), connect as a separate administrator user.
