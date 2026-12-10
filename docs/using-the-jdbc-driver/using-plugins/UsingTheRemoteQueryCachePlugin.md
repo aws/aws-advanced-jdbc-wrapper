@@ -340,7 +340,7 @@ Before you start, make sure that the cache meets the [IAM authentication limitat
      --user-name jdbc-orders \
      --engine VALKEY \
      --authentication-mode Type=iam \
-     --access-string "on ~orders:* -@all +get +set +ping +info +cluster|slots +readonly"
+     --access-string "on ~orders:* -@all +get +set +ping +info +cluster|slots +readonly +client|setname"
    ```
 
    The access string turns the user on, allows only keys that start with the prefix, removes all commands, and then adds the commands in the following table one by one.
@@ -353,8 +353,9 @@ Before you start, make sure that the cache meets the [IAM authentication limitat
    | `INFO`                          | Plugin and GLIDE | The plugin runs `INFO CLUSTER` to detect cluster mode. GLIDE runs `INFO REPLICATION` to find the primary. Without `INFO`, the plugin cannot write to the cache. |
    | `CLUSTER SLOTS`                 | GLIDE   | Discovers the cluster topology. Required in cluster mode and on serverless caches.  |
    | `READONLY`                      | GLIDE   | Allows reads from replicas. Required in cluster mode.                               |
+   | `CLIENT SETNAME`                | GLIDE   | Names GLIDE's management connections, which it uses to check the cluster topology. Without it, GLIDE cannot open those connections in cluster mode. |
 
-   GLIDE also sends `AUTH` and `HELLO` to authenticate. Valkey always allows these two commands, so the access string does not list them. GLIDE also tries `CLIENT SETINFO` and `CLIENT SETNAME` on new connections and continues when they are denied, so the plugin does not need them.
+   GLIDE also sends `AUTH` and `HELLO` to authenticate. Valkey always allows these two commands, so the access string does not list them. GLIDE also tries `CLIENT SETINFO` on new connections and continues when it is denied, so the access string does not list it.
 
    Do not use command categories such as `+@write` or `+@read` in place of the list. A key pattern limits only the keys that a command names, so it does not limit a command that names no key. The `@write` category includes `FLUSHALL` and `FLUSHDB`, which delete every key on the cache.
 
