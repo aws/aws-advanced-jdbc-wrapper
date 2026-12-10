@@ -313,6 +313,72 @@ public class UnifiedReadWriteSplittingPluginTest {
   }
 
   @Test
+  public void testInitialPooledWriterReturnedAfterSwitchToReader() throws SQLException {
+    useRealSessionStateTransfer(mockWriterConn, writerHostSpec);
+    when(this.mockPluginService.isPooledConnection()).thenReturn(true);
+
+    final ReadWriteSplittingPlugin plugin = newTopologyPlugin();
+    plugin.notifyConnectionChanged(EnumSet.of(NodeChangeOptions.INITIAL_CONNECTION));
+
+    // Pool provenance is call-scoped. A later notification for the same connection must not erase it.
+    when(this.mockPluginService.isPooledConnection()).thenReturn(null);
+    plugin.notifyConnectionChanged(noChanges());
+
+    invokeSetReadOnly(plugin, mockWriterConn, true);
+
+    verify(mockWriterConn, times(1)).close();
+    assertNull(plugin.getWriterConnection());
+  }
+
+  @Test
+  public void testSimplePlugin_initialPooledWriterReturnedAfterSwitchToReader() throws SQLException {
+    final HostSpec writeEndpointHost = new HostSpecBuilder(new SimpleHostAvailabilityStrategy())
+        .host("writer.endpoint").port(TEST_PORT).role(HostRole.WRITER).build();
+
+    final Properties props = new Properties();
+    props.setProperty(SimpleReadWriteSplittingPlugin.SRW_WRITE_ENDPOINT.name, "writer.endpoint");
+    props.setProperty(SimpleReadWriteSplittingPlugin.SRW_READ_ENDPOINT.name, "reader.endpoint");
+    props.setProperty(SimpleReadWriteSplittingPlugin.VERIFY_NEW_SRW_CONNECTIONS.name, "false");
+
+    useRealSessionStateTransfer(mockWriterConn, writeEndpointHost);
+    when(this.mockHostListProviderService.getCurrentHostSpec()).thenReturn(writeEndpointHost);
+    when(this.mockHostListProviderService.getHostSpecBuilder())
+        .thenReturn(new HostSpecBuilder(new SimpleHostAvailabilityStrategy()));
+    when(this.mockPluginService.connect(
+        argHostWith("reader.endpoint"), any(Properties.class), any())).thenReturn(mockReaderConn1);
+    when(this.mockPluginService.isPooledConnection()).thenReturn(true);
+
+    final SimpleReadWriteSplittingPlugin plugin =
+        new SimpleReadWriteSplittingPlugin(this.mockPluginService, props);
+    plugin.initHostProvider(
+        TEST_PROTOCOL, "url", props, this.mockHostListProviderService, () -> null);
+    plugin.notifyConnectionChanged(EnumSet.of(NodeChangeOptions.INITIAL_CONNECTION));
+
+    when(this.mockPluginService.isPooledConnection()).thenReturn(null);
+    plugin.execute(
+        Void.class, SQLException.class, mockWriterConn, SET_READ_ONLY, this.mockVoidFunc,
+        new Object[] {true});
+
+    verify(mockWriterConn, times(1)).close();
+    assertNull(plugin.getWriterConnection());
+  }
+
+  @Test
+  public void testInitialPooledReaderReturnedAfterSwitchToWriter() throws SQLException {
+    useRealSessionStateTransfer(mockReaderConn1, readerHostSpec1);
+    when(this.mockPluginService.isPooledConnection()).thenReturn(true);
+
+    final ReadWriteSplittingPlugin plugin = newTopologyPlugin();
+    plugin.notifyConnectionChanged(EnumSet.of(NodeChangeOptions.INITIAL_CONNECTION));
+
+    when(this.mockPluginService.isPooledConnection()).thenReturn(null);
+    invokeSetReadOnly(plugin, mockReaderConn1, false);
+
+    verify(mockReaderConn1, times(1)).close();
+    assertNull(plugin.getReaderConnection());
+  }
+
+  @Test
   public void testExecuteClearWarnings_clearsCachedConnections() throws SQLException {
     final ReadWriteSplittingPlugin plugin = newTopologyPlugin();
 

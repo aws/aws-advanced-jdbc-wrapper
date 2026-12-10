@@ -796,9 +796,17 @@ public abstract class UnifiedReadWriteSplittingPlugin extends AbstractConnection
     if (currentConnection == null || currentHost == null) {
       return;
     }
+    // Pool provenance is call-scoped, so update it only when adopting a different connection.
     if (this.helpers.connectionUpdatePolicy.shouldUpdateWriter(this, currentConnection, currentHost)) {
+      if (currentConnection != this.writerConnection) {
+        this.markWriterFromPool(Boolean.TRUE.equals(this.pluginService.isPooledConnection()));
+      }
       this.bindWriter(currentConnection, currentHost);
     } else if (this.helpers.connectionUpdatePolicy.shouldUpdateReader(this, currentConnection, currentHost)) {
+      final Connection cachedReader = this.readerCacheItem == null ? null : this.readerCacheItem.get(true);
+      if (currentConnection != cachedReader) {
+        this.markReaderFromPool(Boolean.TRUE.equals(this.pluginService.isPooledConnection()));
+      }
       this.bindReader(currentConnection, currentHost);
     }
   }
