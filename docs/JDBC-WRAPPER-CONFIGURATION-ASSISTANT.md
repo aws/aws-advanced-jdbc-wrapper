@@ -74,6 +74,7 @@ When delivering a final configuration:
   - Disabling TLS on a public DB endpoint.
   - Combining mutually-exclusive plugins (see §10).
   - Loading `dataCache` and `remoteQueryCache` together. The combination is not supported, and the wrapper does not reject it (see §10.1).
+  - `remoteQueryCache` on ElastiCache with no cache authentication, with `cachePassword`, or with a cache user that can reach every key and command. Without authentication, any client that can reach the cache can read and overwrite every cached result. A leaked password keeps working because it does not expire. A broad cache user can read and overwrite every cached result and can run `FLUSHALL` (see §5.22).
 
 ### 1.6 Hard rules
 
@@ -157,6 +158,7 @@ There are eight read/write splitting codes, and users routinely pick the wrong o
 5. **Federated only:** which IdP (ADFS, Azure AD, Ping use `federatedAuth`; Okta uses `okta`)
 6. **Bundle JAR?** (federated auth path can use the `-bundle-federated-auth` Uber JAR; recommend the regular JAR otherwise)
 7. **One identity for the whole cluster, or per-tenant databases / DB users?** (several logical databases or DB users on one cluster → the shared topology monitor needs its own identity; see §3.4a and §6.11)
+8. **Remote query cache on ElastiCache?** (recommend IAM auth with a restricted cache user and a per-application `cacheKeyPrefix`; see §5.22)
 
 ### 2.6 Track F — Aurora Global Database
 
@@ -1235,7 +1237,8 @@ Caches SQL `ResultSet`s in-process for queries matching a regex.
 
 > This is a read-through cache with **no invalidation**. Do not recommend it for data an application reads back after writing. For a shared, per-query opt-in cache use `remoteQueryCache` instead. See [Data Local Cache Plugin](./using-the-jdbc-driver/using-plugins/UsingTheDataCachePlugin.md).
 
-> [!WARNING]\n> **Never combine `dataCache` with `remoteQueryCache`.** The combination is not supported and the wrapper does not detect or reject it. Recommend one cache per datasource, never both. See §10.1.
+> [!WARNING]
+> **Never combine `dataCache` with `remoteQueryCache`.** The combination is not supported and the wrapper does not detect or reject it. Recommend one cache per datasource, never both. See §10.1.
 
 > [!WARNING]\
 > Setting `dataCacheTtlMs=0` and `dataCacheMaxSize=0` together leaves the cache unbounded in both staleness and size. That was the behaviour before version 4.5.0 and is not recommended.
@@ -1252,19 +1255,35 @@ Caches read-only query results in a remote Valkey/ElastiCache cluster, using SQL
 |---|---|---|
 | `cacheEndpointAddrRw` | (none) | Read-write cache endpoint. **Required.** |
 | `cacheEndpointAddrRo` | (none) | Read-only cache endpoint (replica). |
-| `cacheUseSSL` | `true` | Use SSL for cache. |
+| `cacheUseSSL` | `true` | Use TLS for cache connections. Keep `true`: ElastiCache IAM auth requires TLS, and the plugin does not check this. |
 | `cacheTlsCaCertPath` | (none) | CA cert path for cache TLS. |
-| `cacheIamRegion` | (none) | Region for ElastiCache IAM auth. |
-| `cacheUsername`, `cachePassword` | (none) | ElastiCache regular auth. |
-| `cacheName` | (none) | Cache name for IAM auth. |
+| `cacheIamRegion` | (none) | AWS region for ElastiCache IAM auth. Setting it turns on IAM auth, which then requires `cacheName` and `cacheUsername`; the plugin throws `IllegalArgumentException` if either is missing. |
+| `cacheUsername` | (none) | Cache user name. With IAM auth, the IAM-enabled ElastiCache user ID (required). With password auth, sent with `cachePassword`. |
+| `cachePassword` | (none) | Password auth. Never set it with `cacheIamRegion`: the plugin throws `IllegalArgumentException` when both are set. With neither set, the plugin connects without authentication and logs a warning. |
+| `cacheName` | (none) | IAM auth only (required). The replication group ID or serverless cache name, in lowercase. ElastiCache stores cache names in lowercase, and the plugin passes the value unchanged. |
 | `cacheConnectionTimeoutMs` | `2000` | Cache connect timeout. |
 | `cacheConnectionPoolSize` | `20` | Cache connection pool size. |
 | `failWhenCacheDown` | `false` | Throw on cache failure (Degraded mode). |
-| `cacheKeyPrefix` | (none) | Optional static prefix for separating cache keyspaces (≤10 chars). The prefix itself does not provide database authorization-state isolation; use `cacheEnableDatabaseMultiTenancy` for supported authorization/session state. |
+| `cacheKeyPrefix` | (none) | Static prefix for separating cache keyspaces (1–10 chars; an empty, whitespace-only or longer value throws `IllegalArgumentException`). Recommend one per application: every key is the prefix plus a hash, so an ACL key pattern on the cache user can confine it to the plugin's keys. The prefix itself does not provide database authorization-state isolation; use `cacheEnableDatabaseMultiTenancy` for supported authorization/session state. |
 | `cacheMaxQuerySize` | `16384` | Max query size considered for caching. |
 | `cacheEnableDatabaseMultiTenancy` | `false` | Available since version 4.5.0. Add supported PostgreSQL role/search-path state and MySQL/MariaDB account/role/database state to cache keys as best-effort hardening. Not a security boundary. |
 
-Enable this when query visibility depends on supported database authorization or session state:
+**Securing the cache (ElastiCache):** any client that can authenticate to the cache can read and overwrite every cached result its cache user can reach. Recommend this setup for every ElastiCache deployment:
+
+- **IAM auth.** Set `cacheIamRegion`, `cacheName` and `cacheUsername`. Never set `cachePassword`. Keep `cacheUseSSL=true`.
+- **A `cacheKeyPrefix` per application.** Without a prefix the keys are raw hashes, and no ACL key pattern can match only the plugin's keys. No prefix on the cache may begin with another prefix (the pattern `~orders:*` also matches the keys of a prefix `orders:eu`).
+- **A restricted cache user.** Its access string allows only keys under the prefix and only the commands the plugin and GLIDE send. Never recommend a broad string such as `on ~* +@all`, or command categories in place of the command list. Grant `elasticache:Connect` on the cache and the user to the application's IAM role only. Do not write the access string or command list from memory: point the user at [Securing the cache with IAM authentication and access control](./using-the-jdbc-driver/using-plugins/UsingTheRemoteQueryCachePlugin.md#securing-the-cache-with-iam-authentication-and-access-control) for the exact string and the setup steps.
+- **A separate administrator user for invalidation.** The restricted user cannot delete keys, so removing cached entries (see [Invalidation of cached entries](./using-the-jdbc-driver/using-plugins/UsingTheRemoteQueryCachePlugin.md#invalidation-of-cached-entries)) needs a different cache user.
+
+```java
+props.setProperty("cacheEndpointAddrRw", "<primary or configuration endpoint>:<port>");
+props.setProperty("cacheName", "<replication group ID or serverless cache name, lowercase>");
+props.setProperty("cacheUsername", "<IAM-enabled ElastiCache user ID>");
+props.setProperty("cacheIamRegion", "<region>");          // turns on IAM auth
+props.setProperty("cacheKeyPrefix", "<app prefix, max 10 chars>");
+```
+
+Enable `cacheEnableDatabaseMultiTenancy` when query visibility depends on supported database authorization or session state:
 
 ```java
 props.setProperty("cacheEnableDatabaseMultiTenancy", "true");
@@ -1282,7 +1301,8 @@ props.setProperty("cacheEnableDatabaseMultiTenancy", "true");
 See [Remote Query Cache Plugin](./using-the-jdbc-driver/using-plugins/UsingTheRemoteQueryCachePlugin.md#security-scope-and-application-requirements)
 for supported state, limitations, fail-closed behavior, and performance implications.
 
-> [!WARNING]\n> **Never combine `remoteQueryCache` with `dataCache`.** The combination is not supported and the wrapper does not detect or reject it. Recommend one cache per datasource, never both. See §10.1.
+> [!WARNING]
+> **Never combine `remoteQueryCache` with `dataCache`.** The combination is not supported and the wrapper does not detect or reject it. Recommend one cache per datasource, never both. See §10.1.
 
 ### 5.23 `logQuery` — SQL logging (universal)
 
@@ -2360,6 +2380,8 @@ Flag these whenever they appear in user configs:
 | `wrapperLoggerLevel=ALL` or `FINEST` in production | Excessive log volume; some logs may include connection metadata | Use `INFO` in prod; `FINER` for diagnosis |
 | Combining mutually-exclusive plugins (see §10.1) | Plugins fight each other or duplicate work | Pick one |
 | `dataCache` and `remoteQueryCache` in the same `wrapperPlugins` | Not supported. Results move between the two caches as if they were database results, so remote hits outlive their hint TTL locally and local hits can be published to the shared cache (see §10.1) | Use one cache per datasource. Prefer `remoteQueryCache` for shared, per-query opt-in caching and `dataCache` for in-process reference data |
+| `remoteQueryCache` on ElastiCache with `cachePassword`, no auth, or a cache user with access to every key and command | Without authentication, any client that can reach the cache can read and overwrite every cached result. A password does not expire, so a leaked password keeps working until someone changes it. A cache user with access to every key and command can also run commands such as `FLUSHALL`. | Use IAM auth with a restricted cache user and a per-application `cacheKeyPrefix` (§5.22) |
+| `cachePassword` together with `cacheIamRegion` | The plugin throws `IllegalArgumentException` when both are set | Drop `cachePassword`; IAM auth needs `cacheIamRegion`, `cacheName` and `cacheUsername` |
 | Disabling `verifyInitialConnectionRole` with custom/instance endpoints + read-write splitting | RW splitter can route based on assumed (wrong) role | Keep `verifyInitialConnectionRole=true` |
 | Read/write splitting plugin (`readWriteSplitting` / `srw` / `gdbReadWriteSplitting`) without an internal connection pool | Each `setReadOnly()` flip can open a fresh physical connection to the target host; transactional apps that toggle read-only per request churn connections and may hit per-instance limits | Enable `connectionPoolType=hikari` (or `c3p0`); also required for the `leastConnections` reader strategy |
 | MySQL + read/write splitting (especially behind RDS Proxy) | Each reader/writer switch sends `SET autocommit` / `SET SESSION TRANSACTION ...` round trips, even when the values did not change | Set `useLocalSessionState=true` (MySQL Connector/J). If session settings are made only before the connections open, also set `rwTransferSessionStateOnSwitch=false` (§6.3) |
