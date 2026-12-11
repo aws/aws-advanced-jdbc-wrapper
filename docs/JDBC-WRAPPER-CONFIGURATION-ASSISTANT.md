@@ -1237,7 +1237,8 @@ Caches SQL `ResultSet`s in-process for queries matching a regex.
 
 > This is a read-through cache with **no invalidation**. Do not recommend it for data an application reads back after writing. For a shared, per-query opt-in cache use `remoteQueryCache` instead. See [Data Local Cache Plugin](./using-the-jdbc-driver/using-plugins/UsingTheDataCachePlugin.md).
 
-> [!WARNING]\n> **Never combine `dataCache` with `remoteQueryCache`.** The combination is not supported and the wrapper does not detect or reject it. Recommend one cache per datasource, never both. See §10.1.
+> [!WARNING]
+> **Never combine `dataCache` with `remoteQueryCache`.** The combination is not supported and the wrapper does not detect or reject it. Recommend one cache per datasource, never both. See §10.1.
 
 > [!WARNING]\
 > Setting `dataCacheTtlMs=0` and `dataCacheMaxSize=0` together leaves the cache unbounded in both staleness and size. That was the behaviour before version 4.5.0 and is not recommended.
@@ -1300,7 +1301,8 @@ props.setProperty("cacheEnableDatabaseMultiTenancy", "true");
 See [Remote Query Cache Plugin](./using-the-jdbc-driver/using-plugins/UsingTheRemoteQueryCachePlugin.md#security-scope-and-application-requirements)
 for supported state, limitations, fail-closed behavior, and performance implications.
 
-> [!WARNING]\n> **Never combine `remoteQueryCache` with `dataCache`.** The combination is not supported and the wrapper does not detect or reject it. Recommend one cache per datasource, never both. See §10.1.
+> [!WARNING]
+> **Never combine `remoteQueryCache` with `dataCache`.** The combination is not supported and the wrapper does not detect or reject it. Recommend one cache per datasource, never both. See §10.1.
 
 ### 5.23 `logQuery` — SQL logging (universal)
 
