@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 800 312" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="plugin-service-dark-title plugin-service-dark-desc" id="plugin-service-dark-root">
+<title id="plugin-service-dark-title">Plugin service</title>
+<desc id="plugin-service-dark-desc">A plugin reads the host list and the current connection from the plugin service and asks it to refresh the host list, which the host list provider updates.</desc>
+<defs>
+      <style>#plugin-service-dark-root { --color-paper: #2d3142; --color-ink: #f5f5f5; --color-muted: #bfc0c0; --color-accent: #f08a59;
+  --font-sans: 'Geist', system-ui, sans-serif; --font-mono: 'Geist Mono', ui-monospace, monospace; }
+      #plugin-service-dark-root { font-family: var(--font-sans); color: var(--color-ink); }
+      #plugin-service-dark-root .diagram-container { width: 100%; overflow-x: auto; }
+      @media print {
+#plugin-service-dark-root .diagram-container { overflow-x: visible; }
+}</style>
+<marker id="plugin-service-dark-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bfc0c0"/></marker>
+<marker id="plugin-service-dark-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#f08a59"/></marker>
+<marker id="plugin-service-dark-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#739fdf"/></marker>
+</defs>
+<rect width="100%" height="100%" fill="#2d3142"/>
+<rect x="392" y="32" width="376" height="264" rx="8" fill="#f5f5f5" stroke="#f5f5f5" stroke-width="0.8" fill-opacity="0.04" stroke-opacity="0.14"/><rect x="400" y="26" width="84" height="12" rx="2" fill="#2d3142"/><text x="442" y="35" fill="#949eb2" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">PLUGIN SERVICE</text>
+<path d="M 232,84 L 424,84" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#plugin-service-dark-arrow)"/>
+<path d="M 232,172 L 424,172" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#plugin-service-dark-arrow)"/>
+<path d="M 232,256 L 424,256" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#plugin-service-dark-arrow)"/>
+<path d="M 656,256 L 704,256 Q 712,256 712,248 L 712,92 Q 712,84 704,84 L 656,84" fill="none" stroke="#bfc0c0" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#plugin-service-dark-arrow)"/>
+<rect x="304" y="236" width="48" height="12" rx="2" fill="#2d3142"/><text x="328" y="245" fill="#949eb2" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">REFRESH</text>
+<rect x="688" y="164" width="48" height="12" rx="2" fill="#2d3142"/><text x="712" y="173" fill="#949eb2" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">UPDATES</text>
+<rect x="32" y="56" width="200" height="228" rx="6" fill="#2d3142"/><rect x="32" y="56" width="200" height="228" rx="6" fill="#393e53" stroke="#f5f5f5" stroke-width="1" fill-opacity="1" stroke-opacity="1"/><text x="132" y="161.5" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Foo plugin</text><text x="132" y="175.5" fill="#949eb2" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">connect, execute,</text><text x="132" y="188.5" fill="#949eb2" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">initHostProvider</text>
+<rect x="424" y="56" width="232" height="56" rx="6" fill="#2d3142"/><rect x="424" y="56" width="232" height="56" rx="6" fill="#f5f5f5" stroke="#bfc0c0" stroke-width="1" fill-opacity="0.05" stroke-opacity="1"/><text x="540" y="82" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Host list</text><text x="540" y="96" fill="#949eb2" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">getHosts()</text>
+<rect x="424" y="144" width="232" height="56" rx="6" fill="#2d3142"/><rect x="424" y="144" width="232" height="56" rx="6" fill="#f5f5f5" stroke="#bfc0c0" stroke-width="1" fill-opacity="0.05" stroke-opacity="1"/><text x="540" y="170" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Current connection</text><text x="540" y="184" fill="#949eb2" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">getCurrentConnection()</text>
+<rect x="424" y="228" width="232" height="56" rx="6" fill="#2d3142"/><rect x="424" y="228" width="232" height="56" rx="6" fill="#f08a59" stroke="#f08a59" stroke-width="1" fill-opacity="0.08" stroke-opacity="1"/><text x="540" y="254" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Host list provider</text><text x="540" y="268" fill="#949eb2" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">RdsHostListProvider, ...</text>
+</svg>

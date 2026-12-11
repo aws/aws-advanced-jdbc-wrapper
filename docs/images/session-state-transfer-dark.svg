@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 960 344" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="session-state-transfer-dark-title session-state-transfer-dark-desc" id="session-state-transfer-dark-root">
+<title id="session-state-transfer-dark-title">Session state transfer</title>
+<desc id="session-state-transfer-dark-desc">The session state service records the pristine and current value of each setting the application changes on connection A. On a switch, it applies the current values to connection B and restores the pristine values on connection A.</desc>
+<defs>
+      <style>#session-state-transfer-dark-root { --color-paper: #2d3142; --color-ink: #f5f5f5; --color-muted: #bfc0c0; --color-accent: #f08a59;
+  --font-sans: 'Geist', system-ui, sans-serif; --font-mono: 'Geist Mono', ui-monospace, monospace; }
+      #session-state-transfer-dark-root { font-family: var(--font-sans); color: var(--color-ink); }
+      #session-state-transfer-dark-root .diagram-container { width: 100%; overflow-x: auto; }
+      @media print {
+#session-state-transfer-dark-root .diagram-container { overflow-x: visible; }
+}</style>
+<marker id="session-state-transfer-dark-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bfc0c0"/></marker>
+<marker id="session-state-transfer-dark-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#f08a59"/></marker>
+<marker id="session-state-transfer-dark-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#739fdf"/></marker>
+</defs>
+<rect width="100%" height="100%" fill="#2d3142"/>
+<path d="M 208,68 L 248,68" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#session-state-transfer-dark-arrow)"/>
+<path d="M 380,96 L 380,160" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#session-state-transfer-dark-arrow)"/>
+<path d="M 312,216 L 312,248 Q 312,256 304,256 L 214,256 Q 208,256 208,262 L 208,268" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#session-state-transfer-dark-arrow)"/>
+<path d="M 512,188 L 624,188" fill="none" stroke="#bfc0c0" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#session-state-transfer-dark-arrow)"/>
+<rect x="396" y="122" width="48" height="12" rx="2" fill="#2d3142"/><text x="420" y="131" fill="#949eb2" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">RECORDS</text>
+<rect x="216" y="236" width="88" height="12" rx="2" fill="#2d3142"/><text x="260" y="245" fill="#949eb2" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">CURRENT VALUES</text>
+<rect x="522" y="168" width="92" height="12" rx="2" fill="#2d3142"/><text x="568" y="177" fill="#949eb2" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">PRISTINE VALUES</text>
+<rect x="32" y="40" width="176" height="56" rx="6" fill="#2d3142"/><rect x="32" y="40" width="176" height="56" rx="6" fill="#f5f5f5" stroke="#bfc0c0" stroke-width="1" fill-opacity="0.05" stroke-opacity="1"/><text x="120" y="66" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Connection A</text><text x="120" y="80" fill="#949eb2" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">opened</text>
+<rect x="248" y="40" width="264" height="56" rx="6" fill="#2d3142"/><rect x="248" y="40" width="264" height="56" rx="6" fill="#393e53" stroke="#f5f5f5" stroke-width="1" fill-opacity="1" stroke-opacity="1"/><text x="380" y="66" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Application calls</text><text x="380" y="80" fill="#949eb2" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">setReadOnly, setAutoCommit, ...</text>
+<rect x="248" y="160" width="264" height="56" rx="6" fill="#2d3142"/><rect x="248" y="160" width="264" height="56" rx="6" fill="#f08a59" stroke="#f08a59" stroke-width="1" fill-opacity="0.08" stroke-opacity="1"/><text x="380" y="186" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Session state service</text><text x="380" y="200" fill="#949eb2" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">pristine and current values</text>
+<rect x="32" y="268" width="352" height="56" rx="6" fill="#2d3142"/><rect x="32" y="268" width="352" height="56" rx="6" fill="#393e53" stroke="#f5f5f5" stroke-width="1" fill-opacity="1" stroke-opacity="1"/><text x="208" y="294" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Switch to connection B</text><text x="208" y="308" fill="#949eb2" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">apply current values before the switch</text>
+<rect x="624" y="160" width="304" height="56" rx="6" fill="#2d3142"/><rect x="624" y="160" width="304" height="56" rx="6" fill="#f5f5f5" stroke="#f5f5f5" stroke-width="1" fill-opacity="0.02" stroke-opacity="0.35" stroke-dasharray="4,3"/><text x="776" y="186" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Close connection A</text><text x="776" y="200" fill="#949eb2" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">roll back, restore pristine values</text>
+</svg>

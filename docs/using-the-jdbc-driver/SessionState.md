@@ -15,7 +15,8 @@ Every connection is associated with a connection session on the server and a gro
 Since the AWS Advanced JDBC Wrapper can transparently switch physical connection to a server (for instance, during a cluster failover), it's important to re-apply a current session state to a new connection during such switch.   
 
 ## Tracking Session States Changes
-<div style="center"><img src="../images/session_state_switch_connection.jpg" alt="diagram for the session state transfer"/></div>
+![The session state service records the pristine and current value of each setting the application changes on connection A. On a switch, it applies the current values to connection B and restores the pristine values on connection A](../images/session-state-transfer.svg#gh-light-mode-only)
+![The session state service records the pristine and current value of each setting the application changes on connection A. On a switch, it applies the current values to connection B and restores the pristine values on connection A](../images/session-state-transfer-dark.svg#gh-dark-mode-only)
 
 The diagram above shows the process of switching one database connection `A` to a new connection `B`. After connection `A` is established, it's returned to the user application. A user application may use this connection to query data from the database as well as to change some session settings. For example, if the user application calls `setReadOnly` on a connection, the AWS Advanced JDBC Wrapper intercepts this call and stores a new session setting for the `readOnly` setting. At the same time, the driver verifies if the original session setting is known or not. If the original setting is not known, the driver will make an additional `getReadOnly` call and store the result as a pristine value in order to save the original session setting. Later, the driver may need the pristine value to restore the connection session state to its original state.   
 
