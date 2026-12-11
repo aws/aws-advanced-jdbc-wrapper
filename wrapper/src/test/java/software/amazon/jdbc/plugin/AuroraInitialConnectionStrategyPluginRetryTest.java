@@ -17,6 +17,7 @@
 package software.amazon.jdbc.plugin;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -443,8 +444,15 @@ class AuroraInitialConnectionStrategyPluginRetryTest {
   @Test
   void testConnect_refreshThrowsSqlExceptionDuringNetworkRetry_continuesAndSucceeds()
       throws SQLException {
+    final AtomicInteger refreshHookCalls = new AtomicInteger();
     final AuroraInitialConnectionStrategyPlugin plugin =
-        new AuroraInitialConnectionStrategyPlugin(this.mockContainer, this.properties);
+        new AuroraInitialConnectionStrategyPlugin(this.mockContainer, this.properties) {
+          @Override
+          protected void refreshHostListAfterNetworkError() {
+            refreshHookCalls.incrementAndGet();
+            super.refreshHostListAfterNetworkError();
+          }
+        };
     final SQLException networkEx = new SQLException("Connection refused", "08001");
     final AtomicInteger refreshCalls = new AtomicInteger();
 
@@ -468,6 +476,7 @@ class AuroraInitialConnectionStrategyPluginRetryTest {
         PROTOCOL, this.writerClusterHost, this.properties, true, this.mockConnectFunc);
 
     assertSame(this.mockConnectionB, actual);
+    assertTrue(refreshHookCalls.get() > 0);
     verify(this.mockPluginService, times(2)).forceRefreshHostList(false, 0);
     verify(this.mockPluginService).setRoutedHostSpec(this.writerB);
   }
@@ -493,6 +502,36 @@ class AuroraInitialConnectionStrategyPluginRetryTest {
 
     assertTrue(thrown.getMessage().contains("timed out"));
     assertSame(refreshEx, thrown.getCause());
+  }
+
+  @Test
+  void testConnect_refreshReturningFalseClearsPreviousRefreshException() throws SQLException {
+    this.properties.setProperty(
+        AuroraInitialConnectionStrategyPlugin.OPEN_CONNECTION_RETRY_TIMEOUT_MS.name, "60");
+    final AuroraInitialConnectionStrategyPlugin plugin =
+        new AuroraInitialConnectionStrategyPlugin(this.mockContainer, this.properties);
+    final SQLException networkEx = new SQLException("Connection refused", "08001");
+    final SQLException refreshEx = new SQLException("Transient topology refresh failure");
+    final AtomicInteger refreshCalls = new AtomicInteger();
+
+    when(this.mockPluginService.isNetworkException(networkEx, this.mockTargetDriverDialect))
+        .thenReturn(true);
+    when(this.mockPluginService.connect(eq(this.writerA), eq(this.properties), eq(plugin)))
+        .thenThrow(networkEx);
+    when(this.mockPluginService.forceRefreshHostList(false, 0))
+        .thenAnswer(invocation -> {
+          if (refreshCalls.getAndIncrement() == 0) {
+            throw refreshEx;
+          }
+          return false;
+        });
+
+    final SQLException thrown = assertThrows(SQLException.class, () -> plugin.connect(
+        PROTOCOL, this.writerClusterHost, this.properties, true, this.mockConnectFunc));
+
+    assertTrue(thrown.getMessage().contains("timed out"));
+    assertNull(thrown.getCause());
+    verify(this.mockPluginService, atLeastOnce()).forceRefreshHostList(false, 0);
   }
 
   @Test
