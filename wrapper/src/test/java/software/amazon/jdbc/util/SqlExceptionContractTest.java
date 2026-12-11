@@ -52,6 +52,7 @@ import software.amazon.jdbc.plugin.failover.FailoverFailedSQLException;
 import software.amazon.jdbc.plugin.failover.FailoverSQLException;
 import software.amazon.jdbc.plugin.failover.FailoverSuccessSQLException;
 import software.amazon.jdbc.plugin.failover.TransactionStateUnknownSQLException;
+import software.amazon.jdbc.plugin.failover.UnsupportedReaderHostSelectorStrategySQLException;
 import software.amazon.jdbc.plugin.failover.XaFailoverNotSupportedSQLException;
 import software.amazon.jdbc.plugin.readwritesplitting.ReadWriteSplittingSQLException;
 
@@ -80,6 +81,7 @@ class SqlExceptionContractTest {
               "SQLLoginException",
               "TransactionStateUnknownSQLException",
               "UnsupportedAlgorithmException",
+              "UnsupportedReaderHostSelectorStrategySQLException",
               "XaFailoverNotSupportedSQLException"));
 
   @Test
@@ -104,6 +106,22 @@ class SqlExceptionContractTest {
 
     assertEquals("HY024", exception.getSQLState());
     assertSame(cause, exception.getCause());
+  }
+
+  @Test
+  void unsupportedReaderStrategyExceptionPinsStateAndPreservesCause() {
+    final IllegalStateException cause = new IllegalStateException("failure");
+    final UnsupportedReaderHostSelectorStrategySQLException withoutCause =
+        new UnsupportedReaderHostSelectorStrategySQLException("unsupported strategy");
+    final UnsupportedReaderHostSelectorStrategySQLException withCause =
+        new UnsupportedReaderHostSelectorStrategySQLException("unsupported strategy", cause);
+
+    assertEquals(
+        SQLException.class,
+        UnsupportedReaderHostSelectorStrategySQLException.class.getSuperclass());
+    assertEquals("HY024", withoutCause.getSQLState());
+    assertEquals("HY024", withCause.getSQLState());
+    assertSame(cause, withCause.getCause());
   }
 
   @Test
@@ -145,6 +163,7 @@ class SqlExceptionContractTest {
             new FailoverSuccessSQLException(),
             new TransactionStateUnknownSQLException(),
             new XaFailoverNotSupportedSQLException(),
+            new UnsupportedReaderHostSelectorStrategySQLException("unsupported strategy"),
             new ReadWriteSplittingSQLException("read/write"),
             new ReadWriteSplittingSQLException("read/write", ""),
             new KeyManagementException("key"),

@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -37,13 +38,17 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
+import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 import software.amazon.jdbc.ConnectionPlugin;
 import software.amazon.jdbc.HostRole;
 import software.amazon.jdbc.HostSpec;
 import software.amazon.jdbc.HostSpecBuilder;
 import software.amazon.jdbc.PluginService;
+import software.amazon.jdbc.RandomHostSelector;
 import software.amazon.jdbc.hostavailability.SimpleHostAvailabilityStrategy;
 
 class RetryUtilTest {
@@ -81,6 +86,18 @@ class RetryUtilTest {
 
     assertNotNull(results);
     assertEquals(this.connection, results.getConnection());
+  }
+
+  @ParameterizedTest
+  @NullAndEmptySource
+  void testNullAndEmptyStrategyUseRandom(final @Nullable String strategy) throws Exception {
+    final RetryUtil.Results results = new RetryUtil().getAllowedConnection(
+        this.pluginService, new Properties(), mock(ConnectionPlugin.class), this.allowedHosts, strategy,
+        HostRole.READER, inOneSecond());
+
+    assertNotNull(results);
+    verify(this.pluginService).getHostSpecByStrategy(
+        anyList(), eq(HostRole.READER), eq(RandomHostSelector.STRATEGY_RANDOM));
   }
 
   @Test

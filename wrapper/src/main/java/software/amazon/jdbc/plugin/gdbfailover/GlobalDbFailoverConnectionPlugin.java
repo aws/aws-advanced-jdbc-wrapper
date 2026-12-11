@@ -35,8 +35,8 @@ import software.amazon.jdbc.HostRole;
 import software.amazon.jdbc.HostSpec;
 import software.amazon.jdbc.PropertyDefinition;
 import software.amazon.jdbc.plugin.failover.FailoverFailedSQLException;
-import software.amazon.jdbc.plugin.failover.FailoverSQLException;
 import software.amazon.jdbc.plugin.failover.FailoverSuccessSQLException;
+import software.amazon.jdbc.plugin.failover.UnsupportedReaderHostSelectorStrategySQLException;
 import software.amazon.jdbc.plugin.failover.XaFailoverNotSupportedSQLException;
 import software.amazon.jdbc.plugin.failover2.FailoverConnectionPlugin;
 import software.amazon.jdbc.util.AccessibleRegions;
@@ -302,7 +302,7 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
                     })
                     .filter(this::isInAccessibleRegion)
                     .collect(Collectors.toSet()),
-                HostRole.READER,
+                currentFailoverMode.getReaderSelectionRole(),
                 failoverEndNano,
                 primaryRegionChanged);
             break;
@@ -316,7 +316,7 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
                     })
                     .filter(this::isInAccessibleRegion)
                     .collect(Collectors.toSet()),
-                HostRole.READER,
+                currentFailoverMode.getReaderSelectionRole(),
                 failoverEndNano,
                 primaryRegionChanged);
             break;
@@ -326,7 +326,7 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
                     .filter(x -> x.getRole() == HostRole.READER)
                     .filter(this::isInAccessibleRegion)
                     .collect(Collectors.toSet()),
-                HostRole.READER,
+                currentFailoverMode.getReaderSelectionRole(),
                 failoverEndNano,
                 primaryRegionChanged);
             break;
@@ -341,7 +341,7 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
                     })
                     .filter(this::isInAccessibleRegion)
                     .collect(Collectors.toSet()),
-                null,
+                currentFailoverMode.getReaderSelectionRole(),
                 failoverEndNano,
                 primaryRegionChanged);
             break;
@@ -356,7 +356,7 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
                     })
                     .filter(this::isInAccessibleRegion)
                     .collect(Collectors.toSet()),
-                null,
+                currentFailoverMode.getReaderSelectionRole(),
                 failoverEndNano,
                 primaryRegionChanged);
             break;
@@ -365,7 +365,7 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
                 () -> this.pluginService.getHosts().stream()
                     .filter(this::isInAccessibleRegion)
                     .collect(Collectors.toSet()),
-                null,
+                currentFailoverMode.getReaderSelectionRole(),
                 failoverEndNano,
                 primaryRegionChanged);
             break;
@@ -471,8 +471,10 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
       return;
     }
 
-    if (this.isReaderStrategyUnsupported(readerSelectionRole(this.activeHomeFailoverMode))
-        && this.isReaderStrategyUnsupported(readerSelectionRole(this.inactiveHomeFailoverMode))) {
+    final @Nullable HostRole activeRole = this.activeHomeFailoverMode.getReaderSelectionRole();
+    final @Nullable HostRole inactiveRole = this.inactiveHomeFailoverMode.getReaderSelectionRole();
+    if (this.isReaderStrategyUnsupported(activeRole)
+        && (activeRole == inactiveRole || this.isReaderStrategyUnsupported(inactiveRole))) {
       if (this.failoverReaderTriggeredCounter != null) {
         this.failoverReaderTriggeredCounter.inc();
       }
@@ -480,18 +482,6 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
         this.failoverReaderFailedCounter.inc();
       }
       throw this.unsupportedReaderStrategyException();
-    }
-  }
-
-  /** The role {@link RetryUtil} passes to the host selection for a failover mode that selects readers. */
-  private static @Nullable HostRole readerSelectionRole(final GlobalDbFailoverMode mode) {
-    switch (mode) {
-      case STRICT_HOME_READER:
-      case STRICT_OUT_OF_HOME_READER:
-      case STRICT_ANY_READER:
-        return HostRole.READER;
-      default:
-        return null;
     }
   }
 
@@ -511,15 +501,14 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
   }
 
   /**
-   * The failover exception for an unsupported reader strategy. It stays a {@link FailoverSQLException}, so the
-   * plugins that clean up after a failover still do, and carries SQLState HY024.
+   * The configuration exception for an unsupported reader strategy, with SQLState HY024.
    */
-  private FailoverSQLException unsupportedReaderStrategyException() {
+  private UnsupportedReaderHostSelectorStrategySQLException unsupportedReaderStrategyException() {
     final String message = Messages.get(
         "Failover.unsupportedReaderHostSelectorStrategy",
         new Object[] {this.failoverReaderHostSelectorStrategySetting});
     LOGGER.severe(message);
-    return new FailoverSQLException(message, SqlState.INVALID_ATTRIBUTE_VALUE.getState());
+    return new UnsupportedReaderHostSelectorStrategySQLException(message);
   }
 
   protected void failoverToWriter(final HostSpec writerCandidate, final long failoverEndNano)

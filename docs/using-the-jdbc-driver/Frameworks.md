@@ -20,6 +20,8 @@ The AWS Advanced JDBC Wrapper uses the following SQL states for failover excepti
 
 Open Liberty natively recognizes `08001`, `08003`, `08006`, and `08S01` as [stale connection codes](https://github.com/OpenLiberty/open-liberty/blob/f37fee4243462adae53338af311c1a234ac3ee39/dev/com.ibm.ws.jdbc/src/com/ibm/ws/rsadapter/impl/DatabaseHelper.java#L166-L174). The SQL states `08S02` and `08007` are not recognized by default and require further configuration.
 
+An unsupported `failoverReaderHostSelectorStrategy` is a configuration error reported with SQLState `HY024`, outside class `08`. Pools and frameworks that only use class `08` to identify stale connections or decide eviction will not classify `HY024` that way. Correct the strategy configuration before retrying.
+
 To ensure the AWS Advanced JDBC Wrapper's failover behavior is handled correctly by the Connection Manager, configure `identifyException` to map the wrapper's failover SQL states as stale connections. This allows Liberty to discard pooled connections and cached statements after a failover event, enabling the application to recover automatically.
 
 Add the following to your `dataSource` configuration in `server.xml` when using the `failover`, `failover2`, or `gdbFailover` plugins:

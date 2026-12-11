@@ -36,6 +36,7 @@ import software.amazon.jdbc.ConnectionPlugin;
 import software.amazon.jdbc.HostRole;
 import software.amazon.jdbc.HostSpec;
 import software.amazon.jdbc.PluginService;
+import software.amazon.jdbc.RandomHostSelector;
 import software.amazon.jdbc.hostavailability.HostAvailability;
 
 public class RetryUtil {
@@ -152,7 +153,7 @@ public class RetryUtil {
       throws TimeoutException, SQLException {
 
     if (StringUtils.isNullOrEmpty(strategy)) {
-      strategy = "random";
+      strategy = RandomHostSelector.STRATEGY_RANDOM;
     }
 
     Connection candidateConn = null;

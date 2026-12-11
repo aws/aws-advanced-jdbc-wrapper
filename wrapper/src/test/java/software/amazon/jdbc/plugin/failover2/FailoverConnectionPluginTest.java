@@ -54,10 +54,12 @@ import software.amazon.jdbc.RandomHostSelector;
 import software.amazon.jdbc.hostavailability.SimpleHostAvailabilityStrategy;
 import software.amazon.jdbc.plugin.failover.FailoverMode;
 import software.amazon.jdbc.plugin.failover.FailoverSuccessSQLException;
+import software.amazon.jdbc.plugin.failover.UnsupportedReaderHostSelectorStrategySQLException;
 import software.amazon.jdbc.targetdriverdialect.TargetDriverDialect;
 import software.amazon.jdbc.util.FullServicesContainer;
 import software.amazon.jdbc.util.ImportantEventService;
 import software.amazon.jdbc.util.SqlState;
+import software.amazon.jdbc.util.telemetry.TelemetryContext;
 import software.amazon.jdbc.util.telemetry.TelemetryCounter;
 import software.amazon.jdbc.util.telemetry.TelemetryFactory;
 
@@ -78,7 +80,10 @@ class FailoverConnectionPluginTest {
   @Mock TelemetryFactory mockTelemetryFactory;
   @Mock TelemetryCounter mockTelemetryCounter;
   @Mock TargetDriverDialect mockTargetDriverDialect;
+  @Mock TelemetryCounter mockReaderFailoverTriggeredCounter;
+  @Mock TelemetryCounter mockReaderFailoverSuccessCounter;
   @Mock TelemetryCounter mockReaderFailoverFailedCounter;
+  @Mock TelemetryContext mockTelemetryContext;
   @Mock ImportantEventService mockImportantEventService;
 
   private final Properties properties = new Properties();
@@ -166,14 +171,21 @@ class FailoverConnectionPluginTest {
     final FailoverConnectionPlugin plugin = initReaderFailover(mode, UNSUPPORTED_STRATEGY);
     when(mockPluginService.acceptsStrategy(HostRole.READER, UNSUPPORTED_STRATEGY)).thenReturn(false);
 
-    final SQLException exception = assertThrowsExactly(SQLException.class, plugin::failoverReader);
+    final UnsupportedReaderHostSelectorStrategySQLException exception = assertThrowsExactly(
+        UnsupportedReaderHostSelectorStrategySQLException.class, plugin::failoverReader);
 
     assertTrue(exception.getMessage().contains(UNSUPPORTED_STRATEGY), exception.getMessage());
     assertEquals("HY024", exception.getSQLState());
     verify(mockPluginService, never()).forceRefreshHostList(anyBoolean(), anyLong());
     verify(mockPluginService, never()).getHostSpecByStrategy(anyList(), any(), anyString());
     verify(mockPluginService, never()).connect(any(HostSpec.class), any(Properties.class), any());
+    verify(mockReaderFailoverTriggeredCounter).inc();
+    verify(mockReaderFailoverSuccessCounter, never()).inc();
     verify(mockReaderFailoverFailedCounter).inc();
+    verify(mockTelemetryContext, never()).setSuccess(true);
+    verify(mockTelemetryContext).setSuccess(false);
+    verify(mockTelemetryContext).setException(exception);
+    verify(mockTelemetryContext).closeContext();
   }
 
   @Test
@@ -216,8 +228,13 @@ class FailoverConnectionPluginTest {
       throws SQLException {
     properties.setProperty(FailoverConnectionPlugin.FAILOVER_TIMEOUT_MS.name, "1000");
     properties.setProperty(FailoverConnectionPlugin.FAILOVER_READER_HOST_SELECTOR_STRATEGY.name, strategy);
+    when(mockTelemetryFactory.createCounter("readerFailover.triggered.count"))
+        .thenReturn(mockReaderFailoverTriggeredCounter);
+    when(mockTelemetryFactory.createCounter("readerFailover.completed.success.count"))
+        .thenReturn(mockReaderFailoverSuccessCounter);
     when(mockTelemetryFactory.createCounter("readerFailover.completed.failed.count"))
         .thenReturn(mockReaderFailoverFailedCounter);
+    when(mockTelemetryFactory.openTelemetryContext(anyString(), any())).thenReturn(mockTelemetryContext);
     when(mockContainer.getImportantEventService()).thenReturn(mockImportantEventService);
     when(mockPluginService.forceRefreshHostList(anyBoolean(), anyLong())).thenReturn(true);
     when(mockPluginService.getHosts()).thenReturn(Arrays.asList(WRITER, READER_1, READER_2));
