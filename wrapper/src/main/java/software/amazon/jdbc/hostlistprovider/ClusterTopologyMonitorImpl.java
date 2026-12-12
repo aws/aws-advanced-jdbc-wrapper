@@ -82,6 +82,9 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
 
   private static final long INITIAL_BACKOFF_MS = 100;
   private static final long MAX_BACKOFF_MS = 10000;
+  // SQLStates of a server that lacks the function (PostgreSQL) or the table (MySQL) the topology query needs.
+  private static final String SQLSTATE_UNDEFINED_FUNCTION = "42883";
+  private static final String SQLSTATE_UNKNOWN_TABLE = "42S02";
   private static final Random random = new Random();
   private static final long STABLE_TOPOLOGIES_DURATION_NANO = TimeUnit.SECONDS.toNanos(15);
 
@@ -104,7 +107,8 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
   private volatile boolean topologyEverFetched = false;
   // Non-null while the server says that the function or table the topology query needs does not exist. Callers
   // waiting for a topology fail fast while it is set. Cleared when a topology is stored, when an attempt does not
-  // reproduce the rejection and on reset().
+  // reproduce the rejection and on reset(). Set by the monitor thread; cleared by the monitor thread, by threads
+  // that store a topology and by the event thread on reset.
   private volatile @Nullable String noTopologySqlState = null;
   protected final ConcurrentHashMap<String, Boolean> submittedNodes = new ConcurrentHashMap<>();
 
@@ -279,12 +283,13 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
     }
 
     @Nullable List<HostSpec> latestHosts;
+    @Nullable String rejectedSqlState = null;
     final long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
     // Note: we are checking reference equality instead of value equality. We will break out of the loop if there is a
     // new entry in the topology cache, even if the value of the hosts in latestHosts is the same as currentHosts.
     while ((currentHosts == (latestHosts = getStoredHosts())
         && System.nanoTime() < end
-        && this.noTopologySqlState == null)) {
+        && (rejectedSqlState = this.noTopologySqlState) == null)) {
       // A node monitor may record a fatal configuration error while we wait; surface it immediately.
       this.throwIfFatalError();
       try {
@@ -300,7 +305,7 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
 
     this.throwIfFatalError();
 
-    final String rejectedSqlState = this.noTopologySqlState;
+    // Use the value the loop saw: the field may be cleared by another thread after the loop ended.
     if (rejectedSqlState != null && currentHosts == latestHosts) {
       throw this.topologyUnavailable(rejectedSqlState);
     }
@@ -1021,7 +1026,7 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
   }
 
   private static boolean isNoTopologySqlState(final @Nullable String sqlState) {
-    return "42883".equals(sqlState) || "42S02".equals(sqlState);
+    return SQLSTATE_UNDEFINED_FUNCTION.equals(sqlState) || SQLSTATE_UNKNOWN_TABLE.equals(sqlState);
   }
 
   private static SQLException getRootCause(final SQLException ex) {
