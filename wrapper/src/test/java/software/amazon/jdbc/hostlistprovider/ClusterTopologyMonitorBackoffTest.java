@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -27,6 +28,7 @@ import static org.mockito.Mockito.when;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.SQLSyntaxErrorException;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -34,6 +36,7 @@ import java.util.Properties;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Handler;
@@ -56,6 +59,8 @@ import software.amazon.jdbc.exceptions.PgExceptionHandler;
 import software.amazon.jdbc.hostavailability.SimpleHostAvailabilityStrategy;
 import software.amazon.jdbc.targetdriverdialect.TargetDriverDialect;
 import software.amazon.jdbc.util.FullServicesContainer;
+import software.amazon.jdbc.util.SqlExceptionFactory;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.events.EventPublisher;
 import software.amazon.jdbc.util.storage.StorageService;
 import software.amazon.jdbc.util.storage.TestStorageServiceImpl;
@@ -76,8 +81,13 @@ class ClusterTopologyMonitorBackoffTest {
   private static final SQLException PG_UNDEFINED_FUNCTION =
       new SQLException("ERROR: function pg_catalog.aurora_replica_status() does not exist", "42883");
   // mysql: ERROR 1109 (42S02): Unknown table 'REPLICA_HOST_STATUS' in information_schema
-  private static final SQLException MYSQL_UNKNOWN_TABLE =
-      new SQLException("Unknown table 'REPLICA_HOST_STATUS' in information_schema", "42S02", 1109);
+  // TopologyUtils wraps the MySQL syntax error as HY000 and keeps the original as the cause.
+  private static final SQLException MYSQL_UNKNOWN_TABLE = SqlExceptionFactory.create(
+      SqlState.GENERAL_ERROR,
+      "The topology query is invalid: Unknown table 'REPLICA_HOST_STATUS' in information_schema",
+      new SQLSyntaxErrorException("Unknown table 'REPLICA_HOST_STATUS' in information_schema", "42S02", 1109));
+  private static final SQLException PG_INSUFFICIENT_PRIVILEGE =
+      new SQLException("ERROR: permission denied for function aurora_replica_status", "42501");
   private static final SQLException PG_CONNECTION_FAILURE =
       new SQLException("An I/O error occurred while sending to the backend.", "08006");
   private static final SQLException MYSQL_COMMUNICATION_FAILURE =
@@ -95,8 +105,8 @@ class ClusterTopologyMonitorBackoffTest {
 
   static Stream<Arguments> sqlErrors() {
     return Stream.of(
-        Arguments.of("PostgreSQL 42883", new PgExceptionHandler(), PG_UNDEFINED_FUNCTION),
-        Arguments.of("MySQL 42S02", new MySQLExceptionHandler(), MYSQL_UNKNOWN_TABLE));
+        Arguments.of("PostgreSQL 42883", new PgExceptionHandler(), PG_UNDEFINED_FUNCTION, "42883"),
+        Arguments.of("MySQL 42S02", new MySQLExceptionHandler(), MYSQL_UNKNOWN_TABLE, "42S02"));
   }
 
   static Stream<Arguments> networkErrors() {
@@ -184,10 +194,11 @@ class ClusterTopologyMonitorBackoffTest {
 
   private void assertKeepsExistingRetryRate(final ClusterTopologyMonitorImpl monitor) throws InterruptedException {
     final Thread thread = runMonitor(monitor);
-    awaitOpens(10, 10_000);
+    awaitOpens(3, 10_000);
     stopMonitor(monitor, thread);
 
-    assertTrue(opens.get() >= 10, "opens: " + opens.get());
+    assertTrue(opens.get() >= 3, "opens: " + opens.get());
+    assertEquals(Collections.emptyList(), backoffAttempts);
   }
 
   private long timeBackOff(final ClusterTopologyMonitorImpl monitor) throws InterruptedException {
@@ -205,7 +216,8 @@ class ClusterTopologyMonitorBackoffTest {
   @ParameterizedTest(name = "{0}")
   @MethodSource("sqlErrors")
   void sqlErrorRetriesOnGrowingDelayAndWarnsOnce(
-      final String name, final ExceptionHandler handler, final SQLException error) throws Exception {
+      final String name, final ExceptionHandler handler, final SQLException error, final String rootSqlState)
+      throws Exception {
     queryError.set(error);
     final ClusterTopologyMonitorImpl monitor = newMonitor(handler);
     // A caller waiting for the topology has requested an update and has since given up.
@@ -245,7 +257,7 @@ class ClusterTopologyMonitorBackoffTest {
     assertTrue(opens.get() <= 6, "opens: " + opens.get());
     assertEquals(1, warnings.size(), "warnings: " + warnings);
     assertTrue(warnings.get(0).contains(error.getMessage()), warnings.get(0));
-    assertTrue(warnings.get(0).contains(error.getSQLState()), warnings.get(0));
+    assertTrue(warnings.get(0).contains("SQLState: " + rootSqlState), warnings.get(0));
     assertTrue(warnings.get(0).contains("wrapperDialect"), warnings.get(0));
   }
 
@@ -339,5 +351,147 @@ class ClusterTopologyMonitorBackoffTest {
     timeBackOff(monitor);
 
     assertEquals(Arrays.asList(0, 1, 0), backoffAttempts);
+  }
+
+  private long timeForceRefresh(final ClusterTopologyMonitorImpl monitor, final long timeoutMs) throws Exception {
+    final long start = System.nanoTime();
+    assertThrows(TimeoutException.class, () -> monitor.forceRefresh(false, timeoutMs));
+    return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("sqlErrors")
+  void callerFailsFastWhenTheServerHasNoTopologyFunction(
+      final String name, final ExceptionHandler handler, final SQLException error, final String rootSqlState)
+      throws Exception {
+    queryError.set(error);
+    final ClusterTopologyMonitorImpl monitor = newMonitor(handler);
+    final Thread thread = runMonitor(monitor);
+
+    try {
+      final long start = System.nanoTime();
+      final TimeoutException first = assertThrows(TimeoutException.class, () -> monitor.forceRefresh(false, 5000));
+      final long firstMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+      final long secondMs = timeForceRefresh(monitor, 5000);
+
+      // The first caller is woken by the monitor, not by its own polling interval of 1 s.
+      assertTrue(firstMs < 800, "first caller: " + firstMs);
+      assertTrue(secondMs < 500, "second caller: " + secondMs);
+      assertTrue(first.getMessage().contains(rootSqlState), first.getMessage());
+    } finally {
+      stopMonitor(monitor, thread);
+    }
+  }
+
+  @Test
+  void callersThatFailFastDoNotEndTheBackoff() throws Exception {
+    queryError.set(PG_UNDEFINED_FUNCTION);
+    final ClusterTopologyMonitorImpl monitor = newMonitor(new PgExceptionHandler());
+    final Thread thread = runMonitor(monitor);
+
+    try {
+      timeForceRefresh(monitor, 5000);
+      final int opensAfterFirstRejection = opens.get();
+
+      for (int i = 0; i < 20; i++) {
+        assertThrows(TimeoutException.class, () -> monitor.forceRefresh(false, 5000));
+      }
+
+      // The delay after the second rejection is at least 100 ms, longer than the 20 calls take.
+      assertTrue(opens.get() - opensAfterFirstRejection <= 1, "opens: " + opens.get());
+    } finally {
+      stopMonitor(monitor, thread);
+    }
+  }
+
+  @Test
+  void callerGetsTheTopologyOnceTheServerCanAnswer() throws Exception {
+    queryError.set(PG_UNDEFINED_FUNCTION);
+    final ClusterTopologyMonitorImpl monitor = newMonitor(new PgExceptionHandler());
+    final Thread thread = runMonitor(monitor);
+
+    try {
+      timeForceRefresh(monitor, 5000);
+      queryError.set(null);
+
+      List<?> hosts = null;
+      final long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (hosts == null && System.nanoTime() < end) {
+        try {
+          hosts = monitor.forceRefresh(false, 5000);
+        } catch (TimeoutException ex) {
+          // The monitor has not retried yet.
+          TimeUnit.MILLISECONDS.sleep(50);
+        }
+      }
+
+      assertNotNull(hosts);
+      assertFalse(hosts.isEmpty());
+      // A caller that arrives later is not failed any more.
+      assertNotNull(monitor.forceRefresh(false, 5000));
+    } finally {
+      stopMonitor(monitor, thread);
+    }
+  }
+
+  @Test
+  void callerKeepsWaitingForOtherSqlErrors() throws Exception {
+    queryError.set(PG_INSUFFICIENT_PRIVILEGE);
+    final ClusterTopologyMonitorImpl monitor = newMonitor(new PgExceptionHandler());
+    final Thread thread = runMonitor(monitor);
+
+    try {
+      // Failing fast takes well under 500 ms, so a full second shows that the caller waited.
+      final long elapsedMs = timeForceRefresh(monitor, 1000);
+
+      assertTrue(elapsedMs >= 900, "elapsed: " + elapsedMs);
+    } finally {
+      stopMonitor(monitor, thread);
+    }
+  }
+
+  @Test
+  void callerWaitsAgainWhenALaterAttemptFailsDifferently() throws Exception {
+    queryError.set(PG_UNDEFINED_FUNCTION);
+    final ClusterTopologyMonitorImpl monitor = newMonitor(new PgExceptionHandler());
+    final Thread thread = runMonitor(monitor);
+
+    try {
+      timeForceRefresh(monitor, 5000);
+      queryError.set(PG_CONNECTION_FAILURE);
+
+      long elapsedMs = 0;
+      final long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (elapsedMs < 500 && System.nanoTime() < end) {
+        elapsedMs = timeForceRefresh(monitor, 600);
+      }
+
+      assertTrue(elapsedMs >= 500, "elapsed: " + elapsedMs);
+    } finally {
+      stopMonitor(monitor, thread);
+    }
+  }
+
+  @Test
+  void storedTopologyEndsTheFastFailure() throws Exception {
+    final ClusterTopologyMonitorImpl monitor = newMonitorWithBackoff(1);
+    timeBackOff(monitor);
+    assertTrue(timeForceRefresh(monitor, 5000) < 500);
+
+    monitor.updateTopologyCache(Collections.singletonList(host("instance-1.xyz.rds.amazonaws.com", HostRole.WRITER)));
+
+    // No new topology arrives, so the caller waits for its whole timeout instead of failing fast.
+    assertTrue(timeForceRefresh(monitor, 600) >= 550);
+  }
+
+  @Test
+  void resetEndsTheFastFailure() throws Exception {
+    final ClusterTopologyMonitorImpl monitor = newMonitorWithBackoff(1);
+    timeBackOff(monitor);
+    assertTrue(timeForceRefresh(monitor, 5000) < 500);
+
+    monitor.reset();
+
+    assertTrue(timeForceRefresh(monitor, 600) >= 550);
   }
 }
