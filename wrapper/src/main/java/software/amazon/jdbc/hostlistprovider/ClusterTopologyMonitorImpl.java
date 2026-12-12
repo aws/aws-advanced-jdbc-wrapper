@@ -33,6 +33,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.logging.Level;
@@ -94,6 +95,13 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
 
   protected final Object topologyUpdated = new Object();
   protected final AtomicBoolean requestToUpdateTopology = new AtomicBoolean(false);
+  // The last SQL error (not a network failure) of a topology query, for the panic-mode loop to read.
+  private final AtomicReference<@Nullable SQLException> topologyQuerySqlError = new AtomicReference<>(null);
+  // Rejected topology queries since the monitor started or was last reset. Drives the retry backoff.
+  private final AtomicInteger topologyQueryFailureCount = new AtomicInteger(0);
+  // Kept across reset(), so a server that served a topology before (and lost it to a reset, for example during
+  // Blue/Green) keeps the fast retry.
+  private volatile boolean topologyEverFetched = false;
   protected final ConcurrentHashMap<String, Boolean> submittedNodes = new ConcurrentHashMap<>();
 
   // Set when a node monitor detects that a DB instance endpoint cannot be resolved because of a
@@ -395,6 +403,7 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
         this.lastActivityTimestampNanos.set(System.nanoTime());
 
         if (this.isInPanicMode()) {
+          @Nullable SQLException topologyQueryRejection = null;
           if (this.submittedNodes.isEmpty()) {
             LOGGER.finest(() -> Messages.get("ClusterTopologyMonitorImpl.startingNodeMonitoringThreads"));
 
@@ -407,7 +416,13 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
             List<HostSpec> hosts = getStoredHosts();
             if (hosts == null) {
               // Use any available connection to get the topology.
+              this.topologyQuerySqlError.set(null);
               hosts = this.openAnyConnectionAndUpdateTopology();
+              // If a server that has never served a topology rejects the topology query itself, reconnecting right
+              // away cannot help, so the retry is delayed.
+              if (hosts == null && !this.topologyEverFetched) {
+                topologyQueryRejection = this.topologyQuerySqlError.get();
+              }
             }
 
             this.closeNodeMonitors();
@@ -490,7 +505,11 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
           }
 
           this.checkForStableReaderTopologies();
-          this.delay(true);
+          if (topologyQueryRejection != null) {
+            this.backOffAfterTopologyQueryFailure(topologyQueryRejection);
+          } else {
+            this.delay(true);
+          }
 
         } else {
           // We are in regular mode (not panic mode).
@@ -668,6 +687,7 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
 
     this.nodeThreadsWriterHostSpec.set(null);
     this.nodeThreadsLatestTopology.set(null);
+    this.topologyQueryFailureCount.set(0);
 
     this.monitoringConnection.set(null);
     this.writerHostSpec.set(null);
@@ -931,13 +951,37 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
       useHighRefreshRate = true;
     }
 
-    long start = System.nanoTime();
-    long end = start + (useHighRefreshRate ? this.highRefreshRateNano : this.refreshRateNano);
+    this.waitForRequestOrTimeout(useHighRefreshRate ? this.highRefreshRateNano : this.refreshRateNano);
+  }
+
+  protected void backOffAfterTopologyQueryFailure(final SQLException cause) throws InterruptedException {
+    final int failures = this.topologyQueryFailureCount.getAndIncrement();
+    if (failures == 0) {
+      LOGGER.warning(Messages.get(
+          "ClusterTopologyMonitorImpl.topologyQueryRejected",
+          new Object[] {this.initialHostSpec.getHost(), cause.getMessage(), cause.getSQLState()}));
+    }
+
+    // A request made before this attempt failed is consumed here, because the attempt it triggered has just failed.
+    this.requestToUpdateTopology.set(false);
+
+    this.waitForRequestOrTimeout(Math.max(
+        this.highRefreshRateNano, TimeUnit.MILLISECONDS.toNanos(this.calculateBackoffWithJitter(failures))));
+  }
+
+  private void waitForRequestOrTimeout(final long timeoutNano) throws InterruptedException {
+    final long end = System.nanoTime() + timeoutNano;
     do {
       synchronized (this.requestToUpdateTopology) {
         this.requestToUpdateTopology.wait(50);
       }
     } while (!this.requestToUpdateTopology.get() && System.nanoTime() < end && !this.stop.get());
+  }
+
+  protected long calculateBackoffWithJitter(final int attempt) {
+    long backoff = INITIAL_BACKOFF_MS * Math.round(Math.pow(2, Math.min(attempt, 6)));
+    backoff = Math.min(backoff, MAX_BACKOFF_MS);
+    return Math.round(backoff * (0.5 + random.nextDouble() * 0.5));
   }
 
   protected @Nullable List<HostSpec> fetchTopologyAndUpdateCache(final @Nullable Connection connection) {
@@ -955,6 +999,7 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
       // Ignore exceptions related to network. Log other exceptions.
       if (!this.servicesContainer.getPluginService().isNetworkException(ex,
           this.servicesContainer.getPluginService().getTargetDriverDialect())) {
+        this.topologyQuerySqlError.set(ex);
         LOGGER.log(Level.FINEST, ex,
             () -> Messages.get("ClusterTopologyMonitorImpl.errorFetchingTopology", new Object[]{ex}));
       }
@@ -982,6 +1027,7 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
   protected void updateTopologyCache(final @NonNull List<HostSpec> hosts) {
     synchronized (this.requestToUpdateTopology) {
       this.servicesContainer.getStorageService().set(this.clusterId, new Topology(hosts));
+      this.topologyEverFetched = true;
       synchronized (this.topologyUpdated) {
         this.requestToUpdateTopology.set(false);
 
@@ -1083,7 +1129,7 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
               } else {
                 // It might be some transient error. Let's try again.
                 //  If the error repeats, we will try again after a longer delay.
-                TimeUnit.MILLISECONDS.sleep(this.calculateBackoffWithJitter(this.connectionAttempts++));
+                TimeUnit.MILLISECONDS.sleep(this.monitor.calculateBackoffWithJitter(this.connectionAttempts++));
                 this.markCycleCompleted();
                 this.removeReaderTopology();
                 continue;
@@ -1269,12 +1315,6 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
           this.monitor.nodeThreadsStop.set(true);
         }
       }
-    }
-
-    private long calculateBackoffWithJitter(int attempt) {
-      long backoff = INITIAL_BACKOFF_MS * Math.round(Math.pow(2, Math.min(attempt, 6)));
-      backoff = Math.min(backoff, MAX_BACKOFF_MS);
-      return Math.round(backoff * (0.5 + random.nextDouble() * 0.5));
     }
   }
 
