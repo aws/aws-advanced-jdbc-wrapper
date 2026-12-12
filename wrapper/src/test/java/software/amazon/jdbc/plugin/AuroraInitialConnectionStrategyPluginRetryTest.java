@@ -314,8 +314,22 @@ class AuroraInitialConnectionStrategyPluginRetryTest {
 
   @Test
   void testConnect_demotedWriterReadOnlyError_refreshesAndSwitchesToNewWriter() throws SQLException {
+    final AtomicInteger legacyNetworkHookCalls = new AtomicInteger();
+    final AtomicInteger reasonNeutralHookCalls = new AtomicInteger();
     final AuroraInitialConnectionStrategyPlugin plugin =
-        new AuroraInitialConnectionStrategyPlugin(this.mockContainer, this.properties);
+        new AuroraInitialConnectionStrategyPlugin(this.mockContainer, this.properties) {
+          @Override
+          protected void refreshHostListAfterNetworkError() {
+            legacyNetworkHookCalls.incrementAndGet();
+            super.refreshHostListAfterNetworkError();
+          }
+
+          @Override
+          protected boolean refreshHostList() throws SQLException {
+            reasonNeutralHookCalls.incrementAndGet();
+            return super.refreshHostList();
+          }
+        };
     final SQLException readOnlyEx = new SQLException("read-only transaction", "25006");
 
     when(this.mockPluginService.isNetworkException(readOnlyEx, this.mockTargetDriverDialect))
@@ -340,7 +354,43 @@ class AuroraInitialConnectionStrategyPluginRetryTest {
     verify(this.mockPluginService, times(1)).connect(eq(this.writerA), eq(this.properties), eq(plugin));
     verify(this.mockPluginService, never()).setAvailability(any(), eq(HostAvailability.NOT_AVAILABLE));
     verify(this.mockPluginService, atLeastOnce()).forceRefreshHostList(false, 0);
+    assertEquals(0, legacyNetworkHookCalls.get());
+    assertTrue(reasonNeutralHookCalls.get() > 0);
     verify(this.mockPluginService).setRoutedHostSpec(this.writerB);
+  }
+
+  @Test
+  void testConnect_wrongRoleNoReadersFallbackUsesExplicitRefreshHookResult() throws SQLException {
+    this.properties.setProperty(
+        AuroraInitialConnectionStrategyPlugin.ENDPOINT_SUBSTITUTION_ROLE.name, "none");
+    final AtomicInteger legacyNetworkHookCalls = new AtomicInteger();
+    final AtomicInteger reasonNeutralHookCalls = new AtomicInteger();
+    final AuroraInitialConnectionStrategyPlugin plugin =
+        new AuroraInitialConnectionStrategyPlugin(this.mockContainer, this.properties) {
+          @Override
+          protected void refreshHostListAfterNetworkError() {
+            legacyNetworkHookCalls.incrementAndGet();
+            super.refreshHostListAfterNetworkError();
+          }
+
+          @Override
+          protected boolean refreshHostList() {
+            reasonNeutralHookCalls.incrementAndGet();
+            allHostsRef.set(Collections.singletonList(writerA));
+            return true;
+          }
+        };
+
+    when(this.mockConnectFunc.call()).thenReturn(this.mockConnectionA);
+    when(this.mockPluginService.getHostRole(this.mockConnectionA)).thenReturn(HostRole.WRITER);
+
+    final Connection actual = plugin.connect(
+        PROTOCOL, this.readerClusterHost, this.properties, true, this.mockConnectFunc);
+
+    assertSame(this.mockConnectionA, actual);
+    assertEquals(1, reasonNeutralHookCalls.get());
+    assertEquals(0, legacyNetworkHookCalls.get());
+    verify(this.mockPluginService, never()).forceRefreshHostList(false, 0);
   }
 
   @Test

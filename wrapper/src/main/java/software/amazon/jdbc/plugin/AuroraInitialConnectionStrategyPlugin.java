@@ -157,12 +157,13 @@ public class AuroraInitialConnectionStrategyPlugin extends AbstractConnectionPlu
   private final @Nullable Set<String> accessibleRegions;
   private final ThreadLocal<@Nullable AtomicReference<@Nullable HostSpec>> currentAttemptedHostRef =
       new ThreadLocal<>();
+  // The legacy no-argument network hook needs per-attempt exception reporting. Refresh success is returned by
+  // refreshHostList() and is never communicated through this context.
   private final ThreadLocal<@Nullable RefreshContext> currentRefreshContext = new ThreadLocal<>();
   private HostListProviderService hostListProviderService;
 
   private static final class RefreshContext {
     private final AtomicReference<@Nullable SQLException> lastRefreshExceptionRef;
-    private boolean topologyRefreshed;
 
     private RefreshContext(AtomicReference<@Nullable SQLException> lastRefreshExceptionRef) {
       this.lastRefreshExceptionRef = lastRefreshExceptionRef;
@@ -309,7 +310,7 @@ public class AuroraInitialConnectionStrategyPlugin extends AbstractConnectionPlu
           // Verification failed.
           // Pull any already-stored topology update and wake the monitor (without blocking) before deciding whether
           // the cluster has no readers or retrying with a new topology snapshot.
-          final boolean hasTopology = this.refreshHostListViaHook(lastRefreshExceptionRef);
+          final boolean hasTopology = this.refreshHostListSafely(lastRefreshExceptionRef);
           final List<HostSpec> allHosts = this.pluginService.getAllHosts();
           // A zero-timeout refresh can return the same cached list while the monitor is still fetching.
           if (roleToVerify == HostRole.READER
@@ -345,7 +346,7 @@ public class AuroraInitialConnectionStrategyPlugin extends AbstractConnectionPlu
             break;
           }
           if (this.canRetry(endTimeNano)) {
-            this.refreshHostListViaHook(lastRefreshExceptionRef);
+            this.refreshHostListSafely(lastRefreshExceptionRef);
           }
         } catch (SQLException ex) {
           // Close the failed candidate connection before retrying or rethrowing.
@@ -381,7 +382,11 @@ public class AuroraInitialConnectionStrategyPlugin extends AbstractConnectionPlu
             final HostSpec writerBeforeRefresh =
                 compareWriters ? Utils.getWriter(this.pluginService.getAllHosts()) : null;
             // Pull any topology update already recorded by the monitor without blocking for a fetch.
-            this.refreshHostListViaHook(lastRefreshExceptionRef);
+            if (isNetworkException) {
+              this.refreshHostListAfterNetworkErrorViaHook(lastRefreshExceptionRef);
+            } else {
+              this.refreshHostListSafely(lastRefreshExceptionRef);
+            }
             final boolean writerChanged =
                 compareWriters
                     && !this.isSameWriter(
@@ -392,7 +397,11 @@ public class AuroraInitialConnectionStrategyPlugin extends AbstractConnectionPlu
                 break;
               }
               if (this.canRetry(endTimeNano)) {
-                this.refreshHostListViaHook(lastRefreshExceptionRef);
+                if (isNetworkException) {
+                  this.refreshHostListAfterNetworkErrorViaHook(lastRefreshExceptionRef);
+                } else {
+                  this.refreshHostListSafely(lastRefreshExceptionRef);
+                }
               }
             }
             continue;
@@ -497,7 +506,7 @@ public class AuroraInitialConnectionStrategyPlugin extends AbstractConnectionPlu
       final AtomicReference<@Nullable SQLException> lastRefreshExceptionRef)
       throws SQLException {
     try {
-      final boolean refreshed = this.pluginService.forceRefreshHostList(false, 0);
+      final boolean refreshed = this.refreshHostList();
       lastRefreshExceptionRef.set(null);
       return refreshed;
     } catch (final SQLException ex) {
@@ -507,15 +516,24 @@ public class AuroraInitialConnectionStrategyPlugin extends AbstractConnectionPlu
       // Keep the refresh error as context if the connection retry budget expires.
       lastRefreshExceptionRef.set(ex);
       LOGGER.finest(() -> Messages.get(
-          "AuroraInitialConnectionStrategyPlugin.topologyRefreshFailedAfterNetworkError",
+          "AuroraInitialConnectionStrategyPlugin.topologyRefreshFailed",
           new Object[] {ex.getMessage()}));
     }
     return false;
   }
 
-  private boolean refreshHostListViaHook(
+  private boolean refreshHostListSafely(
       final AtomicReference<@Nullable SQLException> lastRefreshExceptionRef)
       throws SQLException {
+    return this.forceRefreshHostListSafely(lastRefreshExceptionRef);
+  }
+
+  private void refreshHostListAfterNetworkErrorViaHook(
+      final AtomicReference<@Nullable SQLException> lastRefreshExceptionRef)
+      throws SQLException {
+    // A subclass may implement the legacy hook without calling super. Clear any earlier failure so it cannot be
+    // attached to a later connection timeout after that custom hook completes.
+    lastRefreshExceptionRef.set(null);
     final RefreshContext context = new RefreshContext(lastRefreshExceptionRef);
     this.currentRefreshContext.set(context);
     try {
@@ -528,7 +546,6 @@ public class AuroraInitialConnectionStrategyPlugin extends AbstractConnectionPlu
     if (refreshException instanceof FatalTopologyException) {
       throw refreshException;
     }
-    return context.topologyRefreshed;
   }
 
   /**
@@ -781,8 +798,7 @@ public class AuroraInitialConnectionStrategyPlugin extends AbstractConnectionPlu
     final RefreshContext context = this.currentRefreshContext.get();
     if (context != null) {
       try {
-        context.topologyRefreshed =
-            this.forceRefreshHostListSafely(context.lastRefreshExceptionRef);
+        this.forceRefreshHostListSafely(context.lastRefreshExceptionRef);
       } catch (SQLException refreshEx) {
         context.lastRefreshExceptionRef.set(refreshEx);
       }
@@ -796,6 +812,20 @@ public class AuroraInitialConnectionStrategyPlugin extends AbstractConnectionPlu
           "AuroraInitialConnectionStrategyPlugin.topologyRefreshFailedAfterNetworkError",
           new Object[] {refreshEx.getMessage()}));
     }
+  }
+
+  /**
+   * Refreshes the topology without waiting for an in-progress monitor fetch.
+   *
+   * <p>This reason-neutral hook is used after role-verification and writer-read-only failures. The return value
+   * reports whether the topology refresh completed, allowing subclasses to provide a refresh implementation without
+   * relying on the legacy network hook's no-argument contract.
+   *
+   * @return whether the topology refresh completed
+   * @throws SQLException if refreshing the topology fails
+   */
+  protected boolean refreshHostList() throws SQLException {
+    return this.pluginService.forceRefreshHostList(false, 0);
   }
 
   /** Returns true when a refresh did not reveal a different writer. A missing writer after refresh is unchanged. */
