@@ -18,17 +18,25 @@ package software.amazon.jdbc.util.events;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -172,6 +180,109 @@ class BatchingEventPublisherTest {
   }
 
   @Test
+  public void testSubscriberCanChangeSubscriptionsDuringDelivery() {
+    final BatchingEventPublisher publisher = newPublisherWithoutThread();
+    final Set<Class<? extends Event>> eventSubscriptions = Collections.singleton(DataInvalidationEvent.class);
+    final AtomicInteger delivered = new AtomicInteger();
+    final EventSubscriber replacement = new NoOpSubscriber();
+    // Every subscriber removes itself, so the set changes during delivery whatever the iteration order is.
+    final List<EventSubscriber> selfRemoving = new ArrayList<>();
+    for (int i = 0; i < 5; i++) {
+      selfRemoving.add(new EventSubscriber() {
+        @Override
+        public void processEvent(Event event) {
+          delivered.incrementAndGet();
+          publisher.unsubscribe(this, eventSubscriptions);
+          publisher.subscribe(replacement, eventSubscriptions);
+        }
+      });
+    }
+    selfRemoving.forEach(s -> publisher.subscribe(s, eventSubscriptions));
+
+    publisher.publish(new DataInvalidationEvent(CustomEndpointInfo.class, "key"));
+
+    assertEquals(5, delivered.get());
+    final Set<EventSubscriber> current = publisher.subscribersMap.get(DataInvalidationEvent.class);
+    assertEquals(1, current.size());
+    assertTrue(current.contains(replacement));
+    selfRemoving.forEach(s -> assertFalse(current.contains(s)));
+  }
+
+  @Test
+  public void testConcurrentSubscribesAreAllRegistered() throws InterruptedException {
+    final int threadCount = 32;
+    final Set<Class<? extends Event>> eventSubscriptions = Collections.singleton(MonitorResetEvent.class);
+    for (int round = 0; round < 200; round++) {
+      final BatchingEventPublisher publisher = newPublisherWithoutThread();
+      final List<EventSubscriber> subscribers = new ArrayList<>();
+      for (int i = 0; i < threadCount; i++) {
+        subscribers.add(new NoOpSubscriber());
+      }
+      final CountDownLatch start = new CountDownLatch(1);
+      final List<Thread> threads = new ArrayList<>();
+      for (final EventSubscriber s : subscribers) {
+        final Thread thread = new Thread(() -> {
+          try {
+            start.await();
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return;
+          }
+          publisher.subscribe(s, eventSubscriptions);
+        });
+        // A daemon thread that never returns from subscribe() does not keep the test JVM from exiting.
+        thread.setDaemon(true);
+        thread.start();
+        threads.add(thread);
+      }
+      start.countDown();
+      final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      for (final Thread thread : threads) {
+        thread.join(Math.max(1, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())));
+        assertFalse(thread.isAlive(), "subscribe() did not return in round " + round);
+      }
+      // Subscribers are held weakly. Checking against the list keeps every subscriber reachable until the
+      // assertion, so a lost subscription cannot be mistaken for one cleared by the garbage collector.
+      final Set<EventSubscriber> registered = publisher.subscribersMap.get(MonitorResetEvent.class);
+      assertEquals(threadCount, registered.size(), "subscriptions were lost in round " + round);
+      assertTrue(registered.containsAll(subscribers), "subscriptions were lost in round " + round);
+    }
+  }
+
+  @Test
+  public void testSubscribeRacingLastUnsubscribeIsNotLost() throws Exception {
+    final Set<Class<? extends Event>> eventSubscriptions = Collections.singleton(MonitorResetEvent.class);
+    final ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      for (int round = 0; round < 20000; round++) {
+        final BatchingEventPublisher publisher = newPublisherWithoutThread();
+        final EventSubscriber leaving = new NoOpSubscriber();
+        final EventSubscriber joining = new NoOpSubscriber();
+        publisher.subscribe(leaving, eventSubscriptions);
+        final CyclicBarrier barrier = new CyclicBarrier(2);
+        final Future<?> unsubscribe = executor.submit(() -> {
+          barrier.await();
+          publisher.unsubscribe(leaving, eventSubscriptions);
+          return null;
+        });
+        final Future<?> subscribe = executor.submit(() -> {
+          barrier.await();
+          publisher.subscribe(joining, eventSubscriptions);
+          return null;
+        });
+        unsubscribe.get(10, TimeUnit.SECONDS);
+        subscribe.get(10, TimeUnit.SECONDS);
+
+        final Set<EventSubscriber> current = publisher.subscribersMap.get(MonitorResetEvent.class);
+        assertNotNull(current, "subscription was lost in round " + round);
+        assertTrue(current.contains(joining), "subscription was lost in round " + round);
+      }
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
   public void testMultipleReleaseResourcesCalls() {
     // Calling releaseResources multiple times should not throw
     BatchingEventPublisher.releaseResources();
@@ -181,5 +292,21 @@ class BatchingEventPublisherTest {
     // Should still be able to create a publisher after multiple releases
     BatchingEventPublisher publisher = new BatchingEventPublisher();
     assertFalse(BatchingEventPublisher.publishingExecutor.isShutdown());
+  }
+
+  private static BatchingEventPublisher newPublisherWithoutThread() {
+    return new BatchingEventPublisher() {
+      @Override
+      protected void initPublishingThread(long messageIntervalNanos) {
+        // Do nothing
+      }
+    };
+  }
+
+  private static final class NoOpSubscriber implements EventSubscriber {
+    @Override
+    public void processEvent(Event event) {
+      // Do nothing
+    }
   }
 }

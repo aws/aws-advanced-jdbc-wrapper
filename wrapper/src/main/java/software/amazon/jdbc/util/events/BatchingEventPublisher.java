@@ -31,9 +31,16 @@ import software.amazon.jdbc.util.ResourceLock;
  * An event publisher that periodically publishes a batch of all unique events encountered during the latest time
  * interval. Batches do not contain duplicate events; if the current batch receives a duplicate, it will not be
  * added to the batch and the original event will only be published once, when the entire batch is published.
+ *
+ * <p>This class is thread-safe. Subscribers may subscribe and unsubscribe concurrently, including from within
+ * {@link EventSubscriber#processEvent}. Subscribers are held through weak references, so the caller must keep a
+ * strong reference to a subscriber for as long as it should receive events. A subscriber that unsubscribes while
+ * an event is being delivered may still receive that event.
  */
 public class BatchingEventPublisher implements EventPublisher {
   protected static final long DEFAULT_MESSAGE_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(30);
+  // Each subscriber set is a synchronized wrapper around a weakly referenced set. WeakHashMap is not thread-safe,
+  // even for reads, which expunge stale entries, so every access must go through the wrapper.
   protected final Map<Class<? extends Event>, Set<EventSubscriber>> subscribersMap = new ConcurrentHashMap<>();
   // ConcurrentHashMap.newKeySet() is the recommended way to get a concurrent set. A set is used to prevent duplicate
   // event messages from being sent in the same message batch.
@@ -94,7 +101,9 @@ public class BatchingEventPublisher implements EventPublisher {
       return;
     }
 
-    for (EventSubscriber subscriber : subscribers) {
+    // Notify a copy, outside the set's lock, so that subscribers can (un)subscribe while being notified.
+    final EventSubscriber[] snapshot = subscribers.toArray(new EventSubscriber[0]);
+    for (EventSubscriber subscriber : snapshot) {
       subscriber.processEvent(event);
     }
   }
@@ -103,8 +112,14 @@ public class BatchingEventPublisher implements EventPublisher {
   public void subscribe(EventSubscriber subscriber, Set<Class<? extends Event>> eventClasses) {
     for (Class<? extends Event> eventClass : eventClasses) {
       // The subscriber collection is a weakly referenced set so that we avoid garbage collection issues.
-      this.subscribersMap.computeIfAbsent(
-          eventClass, (k) -> Collections.newSetFromMap(new WeakHashMap<>())).add(subscriber);
+      // Adding inside compute keeps the add from landing in a set that unsubscribe just removed as empty.
+      this.subscribersMap.compute(eventClass, (k, existing) -> {
+        final Set<EventSubscriber> subscribers = existing != null
+            ? existing
+            : Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+        subscribers.add(subscriber);
+        return subscribers;
+      });
     }
   }
 
