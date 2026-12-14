@@ -62,6 +62,7 @@ public class DialectDetectorTests {
     closeable = MockitoAnnotations.openMocks(this);
     when(mockConnection.createStatement()).thenReturn(mockStatement);
     when(mockConnection.getMetaData()).thenReturn(mockMetaData);
+    when(mockConnection.getAutoCommit()).thenReturn(true);
   }
 
   @AfterEach
@@ -100,6 +101,13 @@ public class DialectDetectorTests {
             DialectFingerprint.builder(Family.PG).rds(true).aurora(true).globalDbCapable(true)
                 .globalDbRegionCount(2).build(),
             DialectCodes.GLOBAL_AURORA_PG),
+        Arguments.of("aurora pg without a topology is an rds pg",
+            DialectFingerprint.builder(Family.PG).rds(true).aurora(true).globalDbCapable(true)
+                .topologyUnavailable(true).build(),
+            DialectCodes.RDS_PG),
+        Arguments.of("aurora pg without a topology or rds markers is a pg",
+            DialectFingerprint.builder(Family.PG).aurora(true).topologyUnavailable(true).build(),
+            DialectCodes.PG),
         Arguments.of("aurora limitless pg",
             DialectFingerprint.builder(Family.PG).rds(true).limitless(true).build(), DialectCodes.AURORA_PG),
         Arguments.of("community mysql",
@@ -195,6 +203,114 @@ public class DialectDetectorTests {
     verify(mockStatement, times(2)).executeQuery(anyString());
     verify(mockStatement, never()).executeQuery(eq(MultiAzClusterPgDialect.IS_RDS_CLUSTER_QUERY));
     assertEquals(DialectCodes.AURORA_PG, DialectDetector.resolve(fp));
+  }
+
+  @Test
+  void testCollectPgAuroraDoesNotProbeTopologyUnlessAsked() throws SQLException {
+    stubPgFingerprint(true, false, true, true, "15.4");
+    stubCount(GlobalAuroraPgDialect.REGION_COUNT_QUERY, 1);
+
+    final DialectFingerprint fp = detector.collect(mockConnection, Family.PG);
+
+    assertNotNull(fp);
+    assertFalse(fp.isTopologyUnavailable());
+    verify(mockStatement, never()).executeQuery(eq(AuroraPgDialect.TOPOLOGY_EXISTS_QUERY));
+  }
+
+  @Test
+  void testCollectPgProbeKeepsAuroraWhenTheServerReturnsATopology() throws SQLException {
+    stubPgFingerprint(true, false, true, true, "15.4");
+    stubCount(GlobalAuroraPgDialect.REGION_COUNT_QUERY, 1);
+    stubCount(AuroraPgDialect.TOPOLOGY_EXISTS_QUERY, 1);
+
+    final DialectFingerprint fp = detector.collect(mockConnection, Family.PG, true);
+
+    assertNotNull(fp);
+    assertFalse(fp.isTopologyUnavailable());
+    assertEquals(1, fp.getGlobalDbRegionCount());
+    assertEquals(DialectCodes.AURORA_PG, DialectDetector.resolve(fp));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("topologyUnavailableErrors")
+  void testCollectPgTopologyUnavailableIsNotAurora(final String sqlState) throws SQLException {
+    stubPgFingerprint(true, false, true, true, "15.4");
+    doThrow(new SQLException("topology query failed", sqlState))
+        .when(mockStatement).executeQuery(eq(AuroraPgDialect.TOPOLOGY_EXISTS_QUERY));
+
+    final DialectFingerprint fp = detector.collect(mockConnection, Family.PG, true);
+
+    assertNotNull(fp);
+    assertTrue(fp.isTopologyUnavailable());
+    verify(mockStatement, never()).executeQuery(eq(GlobalAuroraPgDialect.REGION_COUNT_QUERY));
+    assertEquals(DialectCodes.RDS_PG, DialectDetector.resolve(fp));
+  }
+
+  static Stream<Arguments> topologyUnavailableErrors() {
+    return Stream.of(
+        Arguments.of("42883"), // undefined function
+        Arguments.of("42P01"), // undefined table
+        Arguments.of("42000"), // syntax error or access rule violation
+        Arguments.of("0A000")); // feature not supported
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("otherTopologyQueryErrors")
+  void testCollectPgOtherTopologyQueryErrorsKeepAurora(final String sqlState) throws SQLException {
+    stubPgFingerprint(true, false, true, true, "15.4");
+    stubCount(GlobalAuroraPgDialect.REGION_COUNT_QUERY, 1);
+    doThrow(new SQLException("topology query failed", sqlState))
+        .when(mockStatement).executeQuery(eq(AuroraPgDialect.TOPOLOGY_EXISTS_QUERY));
+
+    final DialectFingerprint fp = detector.collect(mockConnection, Family.PG, true);
+
+    assertNotNull(fp);
+    assertFalse(fp.isTopologyUnavailable());
+    assertEquals(1, fp.getGlobalDbRegionCount());
+    assertEquals(DialectCodes.AURORA_PG, DialectDetector.resolve(fp));
+  }
+
+  static Stream<Arguments> otherTopologyQueryErrors() {
+    return Stream.of(
+        Arguments.of("08006"), // connection failure
+        Arguments.of("57014"), // statement timeout
+        Arguments.of("57P01"), // admin shutdown
+        Arguments.of("53300"), // too many connections
+        Arguments.of("40001"), // serialization failure
+        Arguments.of((String) null));
+  }
+
+  @Test
+  void testCollectPgProbeIsSkippedOutsideAutoCommit() throws SQLException {
+    stubPgFingerprint(true, false, true, true, "15.4");
+    stubCount(GlobalAuroraPgDialect.REGION_COUNT_QUERY, 1);
+    when(mockConnection.getAutoCommit()).thenReturn(false);
+
+    final DialectFingerprint fp = detector.collect(mockConnection, Family.PG, true);
+
+    assertNotNull(fp);
+    assertFalse(fp.isTopologyUnavailable());
+    verify(mockStatement, never()).executeQuery(eq(AuroraPgDialect.TOPOLOGY_EXISTS_QUERY));
+    assertEquals(DialectCodes.AURORA_PG, DialectDetector.resolve(fp));
+  }
+
+  @Test
+  void testCollectPgProbeIsSkippedForNonAurora() throws SQLException {
+    stubPgFingerprint(false, false, false, true, "16.2");
+
+    assertNotNull(detector.collect(mockConnection, Family.PG, true));
+
+    verify(mockStatement, never()).executeQuery(eq(AuroraPgDialect.TOPOLOGY_EXISTS_QUERY));
+  }
+
+  @Test
+  void testCollectPgProbeIsSkippedForLimitless() throws SQLException {
+    stubPgFingerprint(true, true, false, true, "16.2");
+    stubCount(GlobalAuroraPgDialect.REGION_COUNT_QUERY, 1);
+
+    assertNotNull(detector.collect(mockConnection, Family.PG, true));
+
+    verify(mockStatement, never()).executeQuery(eq(AuroraPgDialect.TOPOLOGY_EXISTS_QUERY));
   }
 
   @Test

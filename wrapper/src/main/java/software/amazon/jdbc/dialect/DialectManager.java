@@ -296,8 +296,10 @@ public class DialectManager implements DialectProvider {
     // The provisional dialect only narrows the search to an engine family. The fingerprint of the
     // connected server is the single source of truth for the deployment type.
     final String provisionalCode = this.dialectCode;
+    // Plain pg means the host name is not a recognized RDS endpoint, so an Aurora fingerprint needs a topology check.
+    final boolean probeTopology = DialectCodes.PG.equals(provisionalCode);
     final DialectFingerprint fingerprint =
-        this.dialectDetector.collect(connection, DialectDetector.familyOf(provisionalCode));
+        this.dialectDetector.collect(connection, DialectDetector.familyOf(provisionalCode), probeTopology);
 
     final String fingerprintCode = fingerprint == null ? null : DialectDetector.resolve(fingerprint);
     if (fingerprint != null) {
