@@ -20,7 +20,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.SQLSyntaxErrorException;
 import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -75,11 +74,8 @@ public class GlobalAuroraTopologyUtils extends AuroraTopologyUtils {
       }
 
       return this.verifyWriter(this.getHosts(rs, initialHostSpec, instanceTemplatesByRegion));
-    } catch (final SQLSyntaxErrorException e) {
-      throw SqlExceptionFactory.create(
-          SqlState.GENERAL_ERROR,
-          Messages.get("TopologyUtils.invalidQuery", new Object[] {e.getMessage()}),
-          e);
+    } catch (final SQLException e) {
+      throw this.translateTopologyQueryError(e);
     } finally {
       if (timeoutChanged && !conn.isClosed()) {
         conn.setNetworkTimeout(networkTimeoutExecutor, originalNetworkTimeout);

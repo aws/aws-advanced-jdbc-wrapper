@@ -35,6 +35,7 @@ import software.amazon.jdbc.plugin.failover2.FailoverConnectionPlugin;
 import software.amazon.jdbc.util.DriverInfo;
 import software.amazon.jdbc.util.Pair;
 import software.amazon.jdbc.util.RdsUtils;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StringUtils;
 
 public class MultiAzClusterMysqlDialect extends MysqlDialect implements MultiAzClusterDialect {
@@ -129,5 +130,11 @@ public class MultiAzClusterMysqlDialect extends MysqlDialect implements MultiAzC
   @Override
   public String getWriterIdColumnName() {
     return WRITER_ID_QUERY_COLUMN_NAME;
+  }
+
+  @Override
+  public boolean isTopologyQueryUnsupported(final SQLException error) {
+    // ER_NO_SUCH_TABLE: the server has no mysql.rds_topology table.
+    return SqlState.BASE_TABLE_NOT_FOUND.matches(error);
   }
 }
