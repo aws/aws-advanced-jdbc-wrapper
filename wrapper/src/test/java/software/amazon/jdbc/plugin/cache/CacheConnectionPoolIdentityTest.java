@@ -19,7 +19,6 @@ package software.amazon.jdbc.plugin.cache;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
-import glide.api.BaseClient;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -69,11 +68,10 @@ class CacheConnectionPoolIdentityTest {
     return props;
   }
 
-  @SuppressWarnings("unchecked")
-  private static GenericObjectPool<BaseClient> poolField(CacheConnection connection, String name) throws Exception {
+  private static GenericObjectPool<?> poolField(CacheConnection connection, String name) throws Exception {
     Field f = CacheConnection.class.getDeclaredField(name);
     f.setAccessible(true);
-    return (GenericObjectPool<BaseClient>) f.get(connection);
+    return (GenericObjectPool<?>) f.get(connection);
   }
 
   private static CacheConnection newConnection(Properties props) {
@@ -82,7 +80,7 @@ class CacheConnectionPoolIdentityTest {
     return connection;
   }
 
-  private static GenericObjectPool<BaseClient> writePool(Properties props) throws Exception {
+  private static GenericObjectPool<?> writePool(Properties props) throws Exception {
     CacheConnection connection = newConnection(props);
     connection.triggerPoolInit(false);
     return poolField(connection, "writeConnectionPool");

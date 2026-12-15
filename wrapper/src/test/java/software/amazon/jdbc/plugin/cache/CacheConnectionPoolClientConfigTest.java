@@ -21,7 +21,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import glide.api.BaseClient;
 import glide.api.models.configuration.BaseClientConfiguration;
 import glide.api.models.configuration.GlideClientConfiguration;
 import glide.api.models.configuration.GlideClusterClientConfiguration;
@@ -85,7 +84,7 @@ class CacheConnectionPoolClientConfigTest {
   private static BaseClientConfiguration secondInstanceConfig(Properties first, Properties second,
       boolean clusterMode) throws Exception {
     poolOf(first, clusterMode);
-    GenericObjectPool<BaseClient> pool = poolOf(second, clusterMode);
+    GenericObjectPool<?> pool = poolOf(second, clusterMode);
 
     BaseClientConfiguration config = ((CacheConnection.GlideClientFactory) pool.getFactory()).buildConfiguration();
 
@@ -97,14 +96,13 @@ class CacheConnectionPoolClientConfigTest {
     return config;
   }
 
-  @SuppressWarnings("unchecked")
-  private static GenericObjectPool<BaseClient> poolOf(Properties props, boolean clusterMode) throws Exception {
+  private static GenericObjectPool<?> poolOf(Properties props, boolean clusterMode) throws Exception {
     CacheConnection connection = new CacheConnection(props);
     connection.setClusterMode(clusterMode); // skip the cluster detection, it needs a server
     connection.triggerPoolInit(false);
     Field f = CacheConnection.class.getDeclaredField("writeConnectionPool");
     f.setAccessible(true);
-    return (GenericObjectPool<BaseClient>) f.get(connection);
+    return (GenericObjectPool<?>) f.get(connection);
   }
 
   @ParameterizedTest(name = "clusterMode={0}")
