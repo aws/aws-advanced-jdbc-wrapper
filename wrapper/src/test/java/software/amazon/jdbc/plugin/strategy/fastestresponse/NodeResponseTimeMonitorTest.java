@@ -19,6 +19,7 @@ package software.amazon.jdbc.plugin.strategy.fastestresponse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -116,5 +117,26 @@ class NodeResponseTimeMonitorTest {
     verify(mockStorageService, never()).set(eq(hostSpec.getUrl()), any(ResponseTimeHolder.class));
     verify(mockStorageService).remove(ResponseTimeHolder.class, hostSpec.getUrl());
     verify(mockConnection).close();
+  }
+
+  @Test
+  void subMillisecondResponseTimeIsKeptInMicroseconds() throws SQLException {
+    final long[] clockNanos = {0};
+    final NodeResponseTimeMonitor monitor =
+        new NodeResponseTimeMonitor(mockServicesContainer, hostSpec, new Properties(), 1000) {
+          @Override
+          protected long getCurrentTime() {
+            // Consecutive clock reads are 350 microseconds apart, so each ping takes 350 microseconds.
+            clockNanos[0] += 350_000;
+            return clockNanos[0];
+          }
+        };
+    monitor.setMonitoringConnection(mockConnection);
+    when(mockTargetDriverDialect.ping(eq(mockConnection), anyInt())).thenReturn(true);
+
+    monitor.measureResponseTime(mockConnection);
+
+    assertEquals(350, monitor.getResponseTime());
+    verify(mockStorageService).set(eq(hostSpec.getUrl()), any(ResponseTimeHolder.class));
   }
 }
