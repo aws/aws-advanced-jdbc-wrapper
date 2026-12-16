@@ -44,7 +44,7 @@ val awsSdkVersion = "2.60.4"
 val testcontainersVersion = "1.21.4"
 val junitPlatformVersion = "1.14.5"
 val junitJupiterVersion = "5.14.5"
-val openTelemetryVersion = "1.68.0"
+val openTelemetryVersion = "1.69.0"
 
 dependencies {
 
