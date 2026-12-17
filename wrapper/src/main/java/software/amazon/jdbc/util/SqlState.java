@@ -16,6 +16,8 @@
 
 package software.amazon.jdbc.util;
 
+import java.sql.SQLException;
+
 public class SqlState {
 
   public static final SqlState GENERAL_ERROR = new SqlState("HY000");
@@ -33,6 +35,9 @@ public class SqlState {
   public static final SqlState TIMEOUT_EXPIRED = new SqlState("HYT00");
   public static final SqlState QUERY_INTERRUPTED = new SqlState("70100");
   public static final SqlState ACTIVE_SQL_TRANSACTION = new SqlState("25001");
+  public static final SqlState BASE_TABLE_NOT_FOUND = new SqlState("42S02");
+  public static final SqlState UNDEFINED_FUNCTION = new SqlState("42883");
+  public static final SqlState INVALID_SCHEMA_NAME = new SqlState("3F000");
 
   private final String sqlState;
 
@@ -42,5 +47,10 @@ public class SqlState {
 
   public String getState() {
     return this.sqlState;
+  }
+
+  /** Whether the exception carries this SQLState. */
+  public boolean matches(final SQLException exception) {
+    return this.sqlState.equals(exception.getSQLState());
   }
 }

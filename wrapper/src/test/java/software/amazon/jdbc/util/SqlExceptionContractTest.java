@@ -41,6 +41,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import software.amazon.jdbc.exceptions.SQLLoginException;
+import software.amazon.jdbc.hostlistprovider.TopologyUnavailableSQLException;
 import software.amazon.jdbc.plugin.ConnectionLifetimeFailedSQLException;
 import software.amazon.jdbc.plugin.ConnectionLifetimeSQLException;
 import software.amazon.jdbc.plugin.ConnectionLifetimeSuccessSQLException;
@@ -79,6 +80,7 @@ class SqlExceptionContractTest {
               "MetadataException",
               "ReadWriteSplittingSQLException",
               "SQLLoginException",
+              "TopologyUnavailableSQLException",
               "TransactionStateUnknownSQLException",
               "UnsupportedAlgorithmException",
               "UnsupportedReaderHostSelectorStrategySQLException",
@@ -168,7 +170,10 @@ class SqlExceptionContractTest {
             new ReadWriteSplittingSQLException("read/write", ""),
             new KeyManagementException("key"),
             new MetadataException("metadata"),
-            new EncryptionException("encryption"));
+            new EncryptionException("encryption"),
+            new TopologyUnavailableSQLException(new SQLException("no function", "42883")),
+            new TopologyUnavailableSQLException(
+                "invalid query", "HY000", new SQLException("no table", "42S02")));
 
     for (final SQLException exception : exceptions) {
       assertFalse(exception.getSQLState().isEmpty(), exception.getClass().getName());
