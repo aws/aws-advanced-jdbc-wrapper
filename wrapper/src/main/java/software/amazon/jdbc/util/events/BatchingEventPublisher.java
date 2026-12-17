@@ -32,10 +32,10 @@ import software.amazon.jdbc.util.ResourceLock;
  * interval. Batches do not contain duplicate events; if the current batch receives a duplicate, it will not be
  * added to the batch and the original event will only be published once, when the entire batch is published.
  *
- * <p>This class is thread-safe. Subscribers may subscribe and unsubscribe concurrently, including from within
- * {@link EventSubscriber#processEvent}. Subscribers are held through weak references, so the caller must keep a
- * strong reference to a subscriber for as long as it should receive events. A subscriber that unsubscribes while
- * an event is being delivered may still receive that event.
+ * <p>Subscribing, unsubscribing and event delivery are thread-safe. Subscribers may subscribe and unsubscribe
+ * concurrently, including from within {@link EventSubscriber#processEvent}. Subscribers are held through weak
+ * references, so the caller must keep a strong reference to a subscriber for as long as it should receive events.
+ * A subscriber that unsubscribes while an event is being delivered may still receive that event.
  */
 public class BatchingEventPublisher implements EventPublisher {
   protected static final long DEFAULT_MESSAGE_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(30);
