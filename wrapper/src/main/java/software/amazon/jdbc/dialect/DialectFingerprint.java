@@ -45,6 +45,7 @@ public final class DialectFingerprint {
   private final boolean rds;
   private final boolean multiAzClusterCapable;
   private final boolean multiAzCluster;
+  private final boolean topologyUnavailable;
 
   private DialectFingerprint(final Builder b) {
     this.family = b.family;
@@ -57,6 +58,7 @@ public final class DialectFingerprint {
     this.rds = b.rds;
     this.multiAzClusterCapable = b.multiAzClusterCapable;
     this.multiAzCluster = b.multiAzCluster;
+    this.topologyUnavailable = b.topologyUnavailable;
   }
 
   public static Builder builder(final Family family) {
@@ -112,6 +114,14 @@ public final class DialectFingerprint {
     return this.multiAzCluster;
   }
 
+  /**
+   * Whether the server refused the topology probe as unsupported (SQLState class 42 or 0A), which means it reports
+   * Aurora but cannot return a topology. False when the probe did not run or failed for another reason.
+   */
+  public boolean isTopologyUnavailable() {
+    return this.topologyUnavailable;
+  }
+
   @Override
   public String toString() {
     return "DialectFingerprint["
@@ -125,6 +135,7 @@ public final class DialectFingerprint {
         + ", rds=" + this.rds
         + ", multiAzClusterCapable=" + this.multiAzClusterCapable
         + ", multiAzCluster=" + this.multiAzCluster
+        + ", topologyUnavailable=" + this.topologyUnavailable
         + "]";
   }
 
@@ -139,6 +150,7 @@ public final class DialectFingerprint {
     private boolean rds;
     private boolean multiAzClusterCapable;
     private boolean multiAzCluster;
+    private boolean topologyUnavailable;
 
     private Builder(final Family family) {
       this.family = family;
@@ -186,6 +198,11 @@ public final class DialectFingerprint {
 
     public Builder multiAzCluster(final boolean value) {
       this.multiAzCluster = value;
+      return this;
+    }
+
+    public Builder topologyUnavailable(final boolean value) {
+      this.topologyUnavailable = value;
       return this;
     }
 
