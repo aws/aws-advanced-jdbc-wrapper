@@ -39,7 +39,7 @@ import software.amazon.jdbc.util.StringUtils;
  * <p>Every statement is written so that it succeeds on any server of its family, regardless of
  * deployment. Detection therefore never relies on a server error as a signal and never leaves
  * error entries in the server log, except for the optional topology probe, which a server that
- * cannot return a topology rejects; see {@link #collect(Connection, Family, boolean)}.
+ * cannot return a topology rejects; see {@link #collectPgWithTopologyProbe(Connection)}.
  */
 public class DialectDetector {
 
@@ -171,21 +171,6 @@ public class DialectDetector {
    * @return the fingerprint, or null if no family's fingerprint statement could be executed
    */
   public @Nullable DialectFingerprint collect(final @NonNull Connection connection, final Family familyHint) {
-    return this.collect(connection, familyHint, false);
-  }
-
-  /**
-   * Collects the fingerprint of the connected server.
-   *
-   * @param connection    an open connection to the server
-   * @param familyHint    the family suggested by the URL and protocol, see {@link #collect(Connection, Family)}
-   * @param probeTopology when the server reports Aurora PostgreSQL, run the topology query once, see
-   *                      {@link DialectFingerprint#isTopologyUnavailable()}. Skipped outside auto-commit mode, because
-   *                      a failed statement would abort the open transaction.
-   * @return the fingerprint, or null if no family's fingerprint statement could be executed
-   */
-  public @Nullable DialectFingerprint collect(
-      final @NonNull Connection connection, final Family familyHint, final boolean probeTopology) {
     Family family = familyHint;
     if (family == Family.UNKNOWN) {
       family = this.familyFromMetadata(connection);
@@ -193,13 +178,28 @@ public class DialectDetector {
 
     switch (family) {
       case PG:
-        return this.collectPg(connection, probeTopology);
+        return this.collectPg(connection);
       case MYSQL:
         return this.collectMysql(connection);
       default:
-        final DialectFingerprint pg = this.collectPg(connection, probeTopology);
+        final DialectFingerprint pg = this.collectPg(connection);
         return pg != null ? pg : this.collectMysql(connection);
     }
+  }
+
+  /**
+   * Collects the PostgreSQL fingerprint and, when the server reports Aurora PostgreSQL (not Limitless), runs the
+   * topology query once, see {@link DialectFingerprint#isTopologyUnavailable()}. The probe is skipped outside
+   * auto-commit mode, because a failed statement would abort the open transaction.
+   *
+   * <p>The probe has to run before the region count query, so this method does not go through
+   * {@link #collectPg(Connection)}; a subclass that overrides that method is not called here.
+   *
+   * @param connection an open connection to a PostgreSQL server
+   * @return the fingerprint, or null if the fingerprint statement could not be executed
+   */
+  public @Nullable DialectFingerprint collectPgWithTopologyProbe(final @NonNull Connection connection) {
+    return this.collectPgFingerprint(connection, true);
   }
 
   /**
@@ -235,10 +235,10 @@ public class DialectDetector {
   }
 
   protected @Nullable DialectFingerprint collectPg(final Connection connection) {
-    return this.collectPg(connection, false);
+    return this.collectPgFingerprint(connection, false);
   }
 
-  protected @Nullable DialectFingerprint collectPg(final Connection connection, final boolean probeTopology) {
+  private @Nullable DialectFingerprint collectPgFingerprint(final Connection connection, final boolean probeTopology) {
     final DialectFingerprint.Builder b = DialectFingerprint.builder(Family.PG);
     final boolean aurora;
     final boolean limitless;

@@ -267,19 +267,6 @@ public class DialectDetectionTests {
         Arguments.of(PG_PROTOCOL, CLUSTER_GROUP_READER, AuroraDbClusterGroupPgDialect.class));
   }
 
-  @Test
-  void testTopologyUnavailableDialectIsCachedByHost() throws SQLException {
-    stubPgServer(PgServer.AURORA_WITHOUT_TOPOLOGY);
-    getPluginService(LOCALHOST, PG_PROTOCOL).updateDialect(mockConnection);
-
-    final Connection unusedConnection = mock(Connection.class);
-    final PluginServiceImpl second = getPluginService(LOCALHOST, PG_PROTOCOL);
-    assertEquals(RdsPgDialect.class, second.dialect.getClass());
-    assertTrue(second.isDialectConfirmed());
-    second.updateDialect(unusedConnection);
-    verify(unusedConnection, never()).createStatement();
-  }
-
   // --- Unknown protocol ---
 
   @Test

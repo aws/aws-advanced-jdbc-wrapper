@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -206,8 +207,23 @@ public class DialectDetectorTests {
   }
 
   @Test
+  void testCollectWithoutProbeUsesTheCollectPgHook() throws SQLException {
+    // Without the override the server answers as community PostgreSQL.
+    stubPgFingerprint(false, false, false, false, "16.2");
+    final DialectFingerprint fromHook = DialectFingerprint.builder(Family.PG).rds(true).build();
+    final DialectDetector subclass = new DialectDetector() {
+      @Override
+      protected DialectFingerprint collectPg(final Connection connection) {
+        return fromHook;
+      }
+    };
+
+    assertSame(fromHook, subclass.collect(mockConnection, Family.PG));
+  }
+
+  @Test
   void testCollectPgAuroraDoesNotProbeTopologyUnlessAsked() throws SQLException {
-    stubPgFingerprint(true, false, true, true, "15.4");
+    stubAuroraPgFingerprint();
     stubCount(GlobalAuroraPgDialect.REGION_COUNT_QUERY, 1);
 
     final DialectFingerprint fp = detector.collect(mockConnection, Family.PG);
@@ -219,11 +235,11 @@ public class DialectDetectorTests {
 
   @Test
   void testCollectPgProbeKeepsAuroraWhenTheServerReturnsATopology() throws SQLException {
-    stubPgFingerprint(true, false, true, true, "15.4");
+    stubAuroraPgFingerprint();
     stubCount(GlobalAuroraPgDialect.REGION_COUNT_QUERY, 1);
     stubCount(AuroraPgDialect.TOPOLOGY_EXISTS_QUERY, 1);
 
-    final DialectFingerprint fp = detector.collect(mockConnection, Family.PG, true);
+    final DialectFingerprint fp = detector.collectPgWithTopologyProbe(mockConnection);
 
     assertNotNull(fp);
     assertFalse(fp.isTopologyUnavailable());
@@ -234,11 +250,11 @@ public class DialectDetectorTests {
   @ParameterizedTest(name = "{0}")
   @MethodSource("topologyUnavailableErrors")
   void testCollectPgTopologyUnavailableIsNotAurora(final String sqlState) throws SQLException {
-    stubPgFingerprint(true, false, true, true, "15.4");
+    stubAuroraPgFingerprint();
     doThrow(new SQLException("topology query failed", sqlState))
         .when(mockStatement).executeQuery(eq(AuroraPgDialect.TOPOLOGY_EXISTS_QUERY));
 
-    final DialectFingerprint fp = detector.collect(mockConnection, Family.PG, true);
+    final DialectFingerprint fp = detector.collectPgWithTopologyProbe(mockConnection);
 
     assertNotNull(fp);
     assertTrue(fp.isTopologyUnavailable());
@@ -257,12 +273,12 @@ public class DialectDetectorTests {
   @ParameterizedTest(name = "{0}")
   @MethodSource("otherTopologyQueryErrors")
   void testCollectPgOtherTopologyQueryErrorsKeepAurora(final String sqlState) throws SQLException {
-    stubPgFingerprint(true, false, true, true, "15.4");
+    stubAuroraPgFingerprint();
     stubCount(GlobalAuroraPgDialect.REGION_COUNT_QUERY, 1);
     doThrow(new SQLException("topology query failed", sqlState))
         .when(mockStatement).executeQuery(eq(AuroraPgDialect.TOPOLOGY_EXISTS_QUERY));
 
-    final DialectFingerprint fp = detector.collect(mockConnection, Family.PG, true);
+    final DialectFingerprint fp = detector.collectPgWithTopologyProbe(mockConnection);
 
     assertNotNull(fp);
     assertFalse(fp.isTopologyUnavailable());
@@ -282,11 +298,11 @@ public class DialectDetectorTests {
 
   @Test
   void testCollectPgProbeIsSkippedOutsideAutoCommit() throws SQLException {
-    stubPgFingerprint(true, false, true, true, "15.4");
+    stubAuroraPgFingerprint();
     stubCount(GlobalAuroraPgDialect.REGION_COUNT_QUERY, 1);
     when(mockConnection.getAutoCommit()).thenReturn(false);
 
-    final DialectFingerprint fp = detector.collect(mockConnection, Family.PG, true);
+    final DialectFingerprint fp = detector.collectPgWithTopologyProbe(mockConnection);
 
     assertNotNull(fp);
     assertFalse(fp.isTopologyUnavailable());
@@ -298,7 +314,7 @@ public class DialectDetectorTests {
   void testCollectPgProbeIsSkippedForNonAurora() throws SQLException {
     stubPgFingerprint(false, false, false, true, "16.2");
 
-    assertNotNull(detector.collect(mockConnection, Family.PG, true));
+    assertNotNull(detector.collectPgWithTopologyProbe(mockConnection));
 
     verify(mockStatement, never()).executeQuery(eq(AuroraPgDialect.TOPOLOGY_EXISTS_QUERY));
   }
@@ -308,7 +324,7 @@ public class DialectDetectorTests {
     stubPgFingerprint(true, true, false, true, "16.2");
     stubCount(GlobalAuroraPgDialect.REGION_COUNT_QUERY, 1);
 
-    assertNotNull(detector.collect(mockConnection, Family.PG, true));
+    assertNotNull(detector.collectPgWithTopologyProbe(mockConnection));
 
     verify(mockStatement, never()).executeQuery(eq(AuroraPgDialect.TOPOLOGY_EXISTS_QUERY));
   }
@@ -612,6 +628,11 @@ public class DialectDetectorTests {
       when(rs.getString("server_version")).thenReturn(version);
       return rs;
     }).when(mockStatement).executeQuery(eq(DialectDetector.PG_FINGERPRINT_QUERY));
+  }
+
+  /** An Aurora PostgreSQL 15.4 cluster that is not Limitless. */
+  private void stubAuroraPgFingerprint() throws SQLException {
+    stubPgFingerprint(true, false, true, true, "15.4");
   }
 
   private void stubMysqlVariables(final Map<String, String> vars) throws SQLException {
