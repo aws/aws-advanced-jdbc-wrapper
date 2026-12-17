@@ -6,7 +6,8 @@ The plugin is available since version 1.0.0.
 ## Enhanced Failure Monitoring
 The figure that follows shows a simplified Enhanced Failure Monitoring (EFM) workflow. Enhanced Failure Monitoring is a feature available from the Host Monitoring Connection Plugin. The Host Monitoring Connection Plugin periodically checks the connected database node's health or availability. If a database node is determined to be unhealthy, the connection will be aborted. The Host Monitoring Connection Plugin uses the [Enhanced Failure Monitoring Parameters](#enhanced-failure-monitoring-parameters) and a database node's responsiveness to determine whether a node is healthy.
 
-<div style="text-align:center"><img src="../../images/enhanced_failure_monitoring_diagram.png"/></div>
+![The host monitoring plugin starts a monitor for the connection's host. The monitor probes the instance over its own connection and aborts the application's connection when the host is unhealthy](../../images/efm-overview.svg#gh-light-mode-only)
+![The host monitoring plugin starts a monitor for the connection's host. The monitor probes the instance over its own connection and aborts the application's connection when the host is unhealthy](../../images/efm-overview-dark.svg#gh-dark-mode-only)
 
 ### The Benefits of Enhanced Failure Monitoring
 Enhanced Failure Monitoring helps user applications detect failures earlier. When a user application executes a query, EFM may detect that the connected database node is unavailable. When this happens, the query is cancelled and the connection will be aborted. This allows queries to fail fast instead of waiting indefinitely or failing due to a timeout.
@@ -35,7 +36,8 @@ Enhanced Failure Monitoring will be enabled by default enabled if the [`wrapperP
 > :warning: **Note:** When loading the Host Monitoring Connection Plugin, the order plugins are loaded in matters. We recommend that you load the Host Monitoring Connection Plugin at the end (or as close to the end) as possible. When used in conjunction with the Failover Connection Plugin, the Host Monitoring Connection Plugin must be loaded after the Failover Connection Plugin. For example, when loading plugins with the `wrapperPlugins` parameter, the parameter value should be `failover,...,efm`.
 > 
 ### Enhanced Failure Monitoring Parameters
-<div style="text-align:center"><img src="../../images/efm_monitor_process.png" /></div>
+![The monitor waits failureDetectionTime, then probes the host every failureDetectionInterval; a probe that succeeds resets the failure count, and the host is marked unhealthy once failureDetectionCount probes have failed](../../images/efm-monitor-process.svg#gh-light-mode-only)
+![The monitor waits failureDetectionTime, then probes the host every failureDetectionInterval; a probe that succeeds resets the failure count, and the host is marked unhealthy once failureDetectionCount probes have failed](../../images/efm-monitor-process-dark.svg#gh-dark-mode-only)
 
 The parameters `failureDetectionTime`, `failureDetectionInterval`, and `failureDetectionCount` are similar to TCP Keepalive parameters. Each connection has its own set of parameters. The `failureDetectionTime` is how long the monitor waits after a SQL query is started to send a probe to a database node. The `failureDetectionInterval` is how often the monitor sends a probe to a database node. The `failureDetectionCount` is how many times a monitor probe can go unacknowledged before the database node is deemed unhealthy. 
 
