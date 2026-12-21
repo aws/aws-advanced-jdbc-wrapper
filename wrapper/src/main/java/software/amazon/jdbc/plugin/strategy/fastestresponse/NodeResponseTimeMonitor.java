@@ -147,10 +147,12 @@ public class NodeResponseTimeMonitor extends AbstractMonitor implements EventSub
     // Report -1 if response time couldn't be measured.
     this.responseTimeMsGauge = telemetryFactory.createGauge(
         String.format("frt.response.time.%s", nodeId),
-        () -> this.responseTime.get() == Integer.MAX_VALUE ? -1 : (long) this.responseTime.get());
+        () -> this.responseTime.get() == Integer.MAX_VALUE
+            ? -1
+            : TimeUnit.MICROSECONDS.toMillis(this.responseTime.get()));
   }
 
-  // Return node response time in milliseconds.
+  // Return node response time in microseconds.
   public int getResponseTime() {
     return this.responseTime.get();
   }
@@ -247,7 +249,10 @@ public class NodeResponseTimeMonitor extends AbstractMonitor implements EventSub
     }
 
     if (!measurementFailed && count > 0) {
-      this.responseTime.set((int) TimeUnit.NANOSECONDS.toMillis(responseTimeSum / count));
+      // Microseconds, so that hosts answering within the same millisecond are still ordered;
+      // Integer.MAX_VALUE is reserved for "not measured".
+      this.responseTime.set((int) Math.min(
+          Integer.MAX_VALUE - 1L, TimeUnit.NANOSECONDS.toMicros(responseTimeSum / count)));
       this.servicesContainer.getStorageService().set(
           this.hostSpec.getUrl(),
           new ResponseTimeHolder(this.hostSpec.getUrl(), this.responseTime.get()));
@@ -317,7 +322,7 @@ public class NodeResponseTimeMonitor extends AbstractMonitor implements EventSub
     state.add(Pair.create("intervalMs", this.intervalMs));
     state.add(Pair.create("responseMeasurementTimeoutSec", this.responseMeasurementTimeoutSec));
     state.add(Pair.create("stopped", this.stopped.get()));
-    state.add(Pair.create("responseTime", this.responseTime.get()));
+    state.add(Pair.create("responseTimeMicros", this.responseTime.get()));
     Connection conn = this.monitoringConn.get();
     state.add(Pair.create("monitoringConn", conn != null ? conn.toString() : null));
     return state;
