@@ -462,7 +462,7 @@ public class CacheConnection {
     }
   }
 
-  /** Creates the clients of one pool from its key. */
+  /** Creates the clients of one pool from its key and closes the clients the pool destroys. */
   static final class GlideClientFactory extends BasePooledObjectFactory<BaseClient> {
     private final String host;
     private final int port;
@@ -495,6 +495,11 @@ public class CacheConnection {
     @Override
     public PooledObject<BaseClient> wrap(BaseClient client) {
       return new DefaultPooledObject<>(client);
+    }
+
+    @Override
+    public void destroyObject(PooledObject<BaseClient> pooledClient) throws Exception {
+      pooledClient.getObject().close();
     }
   }
 
@@ -920,6 +925,9 @@ public class CacheConnection {
 
   // Used for integration testing only to avoid cross tests pollution
   public static void clearEndpointPoolRegistry() {
+    for (GenericObjectPool<BaseClient> pool : endpointToPoolRegistry.values()) {
+      pool.close();
+    }
     endpointToPoolRegistry.clear();
     endpointCaCertRegistry.clear();
     CacheMonitor.resetInstance();
