@@ -20,6 +20,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 import com.mysql.cj.jdbc.MysqlXADataSource;
 import java.io.PrintWriter;
@@ -32,6 +36,7 @@ import javax.sql.XADataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.mariadb.jdbc.MariaDbDataSource;
+import org.mockito.ArgumentCaptor;
 import org.postgresql.xa.PGXADataSource;
 import software.amazon.jdbc.ConnectionProvider;
 import software.amazon.jdbc.Driver;
@@ -130,12 +135,34 @@ public class AwsWrapperXADataSourceTest {
     ds.setPassword("secret");
 
     final FakeXaDataSource target = new FakeXaDataSource();
-    final ResolvedConfig config = ds.resolveConfig();
+    final ResolvedConfig config = ds.resolveConfig(ds.getUser(), ds.getPassword());
     ds.configureTargetXaDataSource(target, config);
 
     assertEquals("jdbc:postgresql://host:5432/mydb", target.getUrl());
     assertEquals("alice", target.getUser());
     assertEquals("secret", target.getPassword());
+  }
+
+  @Test
+  void getXAConnection_explicitCredentialsDoNotChangeConfiguredCredentials() throws SQLException {
+    final AwsWrapperXADataSource ds = spy(new AwsWrapperXADataSource());
+    ds.setJdbcUrl("jdbc:aws-wrapper:postgresql://host:5432/mydb");
+    ds.setTargetDataSourceClassName(FakeXaDataSource.class.getName());
+    ds.setUser("lowUser");
+    ds.setPassword("lowPass");
+
+    ds.getXAConnection("adminUser", "adminPass");
+    ds.getXAConnection();
+
+    final ArgumentCaptor<XADataSource> targets = ArgumentCaptor.forClass(XADataSource.class);
+    verify(ds, times(2)).configureTargetXaDataSource(targets.capture(), any());
+    final FakeXaDataSource adminTarget = (FakeXaDataSource) targets.getAllValues().get(0);
+    final FakeXaDataSource defaultTarget = (FakeXaDataSource) targets.getAllValues().get(1);
+    assertEquals("adminUser", adminTarget.getUser());
+    assertEquals("lowUser", defaultTarget.getUser());
+    assertEquals("lowPass", defaultTarget.getPassword());
+    assertEquals("lowUser", ds.getUser());
+    assertEquals("lowPass", ds.getPassword());
   }
 
   @Test
@@ -148,7 +175,7 @@ public class AwsWrapperXADataSourceTest {
     ds.setTargetDataSourceClassName(FakeXaDataSource.class.getName());
 
     final FakeXaDataSource target = new FakeXaDataSource();
-    final ResolvedConfig config = ds.resolveConfig();
+    final ResolvedConfig config = ds.resolveConfig(ds.getUser(), ds.getPassword());
     ds.configureTargetXaDataSource(target, config);
 
     final String targetUrl = target.getUrl();
@@ -171,7 +198,7 @@ public class AwsWrapperXADataSourceTest {
     ds.setTargetDataSourceProperties(props);
 
     final PGXADataSource target = new PGXADataSource();
-    ds.configureTargetXaDataSource(target, ds.resolveConfig());
+    ds.configureTargetXaDataSource(target, ds.resolveConfig(ds.getUser(), ds.getPassword()));
 
     assertEquals(10, target.getConnectTimeout());
     assertEquals(5, target.getSocketTimeout());
@@ -190,7 +217,7 @@ public class AwsWrapperXADataSourceTest {
     ds.setTargetDataSourceProperties(props);
 
     final MysqlXADataSource target = new MysqlXADataSource();
-    ds.configureTargetXaDataSource(target, ds.resolveConfig());
+    ds.configureTargetXaDataSource(target, ds.resolveConfig(ds.getUser(), ds.getPassword()));
 
     assertEquals(10000, target.getConnectTimeout());
     assertEquals(2000, target.getSocketTimeout());
@@ -213,7 +240,7 @@ public class AwsWrapperXADataSourceTest {
     ds.setTargetDataSourceProperties(props);
 
     final MariaDbDataSource target = new MariaDbDataSource();
-    ds.configureTargetXaDataSource(target, ds.resolveConfig());
+    ds.configureTargetXaDataSource(target, ds.resolveConfig(ds.getUser(), ds.getPassword()));
 
     final String targetUrl = target.getUrl();
     assertTrue(targetUrl.contains("host"), "unexpected URL: " + targetUrl);
@@ -229,7 +256,7 @@ public class AwsWrapperXADataSourceTest {
     ds.setTargetDataSourceClassName("org.mariadb.jdbc.MariaDbDataSource");
 
     final MariaDbDataSource target = new MariaDbDataSource();
-    ds.configureTargetXaDataSource(target, ds.resolveConfig());
+    ds.configureTargetXaDataSource(target, ds.resolveConfig(ds.getUser(), ds.getPassword()));
 
     final String targetUrl = target.getUrl();
     assertTrue(targetUrl.startsWith("jdbc:mariadb://"), "unexpected URL: " + targetUrl);
