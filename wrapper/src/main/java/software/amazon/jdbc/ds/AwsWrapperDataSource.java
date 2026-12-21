@@ -107,14 +107,15 @@ public class AwsWrapperDataSource implements DataSource, Referenceable, Serializ
 
   @Override
   public Connection getConnection() throws SQLException {
+    final String jdbcUrl = this.jdbcUrl;
     String user = this.user;
     String password = this.password;
-    if (!StringUtils.isNullOrEmpty(this.jdbcUrl)) {
+    if (!StringUtils.isNullOrEmpty(jdbcUrl)) {
       if (StringUtils.isNullOrEmpty(user)) {
-        user = ConnectionUrlParser.parseUserFromUrl(this.jdbcUrl);
+        user = ConnectionUrlParser.parseUserFromUrl(jdbcUrl);
       }
       if (StringUtils.isNullOrEmpty(password)) {
-        password = ConnectionUrlParser.parsePasswordFromUrl(this.jdbcUrl);
+        password = ConnectionUrlParser.parsePasswordFromUrl(jdbcUrl);
       }
     }
     return getConnection(user, password);
