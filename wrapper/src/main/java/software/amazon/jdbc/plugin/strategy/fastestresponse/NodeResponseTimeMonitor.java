@@ -322,7 +322,7 @@ public class NodeResponseTimeMonitor extends AbstractMonitor implements EventSub
     state.add(Pair.create("intervalMs", this.intervalMs));
     state.add(Pair.create("responseMeasurementTimeoutSec", this.responseMeasurementTimeoutSec));
     state.add(Pair.create("stopped", this.stopped.get()));
-    state.add(Pair.create("responseTime", this.responseTime.get()));
+    state.add(Pair.create("responseTimeMicros", this.responseTime.get()));
     Connection conn = this.monitoringConn.get();
     state.add(Pair.create("monitoringConn", conn != null ? conn.toString() : null));
     return state;
