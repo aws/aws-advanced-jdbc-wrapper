@@ -40,11 +40,11 @@ if (useJacoco) {
     apply(plugin = "org.gradle.jacoco")
 }
 
-val awsSdkVersion = "2.59.16"
+val awsSdkVersion = "2.60.4"
 val testcontainersVersion = "1.21.4"
 val junitPlatformVersion = "1.14.5"
 val junitJupiterVersion = "5.14.5"
-val openTelemetryVersion = "1.68.0"
+val openTelemetryVersion = "1.69.0"
 
 dependencies {
 
@@ -289,7 +289,7 @@ dependencies {
     // dependency supplied by the application.
     add(java24.compileOnlyConfigurationName, "org.postgresql:postgresql:42.7.15")
     // Hibernate test dependencies (Java 17+)
-    add(hibernateTest.implementationConfigurationName, "org.hibernate.orm:hibernate-core:7.4.17.Final")
+    add(hibernateTest.implementationConfigurationName, "org.hibernate.orm:hibernate-core:7.4.18.Final")
     add(hibernateTest.implementationConfigurationName, "jakarta.persistence:jakarta.persistence-api:3.2.0")
 }
 
