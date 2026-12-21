@@ -107,16 +107,25 @@ public class AwsWrapperDataSource implements DataSource, Referenceable, Serializ
 
   @Override
   public Connection getConnection() throws SQLException {
-    setCredentialPropertiesFromUrl(this.jdbcUrl);
-    return getConnection(this.user, this.password);
+    String user = this.user;
+    String password = this.password;
+    if (!StringUtils.isNullOrEmpty(this.jdbcUrl)) {
+      if (StringUtils.isNullOrEmpty(user)) {
+        user = ConnectionUrlParser.parseUserFromUrl(this.jdbcUrl);
+      }
+      if (StringUtils.isNullOrEmpty(password)) {
+        password = ConnectionUrlParser.parsePasswordFromUrl(this.jdbcUrl);
+      }
+    }
+    return getConnection(user, password);
   }
 
+  // The credentials apply to this call only. Writing them to the user and
+  // password fields lets a later getConnection() on a shared instance, or a
+  // concurrent call, connect as this caller.
   @Override
   public Connection getConnection(final @Nullable String username, final @Nullable String password)
       throws SQLException {
-    this.user = username;
-    this.password = password;
-
     final Properties props = PropertyUtils.copyProperties(this.targetDataSourceProperties);
 
     final String registerPackageNames = PropertyDefinition.SKIP_WRAPPING_FOR_PACKAGES.getString(props);
@@ -161,8 +170,8 @@ public class AwsWrapperDataSource implements DataSource, Referenceable, Serializ
           this.serverPort,
           this.database,
           this.jdbcProtocol,
-          this.user,
-          this.password);
+          username,
+          password);
 
       // The requested logger level should be applied before anything is logged below. This is the
       // earliest point where all property sources are merged: the data source properties, the
@@ -429,20 +438,6 @@ public class AwsWrapperDataSource implements DataSource, Referenceable, Serializ
       return WrapperUtils.createInstance(this.targetDataSourceClassName, DataSource.class);
     } catch (final InstantiationException instEx) {
       throw SqlExceptionFactory.create(SqlState.GENERAL_ERROR, instEx.getMessage(), instEx);
-    }
-  }
-
-  private void setCredentialPropertiesFromUrl(final @Nullable String jdbcUrl) {
-    if (StringUtils.isNullOrEmpty(jdbcUrl)) {
-      return;
-    }
-
-    if (StringUtils.isNullOrEmpty(this.user)) {
-      this.user = ConnectionUrlParser.parseUserFromUrl(jdbcUrl);
-    }
-
-    if (StringUtils.isNullOrEmpty(this.password)) {
-      this.password = ConnectionUrlParser.parsePasswordFromUrl(jdbcUrl);
     }
   }
 }
