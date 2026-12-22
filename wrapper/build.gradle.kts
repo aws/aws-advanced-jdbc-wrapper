@@ -40,7 +40,7 @@ if (useJacoco) {
     apply(plugin = "org.gradle.jacoco")
 }
 
-val awsSdkVersion = "2.60.4"
+val awsSdkVersion = "2.61.4"
 val testcontainersVersion = "1.21.4"
 val junitPlatformVersion = "1.14.5"
 val junitJupiterVersion = "5.14.5"
