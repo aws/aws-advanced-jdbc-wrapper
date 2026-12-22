@@ -97,15 +97,28 @@ public class GlobalAuroraTopologyMonitor extends ClusterTopologyMonitorImpl {
 
   @Override
   protected @Nullable List<HostSpec> openAnyConnectionAndUpdateTopology() {
-    if (this.accessibleRegions != null) {
-      final String region = this.rdsUtils.getRdsRegion(this.initialHostSpec.getHost());
-      if (region != null && !this.accessibleRegions.contains(region.toLowerCase(Locale.ROOT))) {
-        throw new RuntimeException(
-            Messages.get("GlobalAuroraTopologyMonitor.initialHostNotInAccessibleRegion",
-                new Object[]{this.initialHostSpec.getHost(), region, this.accessibleRegions}));
-      }
+    final String region = this.inaccessibleInitialHostRegion();
+    if (region != null) {
+      throw new RuntimeException(
+          Messages.get("GlobalAuroraTopologyMonitor.initialHostNotInAccessibleRegion",
+              new Object[]{this.initialHostSpec.getHost(), region, this.accessibleRegions}));
     }
     return super.openAnyConnectionAndUpdateTopology();
+  }
+
+  @Override
+  boolean canRetryInitialHost() {
+    return this.inaccessibleInitialHostRegion() == null;
+  }
+
+  /** Returns the initial host's region if it is outside the accessible regions, otherwise {@code null}. */
+  private @Nullable String inaccessibleInitialHostRegion() {
+    final Set<String> regions = this.accessibleRegions;
+    if (regions == null) {
+      return null;
+    }
+    final String region = this.rdsUtils.getRdsRegion(this.initialHostSpec.getHost());
+    return region != null && !regions.contains(region.toLowerCase(Locale.ROOT)) ? region : null;
   }
 
   @Override
