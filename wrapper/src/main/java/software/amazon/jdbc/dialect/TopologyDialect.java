@@ -16,8 +16,19 @@
 
 package software.amazon.jdbc.dialect;
 
+import java.sql.SQLException;
+
 public interface TopologyDialect extends Dialect {
   String getTopologyQuery();
+
+  /**
+   * Whether the error says that the function, table or schema the topology query reads does not exist on this server,
+   * so the server cannot serve a topology. Each dialect knows the objects its own query reads. The default returns
+   * false, so a dialect that does not override it keeps retrying as before.
+   */
+  default boolean isTopologyQueryUnsupported(final SQLException error) {
+    return false;
+  }
 
   String getWriterIdQuery();
 }
