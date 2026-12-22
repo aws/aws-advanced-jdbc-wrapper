@@ -42,6 +42,8 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.Arrays;
+import java.util.Objects;
 import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
@@ -72,7 +74,7 @@ public class CacheConnection {
 
   private static final ResourceLock connectionInitializationLock = new ResourceLock();
   // Cache endpoint registry to hold connection pools for multi end points
-  private static final ConcurrentHashMap<String, GenericObjectPool<BaseClient>>
+  private static final ConcurrentHashMap<PoolKey, GenericObjectPool<BaseClient>>
       endpointToPoolRegistry = new ConcurrentHashMap<>();
   private static final ConcurrentHashMap<String, byte[]> endpointCaCertRegistry = new ConcurrentHashMap<>();
 
@@ -362,8 +364,8 @@ public class CacheConnection {
       int port = Integer.parseInt(hostnameAndPort[1]);
       String host = hostnameAndPort[0];
 
-      // Appending RW and RO tag to the server address to make it unique in case RO and RW has same endpoint
-      String poolKey = (isRead ? "RO:" : "RW:") + serverAddr;
+      // The key also tells RW and RO apart in case they have the same endpoint
+      PoolKey poolKey = new PoolKey(isRead, serverAddr, this);
       GenericObjectPool<BaseClient> pool = endpointToPoolRegistry.get(poolKey);
 
       if (pool == null) {
@@ -371,23 +373,11 @@ public class CacheConnection {
         poolConfig.setMaxTotal(this.cacheConnectionPoolSize);
         poolConfig.setMaxIdle(this.cacheConnectionPoolSize);
 
+        // The factory is built from plain values and never refers back to this instance, so the
+        // registry does not keep the connection that happened to create the pool alive.
+        final boolean clusterMode = Boolean.TRUE.equals(this.isClusterMode);
         pool = endpointToPoolRegistry.computeIfAbsent(poolKey, k ->
-            new GenericObjectPool<>(
-                new BasePooledObjectFactory<BaseClient>() {
-                  public BaseClient create() throws Exception {
-                    BaseClientConfiguration config = buildClientConfiguration(host, port, isRead);
-                    if (Boolean.TRUE.equals(isClusterMode)) {
-                      return GlideClusterClient.createClient((GlideClusterClientConfiguration) config).get();
-                    } else {
-                      return GlideClient.createClient((GlideClientConfiguration) config).get();
-                    }
-                  }
-
-                  public PooledObject<BaseClient> wrap(BaseClient client) {
-                    return new DefaultPooledObject<>(client);
-                  }
-                }, poolConfig)
-        );
+            new GenericObjectPool<>(new GlideClientFactory(host, port, clusterMode, k), poolConfig));
       }
 
       if (isRead) {
@@ -408,6 +398,109 @@ public class CacheConnection {
     poolConfig.setMinIdle(DEFAULT_POOL_MIN_IDLE);
     poolConfig.setMaxWait(Duration.ofMillis(DEFAULT_MAX_BORROW_WAIT_MS));
     return poolConfig;
+  }
+
+  /**
+   * Identifies a connection pool: RW or RO, the server address, and every setting that decides how its
+   * clients connect and who they authenticate as. The pool's clients are built from this key, so a pool
+   * is only shared by connections that would build the same client. The pool size and the cluster mode
+   * are left out on purpose: the first connection to create a pool decides them (the cluster mode is
+   * detected from the server, and a failed detection falls back to standalone).
+   */
+  private static final class PoolKey {
+    private final boolean isRead;
+    private final String serverAddr;
+    private final boolean useSsl;
+    private final Duration connectionTimeout;
+    private final boolean iamAuthEnabled;
+    private final @Nullable String iamRegion;
+    private final @Nullable String cacheName;
+    private final @Nullable String username;
+    private final @Nullable String password;
+    private final byte @Nullable [] caCert;
+
+    // Copies the settings and does not keep the connection, the registry outlives it.
+    PoolKey(boolean isRead, String serverAddr, CacheConnection connection) {
+      this.isRead = isRead;
+      this.serverAddr = serverAddr;
+      this.useSsl = connection.useSSL;
+      this.connectionTimeout = connection.cacheConnectionTimeout;
+      this.iamAuthEnabled = connection.iamAuthEnabled;
+      this.iamRegion = connection.cacheIamRegion;
+      this.cacheName = connection.cacheName;
+      this.username = connection.cacheUsername;
+      this.password = connection.cachePassword;
+      this.caCert = connection.cacheTlsCaCertBytes;
+    }
+
+    @Override
+    public boolean equals(@Nullable Object obj) {
+      if (this == obj) {
+        return true;
+      }
+      if (obj == null || getClass() != obj.getClass()) {
+        return false;
+      }
+      PoolKey other = (PoolKey) obj;
+      return this.isRead == other.isRead
+          && this.useSsl == other.useSsl
+          && this.iamAuthEnabled == other.iamAuthEnabled
+          && this.serverAddr.equals(other.serverAddr)
+          && this.connectionTimeout.equals(other.connectionTimeout)
+          && Objects.equals(this.iamRegion, other.iamRegion)
+          && Objects.equals(this.cacheName, other.cacheName)
+          && Objects.equals(this.username, other.username)
+          && Objects.equals(this.password, other.password)
+          // Every connection reads the certificate file itself, so compare the content
+          && Arrays.equals(this.caCert, other.caCert);
+    }
+
+    @Override
+    public int hashCode() {
+      return Objects.hash(this.isRead, this.serverAddr, this.useSsl, this.connectionTimeout, this.iamAuthEnabled,
+          this.iamRegion, this.cacheName, this.username, this.password, Arrays.hashCode(this.caCert));
+    }
+  }
+
+  /** Creates the clients of one pool from its key and closes the clients the pool destroys. */
+  static final class GlideClientFactory extends BasePooledObjectFactory<BaseClient> {
+    private final String host;
+    private final int port;
+    private final boolean clusterMode;
+    private final PoolKey key;
+
+    GlideClientFactory(String host, int port, boolean clusterMode, PoolKey key) {
+      this.host = host;
+      this.port = port;
+      this.clusterMode = clusterMode;
+      this.key = key;
+    }
+
+    /** The configuration {@link #create()} uses, package-private so that tests can check it. */
+    BaseClientConfiguration buildConfiguration() {
+      return buildClientConfigurationStatic(this.host, this.port, this.key.useSsl, this.key.connectionTimeout,
+          this.key.iamAuthEnabled, this.key.iamRegion, this.key.cacheName, this.key.username, this.key.password,
+          this.key.isRead, this.clusterMode, this.key.caCert);
+    }
+
+    @Override
+    public BaseClient create() throws Exception {
+      BaseClientConfiguration config = buildConfiguration();
+      if (this.clusterMode) {
+        return GlideClusterClient.createClient((GlideClusterClientConfiguration) config).get();
+      }
+      return GlideClient.createClient((GlideClientConfiguration) config).get();
+    }
+
+    @Override
+    public PooledObject<BaseClient> wrap(BaseClient client) {
+      return new DefaultPooledObject<>(client);
+    }
+
+    @Override
+    public void destroyObject(PooledObject<BaseClient> pooledClient) throws Exception {
+      pooledClient.getObject().close();
+    }
   }
 
   /**
@@ -832,6 +925,9 @@ public class CacheConnection {
 
   // Used for integration testing only to avoid cross tests pollution
   public static void clearEndpointPoolRegistry() {
+    for (GenericObjectPool<BaseClient> pool : endpointToPoolRegistry.values()) {
+      pool.close();
+    }
     endpointToPoolRegistry.clear();
     endpointCaCertRegistry.clear();
     CacheMonitor.resetInstance();

@@ -318,7 +318,12 @@ cache reads but may write their database results to the cache.
 
 ### Cache connection pooling
 
-The plugin uses a dedicated connection pool to Valkey server with configurable connection timeout and the pool size. In addition, it supports TLS and non TLS connections
+The plugin uses dedicated connection pools to Valkey server with configurable connection timeout and the pool size. In addition, it supports TLS and non TLS connections
+
+Connections share a pool only when they use the same endpoint and the same connection and authentication settings: TLS, CA certificate, connection timeout, username, password, IAM region, cache name and authentication method. Connections with different settings get separate pools, so an application that connects to one cache with several users opens connections for each of them.
+
+- A pool is not closed after a password change. Connections that still use the old password keep using their pool and its credentials; connections with the new password get a new pool.
+- The cache health check is done per endpoint, with the credentials and TLS settings of the first connection to that endpoint.
 
 ### Cache Authentication
 
