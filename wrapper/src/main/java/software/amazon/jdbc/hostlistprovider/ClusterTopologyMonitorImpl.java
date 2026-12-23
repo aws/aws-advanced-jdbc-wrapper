@@ -83,6 +83,7 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
   private static final long MAX_BACKOFF_MS = 10000;
   private static final Random random = new Random();
   private static final long STABLE_TOPOLOGIES_DURATION_NANO = TimeUnit.SECONDS.toNanos(15);
+  private static final long NODE_MONITORS_NO_PROGRESS_TIMEOUT_NANO = TimeUnit.SECONDS.toNanos(30);
 
   protected final AtomicReference<@Nullable HostSpec> writerHostSpec = new AtomicReference<>(null);
   /**
@@ -118,6 +119,7 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
   // map to guard against concluding all reader topologies are stable when not all monitors have booted up yet.
   protected final Map<String, Boolean> completedOneCycle = new ConcurrentHashMap<>();
   protected long stableTopologiesStartNano;
+  protected long nodeMonitorsStartNano;
   // When comparing topologies, we don't want to check HostSpec.weight, which is used in HostSpec#equals. We will use
   // this function to compare the other fields.
   protected Function<HostSpec, List<@Nullable Object>> hostSpecExtractor =
@@ -412,6 +414,7 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
 
             this.closeNodeMonitors();
             this.createNodeExecutorService();
+            this.nodeMonitorsStartNano = System.nanoTime();
 
             if (hosts != null && this.monitoringConnection.get() == null) {
               final List<HostSpec> monitoredHosts = this.filterHostsForNodeMonitoring(hosts);
@@ -467,6 +470,19 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
 
               continue;
 
+            } else if (this.hasNodeMonitorsMadeNoProgress()) {
+              LOGGER.finest(() -> Messages.get(
+                  "ClusterTopologyMonitorImpl.noNodeMonitorProgress",
+                  new Object[] {this.initialHostSpec.getHost()}));
+              this.nodeThreadsStop.set(true);
+              this.closeNodeMonitors();
+              this.nodeThreadConnectionCleanUp();
+              this.submittedNodes.clear();
+              this.stableTopologiesStartNano = 0;
+              this.readerTopologiesById.clear();
+              this.completedOneCycle.clear();
+              this.openAnyConnectionAndUpdateTopology();
+              continue;
             } else {
               // Update node monitors with the new instances in the topology
               List<HostSpec> hosts = this.nodeThreadsLatestTopology.get();
@@ -565,6 +581,12 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
           "ClusterTopologyMonitorImpl.stopMonitoringThread",
           new Object[] {this.initialHostSpec.getHost()}));
     }
+  }
+
+  protected boolean hasNodeMonitorsMadeNoProgress() {
+    return this.nodeThreadsLatestTopology.get() == null
+        && this.fatalError.get() == null
+        && System.nanoTime() - this.nodeMonitorsStartNano > this.getNodeMonitorsNoProgressTimeoutNano();
   }
 
   protected void checkForStableReaderTopologies() {
@@ -1276,6 +1298,10 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
       backoff = Math.min(backoff, MAX_BACKOFF_MS);
       return Math.round(backoff * (0.5 + random.nextDouble() * 0.5));
     }
+  }
+
+  protected long getNodeMonitorsNoProgressTimeoutNano() {
+    return NODE_MONITORS_NO_PROGRESS_TIMEOUT_NANO;
   }
 
   protected long getStableTopologiesDurationNano() {
