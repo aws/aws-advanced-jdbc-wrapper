@@ -44,6 +44,7 @@ import software.amazon.jdbc.util.AccessibleRegions;
 import software.amazon.jdbc.util.FullServicesContainer;
 import software.amazon.jdbc.util.LogUtils;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.RdsUrlType;
 import software.amazon.jdbc.util.RetryUtil;
 import software.amazon.jdbc.util.SqlExceptionFactory;
 import software.amazon.jdbc.util.SqlState;
@@ -149,33 +150,8 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
           new Object[]{this.homeRegion, this.accessibleRegions}));
     }
 
-    GlobalDbFailoverMode resolvedActiveMode = GlobalDbFailoverMode.fromValue(
-        ACTIVE_HOME_FAILOVER_MODE.getString(this.properties));
-    if (resolvedActiveMode == null) {
-      switch (this.rdsUrlType) {
-        case RDS_WRITER_CLUSTER:
-        case RDS_GLOBAL_WRITER_CLUSTER:
-          resolvedActiveMode = GlobalDbFailoverMode.STRICT_WRITER;
-          break;
-        default:
-          resolvedActiveMode = GlobalDbFailoverMode.HOME_READER_OR_WRITER;
-      }
-    }
-    this.activeHomeFailoverMode = resolvedActiveMode;
-
-    GlobalDbFailoverMode resolvedInactiveMode = GlobalDbFailoverMode.fromValue(
-        INACTIVE_HOME_FAILOVER_MODE.getString(this.properties));
-    if (resolvedInactiveMode == null) {
-      switch (this.rdsUrlType) {
-        case RDS_WRITER_CLUSTER:
-        case RDS_GLOBAL_WRITER_CLUSTER:
-          resolvedInactiveMode = GlobalDbFailoverMode.STRICT_WRITER;
-          break;
-        default:
-          resolvedInactiveMode = GlobalDbFailoverMode.HOME_READER_OR_WRITER;
-      }
-    }
-    this.inactiveHomeFailoverMode = resolvedInactiveMode;
+    this.activeHomeFailoverMode = this.resolveFailoverMode(ACTIVE_HOME_FAILOVER_MODE, this.rdsUrlType);
+    this.inactiveHomeFailoverMode = this.resolveFailoverMode(INACTIVE_HOME_FAILOVER_MODE, this.rdsUrlType);
 
     LOGGER.finer(
         () -> Messages.get(
@@ -185,6 +161,22 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
         () -> Messages.get(
             "Failover.parameterValue",
             new Object[]{"inactiveHomeFailoverMode", this.inactiveHomeFailoverMode}));
+  }
+
+  /** The configured failover mode, or the default for the type of the connection URL when it isn't set. */
+  private GlobalDbFailoverMode resolveFailoverMode(final AwsWrapperProperty property, final RdsUrlType urlType) {
+    final GlobalDbFailoverMode configuredMode =
+        GlobalDbFailoverMode.fromValue(property.getString(this.properties));
+    if (configuredMode != null) {
+      return configuredMode;
+    }
+    switch (urlType) {
+      case RDS_WRITER_CLUSTER:
+      case RDS_GLOBAL_WRITER_CLUSTER:
+        return GlobalDbFailoverMode.STRICT_WRITER;
+      default:
+        return GlobalDbFailoverMode.HOME_READER_OR_WRITER;
+    }
   }
 
   @Override
