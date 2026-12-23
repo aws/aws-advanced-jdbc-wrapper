@@ -500,10 +500,7 @@ public class FailoverConnectionPlugin extends AbstractConnectionPlugin implement
           .filter(hostSpec -> HostRole.READER.equals(hostSpec.getRole()))
           .collect(Collectors.toSet());
       if (originalWriter == null) {
-        HostSpec newOriginalWriter = hosts.stream()
-            .filter(hostSpec -> HostRole.WRITER.equals(hostSpec.getRole()))
-            .findFirst()
-            .orElse(null);
+        HostSpec newOriginalWriter = Utils.getWriter(hosts);
         if (newOriginalWriter != null) {
           if (originalWriter == null || !newOriginalWriter.equals(originalWriter)) {
             originalWriter = newOriginalWriter;

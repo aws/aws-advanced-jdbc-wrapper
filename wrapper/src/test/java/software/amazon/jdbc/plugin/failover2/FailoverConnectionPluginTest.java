@@ -224,6 +224,25 @@ class FailoverConnectionPluginTest {
     verify(mockPluginService).setCurrentConnection(eq(readerConnection), any(HostSpec.class));
   }
 
+  @Test
+  void test_failoverReader_noReaders_fallsBackToTheFirstWriter() throws SQLException {
+    final FailoverConnectionPlugin plugin =
+        initReaderFailover(FailoverMode.READER_OR_WRITER, RandomHostSelector.STRATEGY_RANDOM);
+    when(mockPluginService.acceptsStrategy(HostRole.READER, RandomHostSelector.STRATEGY_RANDOM)).thenReturn(true);
+    final HostSpec firstWriter = host("writer-1", HostRole.WRITER);
+    final HostSpec secondWriter = host("writer-2", HostRole.WRITER);
+    when(mockPluginService.getHosts()).thenReturn(Arrays.asList(firstWriter, secondWriter));
+    final Connection writerConnection = mock(Connection.class);
+    when(mockPluginService.connect(eq(firstWriter), any(Properties.class), any())).thenReturn(writerConnection);
+    when(mockPluginService.getHostRole(writerConnection)).thenReturn(HostRole.WRITER);
+
+    assertThrows(FailoverSuccessSQLException.class, plugin::failoverReader);
+
+    verify(mockPluginService).connect(eq(firstWriter), any(Properties.class), any());
+    verify(mockPluginService, never()).connect(eq(secondWriter), any(Properties.class), any());
+    verify(mockPluginService).setCurrentConnection(eq(writerConnection), any(HostSpec.class));
+  }
+
   private FailoverConnectionPlugin initReaderFailover(final FailoverMode mode, final String strategy)
       throws SQLException {
     properties.setProperty(FailoverConnectionPlugin.FAILOVER_TIMEOUT_MS.name, "1000");
