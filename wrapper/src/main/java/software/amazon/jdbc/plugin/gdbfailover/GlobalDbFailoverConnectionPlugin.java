@@ -64,20 +64,14 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
           "activeHomeFailoverMode", null,
           "Set node role to follow during failover when GDB primary region is in home region.",
           false,
-          new String[] {
-              "strict-writer", "strict-home-reader", "strict-out-of-home-reader", "strict-any-reader",
-              "home-reader-or-writer", "out-of-home-reader-or-writer", "any-reader-or-writer"
-          });
+          GlobalDbFailoverMode.configValues());
 
   public static final AwsWrapperProperty INACTIVE_HOME_FAILOVER_MODE =
       new AwsWrapperProperty(
           "inactiveHomeFailoverMode", null,
           "Set node role to follow during failover when GDB primary region is not in home region.",
           false,
-          new String[] {
-              "strict-writer", "strict-home-reader", "strict-out-of-home-reader", "strict-any-reader",
-              "home-reader-or-writer", "out-of-home-reader-or-writer", "any-reader-or-writer"
-          });
+          GlobalDbFailoverMode.configValues());
 
   public static final AwsWrapperProperty FAILOVER_HOME_REGION =
       new AwsWrapperProperty(
@@ -248,7 +242,7 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
     // i.e. when cluster control plane has already chosen a new writer.
     if (!this.pluginService.forceRefreshHostList(true, this.failoverTimeoutMsSetting)) {
       // Let's assume it's a writer failover
-      throw this.writerFailoverFailed(Messages.get("Failover.unableToRefreshHostList"));
+      throw this.recordWriterFailoverFailure(Messages.get("Failover.unableToRefreshHostList"));
     }
 
     // A Global Database switchover can move the writer into or out of the home region while this failover
@@ -267,7 +261,7 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
           this.waitForTopologyChange();
           continue;
         }
-        throw this.writerFailoverFailed(
+        throw this.recordWriterFailoverFailure(
             LogUtils.logTopology(updatedHosts, Messages.get("Failover.noWriterHost")));
       }
 
@@ -299,7 +293,7 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
 
     if (currentFailoverMode == GlobalDbFailoverMode.STRICT_WRITER) {
       if (!this.isInAccessibleRegion(writerCandidate)) {
-        throw this.writerFailoverFailed(Messages.get(
+        throw this.recordWriterFailoverFailure(Messages.get(
             "GlobalDbFailoverConnectionPlugin.writerNotInAccessibleRegion",
             new Object[]{writerRegion, this.accessibleRegions}));
       }
@@ -324,6 +318,9 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
   /**
    * The condition that abandons an attempt as soon as the writer moves into or out of the home region. When both
    * modes are the same, a region change can't change the outcome, so the result is null: never abandon.
+   *
+   * <p>Keep null here rather than a condition that is always false: with a non-null condition, RetryUtil does
+   * an extra check before it accepts a new connection.
    */
   private @Nullable BooleanSupplier primaryRegionChangedSince(final boolean wasHomeRegion) {
     if (this.activeHomeFailoverMode == this.inactiveHomeFailoverMode) {
@@ -372,7 +369,7 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
   /**
    * Records a writer failover that failed before a connection was attempted, and returns the exception to throw.
    */
-  private FailoverFailedSQLException writerFailoverFailed(final String message) {
+  private FailoverFailedSQLException recordWriterFailoverFailure(final String message) {
     if (this.failoverWriterTriggeredCounter != null) {
       this.failoverWriterTriggeredCounter.inc();
     }
