@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 960 260" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="plugin-manager-dark-title plugin-manager-dark-desc" id="plugin-manager-dark-root">
+<title id="plugin-manager-dark-title">Connection plugin manager</title>
+<desc id="plugin-manager-dark-desc">ConnectionWrapper and the statement wrappers send each JDBC call to the ConnectionPluginManager, which passes it through the subscribed plugins in order, ending with DefaultConnectionPlugin.</desc>
+<defs>
+      <style>#plugin-manager-dark-root { --color-paper: #2d3142; --color-ink: #f5f5f5; --color-muted: #bfc0c0; --color-accent: #f08a59;
+  --font-sans: 'Geist', system-ui, sans-serif; --font-mono: 'Geist Mono', ui-monospace, monospace; }
+      #plugin-manager-dark-root { font-family: var(--font-sans); color: var(--color-ink); }
+      #plugin-manager-dark-root .diagram-container { width: 100%; overflow-x: auto; }
+      @media print {
+#plugin-manager-dark-root .diagram-container { overflow-x: visible; }
+}</style>
+<marker id="plugin-manager-dark-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bfc0c0"/></marker>
+<marker id="plugin-manager-dark-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#f08a59"/></marker>
+<marker id="plugin-manager-dark-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#739fdf"/></marker>
+</defs>
+<rect width="100%" height="100%" fill="#2d3142"/>
+<rect x="488" y="92" width="456" height="104" rx="8" fill="#f5f5f5" stroke="#f5f5f5" stroke-width="0.8" fill-opacity="0.04" stroke-opacity="0.14"/><rect x="496" y="86" width="164" height="12" rx="2" fill="#2d3142"/><text x="578" y="95" fill="#949eb2" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">SAME CHAIN FOR EVERY PIPELINE</text>
+<path d="M 216,88 L 272,88" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#plugin-manager-dark-arrow)"/>
+<path d="M 216,200 L 272,200" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#plugin-manager-dark-arrow)"/>
+<path d="M 464,144 L 512,144" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#plugin-manager-dark-arrow)"/>
+<path d="M 624,144 L 656,144" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#plugin-manager-dark-arrow)"/>
+<path d="M 768,144 L 800,144" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#plugin-manager-dark-arrow)"/>
+<rect x="32" y="60" width="184" height="56" rx="6" fill="#2d3142"/><rect x="32" y="60" width="184" height="56" rx="6" fill="#393e53" stroke="#f5f5f5" stroke-width="1" fill-opacity="1" stroke-opacity="1"/><text x="124" y="86" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">ConnectionWrapper</text><text x="124" y="100" fill="#949eb2" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">connect, initHostProvider</text>
+<rect x="32" y="172" width="184" height="56" rx="6" fill="#2d3142"/><rect x="32" y="172" width="184" height="56" rx="6" fill="#393e53" stroke="#f5f5f5" stroke-width="1" fill-opacity="1" stroke-opacity="1"/><text x="124" y="198" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Statement wrappers</text><text x="124" y="212" fill="#949eb2" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">execute, executeQuery, ...</text>
+<rect x="272" y="60" width="192" height="168" rx="6" fill="#2d3142"/><rect x="272" y="60" width="192" height="168" rx="6" fill="#f08a59" stroke="#f08a59" stroke-width="1" fill-opacity="0.08" stroke-opacity="1"/><text x="368" y="142" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Plugin manager</text><text x="368" y="156" fill="#949eb2" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">ConnectionPluginManager</text>
+<rect x="512" y="116" width="112" height="56" rx="6" fill="#2d3142"/><rect x="512" y="116" width="112" height="56" rx="6" fill="#393e53" stroke="#f5f5f5" stroke-width="1" fill-opacity="1" stroke-opacity="1"/><text x="568" y="142" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Foo plugin</text><text x="568" y="156" fill="#949eb2" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">subscribed</text>
+<rect x="656" y="116" width="112" height="56" rx="6" fill="#2d3142"/><rect x="656" y="116" width="112" height="56" rx="6" fill="#393e53" stroke="#f5f5f5" stroke-width="1" fill-opacity="1" stroke-opacity="1"/><text x="712" y="142" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Bar plugin</text><text x="712" y="156" fill="#949eb2" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">subscribed</text>
+<rect x="800" y="116" width="128" height="56" rx="6" fill="#2d3142"/><rect x="800" y="116" width="128" height="56" rx="6" fill="#393e53" stroke="#f5f5f5" stroke-width="1" fill-opacity="1" stroke-opacity="1"/><text x="864" y="142" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Default plugin</text><text x="864" y="156" fill="#949eb2" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">calls target driver</text>
+</svg>

@@ -1,5 +1,6 @@
 ## Plugin Service
-<div style="center"><img src="../images/plugin_service.png" alt="diagram for the plugin service design"/></div>
+![A plugin reads the host list and the current connection from the plugin service and asks it to refresh the host list, which the host list provider updates](../images/plugin-service.svg#gh-light-mode-only)
+![A plugin reads the host list and the current connection from the plugin service and asks it to refresh the host list, which the host list provider updates](../images/plugin-service-dark.svg#gh-dark-mode-only)
 
 The plugin service retrieves and updates the current connection and its relevant host information.
 

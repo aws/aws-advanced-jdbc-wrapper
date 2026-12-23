@@ -48,7 +48,8 @@ The driver uses `clusterId` as a cache key for topology information and monitori
 
 The following diagram shows how connections with the same `clusterId` share cached resources:
 
-![Single Cluster Example](../images/cluster_id_one_cluster_example.jpg)
+![Three connections with different host names but the same clusterId foo share one topology cache entry and one topology monitor, which monitors the single Aurora DB cluster](../images/cluster-id-one-cluster.svg#gh-light-mode-only)
+![Three connections with different host names but the same clusterId foo share one topology cache entry and one topology monitor, which monitors the single Aurora DB cluster](../images/cluster-id-one-cluster-dark.svg#gh-dark-mode-only)
 
 **Key Points:**
 - Three connections use different connection strings (custom endpoint, IP address, cluster endpoint) but all specify **`clusterId: "foo"`**
@@ -63,7 +64,8 @@ Shared resources eliminate redundant topology queries and reduce monitoring over
 
 The following diagram shows how different `clusterId` values maintain separate caches for different clusters.
 
-![Two Cluster Example](../images/cluster_id_two_cluster_example.jpg)
+![Connections 1 and 3 use clusterId foo and connection 2 uses clusterId bar, so each cluster has its own topology cache entry and its own topology monitor](../images/cluster-id-two-clusters.svg#gh-light-mode-only)
+![Connections 1 and 3 use clusterId foo and connection 2 uses clusterId bar, so each cluster has its own topology cache entry and its own topology monitor](../images/cluster-id-two-clusters-dark.svg#gh-dark-mode-only)
 
 **Key Points:**
 - Connection 1 and 3 use **`clusterId: "foo"`** and share the same cache entries

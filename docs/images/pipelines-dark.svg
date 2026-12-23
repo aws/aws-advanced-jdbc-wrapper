@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 960 236" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="pipelines-dark-title pipelines-dark-desc" id="pipelines-dark-root">
+<title id="pipelines-dark-title">Plugin pipeline</title>
+<desc id="pipelines-dark-desc">The plugin manager calls each subscribed plugin in order down to DefaultConnectionPlugin, and the result returns through each plugin in reverse.</desc>
+<defs>
+      <style>#pipelines-dark-root { --color-paper: #2d3142; --color-ink: #f5f5f5; --color-muted: #bfc0c0; --color-accent: #f08a59;
+  --font-sans: 'Geist', system-ui, sans-serif; --font-mono: 'Geist Mono', ui-monospace, monospace; }
+      #pipelines-dark-root { font-family: var(--font-sans); color: var(--color-ink); }
+      #pipelines-dark-root .diagram-container { width: 100%; overflow-x: auto; }
+      @media print {
+#pipelines-dark-root .diagram-container { overflow-x: visible; }
+}</style>
+<marker id="pipelines-dark-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bfc0c0"/></marker>
+<marker id="pipelines-dark-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#f08a59"/></marker>
+<marker id="pipelines-dark-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#739fdf"/></marker>
+</defs>
+<rect width="100%" height="100%" fill="#2d3142"/>
+<rect x="236" y="40" width="700" height="112" rx="8" fill="#f5f5f5" stroke="#f5f5f5" stroke-width="0.8" fill-opacity="0.04" stroke-opacity="0.14"/><rect x="244" y="34" width="240" height="12" rx="2" fill="#2d3142"/><text x="364" y="43" fill="#949eb2" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">ONE PIPELINE, FOR EXAMPLE CONNECT OR EXECUTE</text>
+<path d="M 192,92 L 252,92" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#pipelines-dark-arrow)"/>
+<path d="M 252,116 L 192,116" fill="none" stroke="#bfc0c0" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#pipelines-dark-arrow)"/>
+<path d="M 420,92 L 492,92" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#pipelines-dark-arrow)"/>
+<path d="M 492,116 L 420,116" fill="none" stroke="#bfc0c0" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#pipelines-dark-arrow)"/>
+<path d="M 660,92 L 732,92" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#pipelines-dark-arrow)"/>
+<path d="M 732,116 L 660,116" fill="none" stroke="#bfc0c0" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#pipelines-dark-arrow)"/>
+<rect x="200" y="124" width="44" height="12" rx="2" fill="#2d3142"/><text x="222" y="133" fill="#949eb2" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">RESULT</text>
+<rect x="434" y="124" width="44" height="12" rx="2" fill="#2d3142"/><text x="456" y="133" fill="#949eb2" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">RESULT</text>
+<rect x="674" y="124" width="44" height="12" rx="2" fill="#2d3142"/><text x="696" y="133" fill="#949eb2" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">RESULT</text>
+<rect x="32" y="72" width="160" height="64" rx="6" fill="#2d3142"/><rect x="32" y="72" width="160" height="64" rx="6" fill="#393e53" stroke="#f5f5f5" stroke-width="1" fill-opacity="1" stroke-opacity="1"/><text x="112" y="102" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Plugin manager</text><text x="112" y="116" fill="#949eb2" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">ConnectionPluginManager</text>
+<rect x="252" y="72" width="168" height="64" rx="6" fill="#2d3142"/><rect x="252" y="72" width="168" height="64" rx="6" fill="#393e53" stroke="#f5f5f5" stroke-width="1" fill-opacity="1" stroke-opacity="1"/><text x="336" y="102" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Foo plugin</text><text x="336" y="116" fill="#949eb2" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">subscribed plugin</text>
+<rect x="492" y="72" width="168" height="64" rx="6" fill="#2d3142"/><rect x="492" y="72" width="168" height="64" rx="6" fill="#393e53" stroke="#f5f5f5" stroke-width="1" fill-opacity="1" stroke-opacity="1"/><text x="576" y="102" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Bar plugin</text><text x="576" y="116" fill="#949eb2" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">subscribed plugin</text>
+<rect x="732" y="72" width="188" height="64" rx="6" fill="#2d3142"/><rect x="732" y="72" width="188" height="64" rx="6" fill="#f08a59" stroke="#f08a59" stroke-width="1" fill-opacity="0.08" stroke-opacity="1"/><text x="826" y="102" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">DefaultConnectionPlugin</text><text x="826" y="116" fill="#949eb2" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">calls the target driver</text>
+<line x1="32" y1="176" x2="928" y2="176" stroke="#f5f5f5" stroke-width="0.8" stroke-opacity="0.10"/><text x="32" y="192" fill="#949eb2" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.14em">LEGEND</text><line x1="32" y1="205" x2="56" y2="205" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#pipelines-dark-arrow)"/><text x="64" y="208" fill="#bfc0c0" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Call to the next plugin</text><line x1="204.7" y1="205" x2="228.7" y2="205" stroke="#bfc0c0" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#pipelines-dark-arrow)"/><text x="236.7" y="208" fill="#bfc0c0" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Result returned</text><rect x="338.2" y="200" width="14" height="10" rx="2" fill="#f08a59" fill-opacity="0.08" stroke="#f08a59" stroke-opacity="1" stroke-width="1"/><text x="358.2" y="208" fill="#bfc0c0" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Pipeline terminus</text>
+</svg>

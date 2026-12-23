@@ -1,6 +1,7 @@
 # Pipelines
 
-<div style="center"><img src="../images/pipelines.png" alt="diagram for the plugin service design"/></div>
+![The plugin manager calls each subscribed plugin in order down to DefaultConnectionPlugin, and the result returns through each plugin in reverse](../images/pipelines.svg#gh-light-mode-only)
+![The plugin manager calls each subscribed plugin in order down to DefaultConnectionPlugin, and the result returns through each plugin in reverse](../images/pipelines-dark.svg#gh-dark-mode-only)
 
 A plugin pipeline is an execution workflow achieving a specific goal.
 
