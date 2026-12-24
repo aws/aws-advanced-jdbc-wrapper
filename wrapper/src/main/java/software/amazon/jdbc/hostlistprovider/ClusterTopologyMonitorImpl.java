@@ -1019,6 +1019,8 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
     protected final boolean someRegionsInaccessible;
     protected boolean writerChanged = false;
     protected int connectionAttempts = 0;
+    // Limits the log to one warning per series of login failures.
+    protected boolean loginFailureLogged = false;
     protected AtomicConnection connection;
 
     // Publishing `this` to the AtomicConnection/LazyCleaner during construction is safe here: the cleaner only
@@ -1053,6 +1055,7 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
                   this.servicesContainer.getPluginService().forceConnect(
                       hostSpec, this.monitor.monitoringProperties));
               this.connectionAttempts = 0;
+              this.loginFailureLogged = false;
             } catch (SQLException ex) {
               // A problem occurred while connecting.
               if (this.monitor.isUnresolvableDueToMisconfiguration(ex)) {
@@ -1078,8 +1081,17 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
                 continue;
               } else if (this.servicesContainer.getPluginService().isLoginException(
                     ex, this.servicesContainer.getPluginService().getTargetDriverDialect())) {
-                // Something wrong with login credentials. We can't continue.
-                throw new RuntimeException(ex);
+                // An instance may reject valid credentials for a short time while it is coming back. This worker is the
+                // only one for its host, so it has to keep trying, or the monitor could stay in panic mode for good.
+                if (!this.loginFailureLogged) {
+                  this.loginFailureLogged = true;
+                  LOGGER.log(Level.WARNING, ex, () -> Messages.get(
+                      "NodeMonitoringThread.loginFailed", new Object[] {this.hostSpec.getHost()}));
+                }
+                TimeUnit.MILLISECONDS.sleep(this.calculateBackoffWithJitter(this.connectionAttempts++));
+                this.markCycleCompleted();
+                this.removeReaderTopology();
+                continue;
               } else {
                 // It might be some transient error. Let's try again.
                 //  If the error repeats, we will try again after a longer delay.
