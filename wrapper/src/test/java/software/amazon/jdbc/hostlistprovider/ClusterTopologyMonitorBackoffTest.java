@@ -30,6 +30,7 @@ import static org.mockito.Mockito.when;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.SQLSyntaxErrorException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -129,6 +130,8 @@ class ClusterTopologyMonitorBackoffTest {
   // What the next connection attempt and topology query fail with; null means they succeed.
   private final AtomicReference<@Nullable SQLException> connectError = new AtomicReference<>(null);
   private final AtomicReference<@Nullable SQLException> queryError = new AtomicReference<>(null);
+  // Runs each time the monitor opens a connection, before the attempt succeeds or fails.
+  private volatile Runnable beforeConnect = () -> { };
   // Runs each time the monitor computes a backoff, just before it starts waiting.
   private volatile Runnable beforeBackoffWait = () -> { };
 
@@ -190,11 +193,24 @@ class ClusterTopologyMonitorBackoffTest {
     assertTrue(warning.contains("wrapperDialect"), warning);
   }
 
+  /** The dialect does not recognize this error, so TopologyUtils wraps it as a plain HY000. */
+  @Test
+  void warningNamesTheServerSqlStateOfAnUnrecognizedMysqlError() throws Exception {
+    final SQLException serverError = new SQLSyntaxErrorException("SELECT command denied", "42000", 1142);
+    final ClusterTopologyMonitorImpl monitor = newMonitorWithBackoff(1);
+
+    final List<String> warnings = warningsLoggedDuring(() ->
+        monitor.backOffAfterTopologyQueryFailure(new SQLException("Invalid query", "HY000", serverError), null));
+
+    assertEquals(1, warnings.size(), "warnings: " + warnings);
+    assertTrue(warnings.get(0).contains("SQLState: 42000"), warnings.get(0));
+  }
+
   @Test
   void configuredHighRefreshRateIsTheMinimumDelay() throws Exception {
     final long elapsedMs = millisToBackOffOnce(newMonitorWithBackoff(10));
 
-    assertTrue(elapsedMs >= HIGH_REFRESH_RATE_MS - TIMER_SLACK_MS, "elapsed: " + elapsedMs);
+    assertTrue(elapsedMs >= HIGH_REFRESH_RATE_MS, "elapsed: " + elapsedMs);
   }
 
   @Test
@@ -267,11 +283,22 @@ class ClusterTopologyMonitorBackoffTest {
     assertKeepsTheExistingRetryRate(newMonitor(new PgExceptionHandler()));
   }
 
+  /** A node monitor queries over its own connection, so its error says nothing about the main loop's attempt. */
+  @Test
+  void rejectionOnAnotherConnectionKeepsTheExistingRetryRate() throws Exception {
+    final ClusterTopologyMonitorImpl monitor = newMonitor(new PgExceptionHandler());
+    queryError.set(PG_UNDEFINED_FUNCTION);
+    connectError.set(new SQLException("Connection refused", "08001"));
+    beforeConnect = () -> monitor.fetchTopologyAndUpdateCache(mock(Connection.class), new ArrayList<>());
+
+    assertKeepsTheExistingRetryRate(monitor);
+  }
+
   /** The reset stands for a Blue/Green switchover, where a MonitorResetEvent clears the topology cache. */
   @Test
   void monitorThatFetchedATopologyBeforeKeepsTheExistingRetryRate() throws Exception {
     final ClusterTopologyMonitorImpl monitor = newMonitor(new PgExceptionHandler());
-    assertNotNull(monitor.fetchTopologyAndUpdateCache(mock(Connection.class)));
+    assertNotNull(monitor.fetchTopologyAndUpdateCache(mock(Connection.class), new ArrayList<>()));
     assertNotNull(storedTopology());
     monitor.reset();
     assertNull(storedTopology());
@@ -300,6 +327,16 @@ class ClusterTopologyMonitorBackoffTest {
     assertTrue(firstMs < WOKEN_BY_MONITOR_MS, "first caller: " + firstMs);
     assertTrue(secondMs < FAST_FAILURE_MS, "second caller: " + secondMs);
     assertTrue(first.getMessage().contains(serverSqlState), first.getMessage());
+  }
+
+  /** A dialect can recognize an error by its error code alone, so the SQLState may be missing. */
+  @Test
+  void callerFailsFastWhenTheServerErrorHasNoSqlState() throws Exception {
+    queryError.set(new TopologyUnavailableSQLException(new SQLException("not supported", null, 1235)));
+    final ClusterTopologyMonitorImpl monitor = newMonitor(new MySQLExceptionHandler());
+    runMonitor(monitor);
+
+    assertTrue(millisUntilForceRefreshTimesOut(monitor, CALLER_TIMEOUT_MS) < WOKEN_BY_MONITOR_MS);
   }
 
   @Test
@@ -418,6 +455,17 @@ class ClusterTopologyMonitorBackoffTest {
     assertWaitedTheWholeShortTimeout(millisUntilForceRefreshTimesOut(monitor, SHORT_TIMEOUT_MS));
   }
 
+  /** The query failed first, but another connection stored a topology before the monitor recorded the failure. */
+  @Test
+  void rejectionRecordedAfterAStoredTopologyDoesNotFailCallers() throws Exception {
+    final ClusterTopologyMonitorImpl monitor = newMonitorWithBackoff(1);
+    monitor.updateTopologyCache(Collections.singletonList(host("instance-1.xyz.rds.amazonaws.com", HostRole.WRITER)));
+
+    millisToBackOffOnce(monitor);
+
+    assertWaitedTheWholeShortTimeout(millisUntilForceRefreshTimesOut(monitor, SHORT_TIMEOUT_MS));
+  }
+
   @Test
   void resetEndsTheFastFailure() throws Exception {
     final ClusterTopologyMonitorImpl monitor = newMonitorWithBackoff(1);
@@ -449,6 +497,7 @@ class ClusterTopologyMonitorBackoffTest {
             handler.isNetworkException((Throwable) invocation.getArgument(0), targetDriverDialect));
     when(pluginService.forceConnect(any(), any())).thenAnswer(invocation -> {
       opens.incrementAndGet();
+      beforeConnect.run();
       throwIfSet(connectError);
       return mock(Connection.class);
     });

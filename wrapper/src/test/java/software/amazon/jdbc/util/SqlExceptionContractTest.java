@@ -111,6 +111,17 @@ class SqlExceptionContractTest {
   }
 
   @Test
+  void topologyUnavailableExceptionHasAStateWhenTheServerErrorHasNone() {
+    final SQLException serverError = new SQLException("not supported", null, 1235);
+    final TopologyUnavailableSQLException exception = new TopologyUnavailableSQLException(serverError);
+
+    assertEquals("HY000", exception.getSQLState());
+    assertEquals("HY000", exception.getServerSqlState());
+    assertEquals(1235, exception.getErrorCode());
+    assertSame(serverError, exception.getCause());
+  }
+
+  @Test
   void unsupportedReaderStrategyExceptionPinsStateAndPreservesCause() {
     final IllegalStateException cause = new IllegalStateException("failure");
     final UnsupportedReaderHostSelectorStrategySQLException withoutCause =

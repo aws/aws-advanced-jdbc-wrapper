@@ -135,6 +135,8 @@ public class MultiAzClusterMysqlDialect extends MysqlDialect implements MultiAzC
   @Override
   public boolean isTopologyQueryUnsupported(final SQLException error) {
     // ER_NO_SUCH_TABLE: the server has no mysql.rds_topology table.
-    return SqlState.BASE_TABLE_NOT_FOUND.matches(error);
+    // ER_NOT_SUPPORTED_YET: the server does not support the query.
+    return SqlState.BASE_TABLE_NOT_FOUND.matches(error)
+        || error.getErrorCode() == ER_NOT_SUPPORTED_YET;
   }
 }

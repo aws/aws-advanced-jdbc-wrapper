@@ -109,8 +109,9 @@ public class MultiAzClusterPgDialect extends PgDialect implements MultiAzCluster
 
   @Override
   public boolean isTopologyQueryUnsupported(final SQLException error) {
-    // The server has no rds_tools schema, or the schema has no show_topology().
+    // The server has no rds_tools schema, the schema has no show_topology(), or the server does not support the query.
     return SqlState.INVALID_SCHEMA_NAME.matches(error)
-        || SqlState.UNDEFINED_FUNCTION.matches(error);
+        || SqlState.UNDEFINED_FUNCTION.matches(error)
+        || SqlState.FEATURE_NOT_SUPPORTED.matches(error);
   }
 }

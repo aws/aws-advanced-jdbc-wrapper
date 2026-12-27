@@ -103,6 +103,8 @@ public class AuroraMysqlDialect extends MysqlDialect implements TopologyDialect,
   @Override
   public boolean isTopologyQueryUnsupported(final SQLException error) {
     // ER_UNKNOWN_TABLE: information_schema has no replica_host_status table.
-    return SqlState.BASE_TABLE_NOT_FOUND.matches(error);
+    // ER_NOT_SUPPORTED_YET: the server does not support the query.
+    return SqlState.BASE_TABLE_NOT_FOUND.matches(error)
+        || error.getErrorCode() == ER_NOT_SUPPORTED_YET;
   }
 }

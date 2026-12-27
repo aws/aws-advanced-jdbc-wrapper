@@ -189,7 +189,8 @@ public class AuroraPgDialect extends PgDialect implements TopologyDialect, Auror
 
   @Override
   public boolean isTopologyQueryUnsupported(final SQLException error) {
-    // The server has no aurora_replica_status().
-    return SqlState.UNDEFINED_FUNCTION.matches(error);
+    // The server has no aurora_replica_status(), or it is a cluster group router, which rejects the query.
+    return SqlState.UNDEFINED_FUNCTION.matches(error)
+        || SqlState.FEATURE_NOT_SUPPORTED.matches(error);
   }
 }

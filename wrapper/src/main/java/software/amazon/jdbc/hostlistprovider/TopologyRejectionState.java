@@ -46,9 +46,17 @@ final class TopologyRejectionState {
     return this.everFetched;
   }
 
-  /** Counts one more rejected query and returns how many came before it. */
-  int nextFailure() {
+  /**
+   * Counts one more rejected query and publishes its SQLState in one step, so that {@link #reset()} and
+   * {@link #topologyStored()} cannot run in between.
+   *
+   * @param sqlState the SQLState to fail waiting callers with, or {@code null} to keep them waiting
+   * @return how many rejected queries came before this one
+   */
+  int recordRejection(final @Nullable String sqlState) {
     synchronized (this.lock) {
+      // A topology stored since the query failed is newer than the rejection.
+      this.publish(this.everFetched ? null : sqlState);
       return this.failureCount++;
     }
   }

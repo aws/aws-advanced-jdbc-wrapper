@@ -29,16 +29,20 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 /**
  * Each topology dialect names the SQLStates that a server returns when it lacks what that dialect's topology query
- * reads. The states are the ones a real PostgreSQL 16 and MySQL 8.0 server returned for each query.
+ * reads, or when it does not support the query. The states for a missing object are the ones a real PostgreSQL 16 and
+ * MySQL 8.0 server returned for each query; 0A000 and error code 1235 are what a cluster group router returns.
  */
 class TopologyQueryUnsupportedTest {
 
   static Stream<Arguments> unsupported() {
     return Stream.of(
         arguments(named("AuroraPg", new AuroraPgDialect()), "42883"),
+        arguments(named("AuroraPg", new AuroraPgDialect()), "0A000"),
         arguments(named("GlobalAuroraPg", new GlobalAuroraPgDialect()), "42883"),
+        arguments(named("GlobalAuroraPg", new GlobalAuroraPgDialect()), "0A000"),
         arguments(named("MultiAzClusterPg", new MultiAzClusterPgDialect()), "42883"),
         arguments(named("MultiAzClusterPg", new MultiAzClusterPgDialect()), "3F000"),
+        arguments(named("MultiAzClusterPg", new MultiAzClusterPgDialect()), "0A000"),
         arguments(named("AuroraMysql", new AuroraMysqlDialect()), "42S02"),
         arguments(named("GlobalAuroraMysql", new GlobalAuroraMysqlDialect()), "42S02"),
         arguments(named("MultiAzClusterMysql", new MultiAzClusterMysqlDialect()), "42S02"));
@@ -55,10 +59,25 @@ class TopologyQueryUnsupportedTest {
         arguments(named("AuroraMysql", new AuroraMysqlDialect()), "42000"));
   }
 
+  static Stream<Arguments> mysqlDialects() {
+    return Stream.of(
+        arguments(named("AuroraMysql", new AuroraMysqlDialect())),
+        arguments(named("GlobalAuroraMysql", new GlobalAuroraMysqlDialect())),
+        arguments(named("MultiAzClusterMysql", new MultiAzClusterMysqlDialect())));
+  }
+
   @ParameterizedTest(name = "{0} {1}")
   @MethodSource("unsupported")
   void namesTheErrorOfAServerWithoutTopology(final TopologyDialect dialect, final String sqlState) {
     assertTrue(dialect.isTopologyQueryUnsupported(new SQLException("server error", sqlState)));
+  }
+
+  /** MySQL sends 42000 for an unsupported query and for a syntax error, so only the error code tells them apart. */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("mysqlDialects")
+  void tellsAnUnsupportedMysqlQueryFromASyntaxError(final TopologyDialect dialect) {
+    assertTrue(dialect.isTopologyQueryUnsupported(new SQLException("not supported", "42000", 1235)));
+    assertFalse(dialect.isTopologyQueryUnsupported(new SQLException("syntax error", "42000", 1064)));
   }
 
   @ParameterizedTest(name = "{0} {1}")
