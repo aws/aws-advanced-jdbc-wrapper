@@ -351,7 +351,8 @@ public class DialectDetector {
         return false;
       }
     } catch (final SQLException ex) {
-      LOGGER.finest(() -> Messages.get("DialectDetector.topologyProbeFailed", new Object[] {ex.getMessage()}));
+      LOGGER.finest(() -> Messages.get(
+          "DialectDetector.topologyProbeFailed", new Object[] {ex.getSQLState(), ex.getMessage()}));
       final String sqlState = ex.getSQLState();
       return sqlState != null
           && (sqlState.startsWith(SQLSTATE_CLASS_SYNTAX_OR_ACCESS)

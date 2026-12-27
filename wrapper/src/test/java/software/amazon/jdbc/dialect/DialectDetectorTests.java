@@ -251,6 +251,7 @@ public class DialectDetectorTests {
   @MethodSource("topologyUnavailableErrors")
   void testCollectPgTopologyUnavailableIsNotAurora(final String sqlState) throws SQLException {
     stubAuroraPgFingerprint();
+    stubCount(GlobalAuroraPgDialect.REGION_COUNT_QUERY, 1);
     doThrow(new SQLException("topology query failed", sqlState))
         .when(mockStatement).executeQuery(eq(AuroraPgDialect.TOPOLOGY_EXISTS_QUERY));
 
