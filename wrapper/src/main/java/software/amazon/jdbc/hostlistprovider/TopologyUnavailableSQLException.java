@@ -18,7 +18,6 @@ package software.amazon.jdbc.hostlistprovider;
 
 import java.sql.SQLException;
 import org.checkerframework.checker.nullness.qual.Nullable;
-import software.amazon.jdbc.util.SqlState;
 
 /**
  * Thrown when the server rejects the topology query because the function, table or schema the query reads does not
@@ -30,28 +29,23 @@ import software.amazon.jdbc.util.SqlState;
  */
 public class TopologyUnavailableSQLException extends SQLException {
 
-  private final String serverSqlState;
+  private final @Nullable String serverSqlState;
 
   /** Shows the server's own message, SQLState and error code. */
   public TopologyUnavailableSQLException(final SQLException serverError) {
-    super(serverError.getMessage(), getState(serverError), serverError.getErrorCode(), serverError);
-    this.serverSqlState = getState(serverError);
+    super(serverError.getMessage(), serverError.getSQLState(), serverError.getErrorCode(), serverError);
+    this.serverSqlState = serverError.getSQLState();
   }
 
   /** Shows the given message and SQLState, and keeps the server's error as the cause. */
   public TopologyUnavailableSQLException(
       final String reason, final String sqlState, final SQLException serverError) {
     super(reason, sqlState, serverError);
-    this.serverSqlState = getState(serverError);
+    this.serverSqlState = serverError.getSQLState();
   }
 
-  /** The SQLState the server returned for the topology query, or HY000 if it returned none. */
-  public String getServerSqlState() {
+  /** The SQLState the server returned for the topology query. */
+  public @Nullable String getServerSqlState() {
     return this.serverSqlState;
-  }
-
-  private static String getState(final SQLException serverError) {
-    final @Nullable String sqlState = serverError.getSQLState();
-    return sqlState == null || sqlState.isEmpty() ? SqlState.GENERAL_ERROR.getState() : sqlState;
   }
 }

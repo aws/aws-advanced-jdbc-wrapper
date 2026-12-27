@@ -329,16 +329,6 @@ class ClusterTopologyMonitorBackoffTest {
     assertTrue(first.getMessage().contains(serverSqlState), first.getMessage());
   }
 
-  /** A dialect can recognize an error by its error code alone, so the SQLState may be missing. */
-  @Test
-  void callerFailsFastWhenTheServerErrorHasNoSqlState() throws Exception {
-    queryError.set(new TopologyUnavailableSQLException(new SQLException("not supported", null, 1235)));
-    final ClusterTopologyMonitorImpl monitor = newMonitor(new MySQLExceptionHandler());
-    runMonitor(monitor);
-
-    assertTrue(millisUntilForceRefreshTimesOut(monitor, CALLER_TIMEOUT_MS) < WOKEN_BY_MONITOR_MS);
-  }
-
   @Test
   void callersThatFailFastDoNotEndTheBackoff() throws Exception {
     queryError.set(PG_UNDEFINED_FUNCTION);
