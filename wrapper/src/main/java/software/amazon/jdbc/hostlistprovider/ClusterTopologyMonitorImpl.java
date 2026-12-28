@@ -83,6 +83,8 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
   private static final long MAX_BACKOFF_MS = 10000;
   private static final Random random = new Random();
   private static final long STABLE_TOPOLOGIES_DURATION_NANO = TimeUnit.SECONDS.toNanos(15);
+  // In panic mode, retry the initial host after 30s without any reachable node.
+  private static final long INITIAL_HOST_RETRY_DELAY_NANO = TimeUnit.SECONDS.toNanos(30);
 
   protected final AtomicReference<@Nullable HostSpec> writerHostSpec = new AtomicReference<>(null);
   /**
@@ -118,6 +120,8 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
   // map to guard against concluding all reader topologies are stable when not all monitors have booted up yet.
   protected final Map<String, Boolean> completedOneCycle = new ConcurrentHashMap<>();
   protected long stableTopologiesStartNano;
+  // Monitoring thread only: when node monitors started having no reachable node.
+  private long nodesUnreachableSinceNano = 0;
   // When comparing topologies, we don't want to check HostSpec.weight, which is used in HostSpec#equals. We will use
   // this function to compare the other fields.
   protected Function<HostSpec, List<@Nullable Object>> hostSpecExtractor =
@@ -403,6 +407,7 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
             this.nodeThreadConnectionCleanUp();
             this.nodeThreadsWriterHostSpec.set(null);
             this.nodeThreadsLatestTopology.set(null);
+            this.nodesUnreachableSinceNano = 0;
 
             List<HostSpec> hosts = getStoredHosts();
             if (hosts == null) {
@@ -467,6 +472,10 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
 
               continue;
 
+            } else if (this.isInitialHostRetryDue()) {
+              // The stored hosts may no longer exist, so ask the initial host for the topology.
+              this.stopNodeMonitorsForInitialHostRetry();
+              this.openAnyConnectionAndUpdateTopology();
             } else {
               // Update node monitors with the new instances in the topology
               List<HostSpec> hosts = this.nodeThreadsLatestTopology.get();
@@ -650,6 +659,35 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
         this.completedOneCycle.clear();
       }
     }
+  }
+
+  /** Returns true once no node monitor has reached a host for {@link #getInitialHostRetryDelayNano()}. */
+  private boolean isInitialHostRetryDue() {
+    // A configuration error stops the node monitors on purpose, so retrying cannot help.
+    if (!this.readerTopologiesById.isEmpty() || this.fatalError.get() != null || !this.canRetryInitialHost()) {
+      this.nodesUnreachableSinceNano = 0;
+      return false;
+    }
+    final long now = System.nanoTime();
+    if (this.nodesUnreachableSinceNano == 0) {
+      this.nodesUnreachableSinceNano = now;
+      return false;
+    }
+    return now - this.nodesUnreachableSinceNano >= this.getInitialHostRetryDelayNano();
+  }
+
+  private void stopNodeMonitorsForInitialHostRetry() {
+    LOGGER.finest(() -> Messages.get(
+        "ClusterTopologyMonitorImpl.retryingInitialHost",
+        new Object[] {TimeUnit.NANOSECONDS.toMillis(this.getInitialHostRetryDelayNano()),
+            this.initialHostSpec.getHost()}));
+    this.nodeThreadsStop.set(true);
+    this.closeNodeMonitors();
+    this.nodeThreadConnectionCleanUp();
+    this.submittedNodes.clear();
+    this.stableTopologiesStartNano = 0;
+    this.readerTopologiesById.clear();
+    this.completedOneCycle.clear();
   }
 
   protected void reset() {
@@ -1276,6 +1314,15 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
       backoff = Math.min(backoff, MAX_BACKOFF_MS);
       return Math.round(backoff * (0.5 + random.nextDouble() * 0.5));
     }
+  }
+
+  long getInitialHostRetryDelayNano() {
+    return INITIAL_HOST_RETRY_DELAY_NANO;
+  }
+
+  /** Returns whether panic mode may go back to the initial host when no node monitor can connect. */
+  boolean canRetryInitialHost() {
+    return true;
   }
 
   protected long getStableTopologiesDurationNano() {
