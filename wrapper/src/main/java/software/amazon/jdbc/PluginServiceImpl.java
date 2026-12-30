@@ -24,10 +24,8 @@ import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Properties;
-import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.logging.Logger;
@@ -39,13 +37,10 @@ import software.amazon.jdbc.dialect.Dialect;
 import software.amazon.jdbc.dialect.DialectManager;
 import software.amazon.jdbc.dialect.DialectProvider;
 import software.amazon.jdbc.dialect.HostListProviderSupplier;
-import software.amazon.jdbc.exceptions.ExceptionHandler;
 import software.amazon.jdbc.exceptions.ExceptionManager;
 import software.amazon.jdbc.hostavailability.HostAvailability;
-import software.amazon.jdbc.hostavailability.HostAvailabilityStrategyFactory;
 import software.amazon.jdbc.hostlistprovider.HostListProvider;
 import software.amazon.jdbc.hostlistprovider.HostListProviderService;
-import software.amazon.jdbc.hostlistprovider.StaticHostListProvider;
 import software.amazon.jdbc.plugin.TrackedConnectionList;
 import software.amazon.jdbc.profile.ConfigurationProfile;
 import software.amazon.jdbc.states.SessionStateService;
@@ -53,7 +48,6 @@ import software.amazon.jdbc.states.SessionStateServiceImpl;
 import software.amazon.jdbc.targetdriverdialect.TargetDriverDialect;
 import software.amazon.jdbc.util.ConnectionUrlParser;
 import software.amazon.jdbc.util.FullServicesContainer;
-import software.amazon.jdbc.util.HostIdCacheService;
 import software.amazon.jdbc.util.LogUtils;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.Pair;
@@ -63,38 +57,21 @@ import software.amazon.jdbc.util.SqlExceptionFactory;
 import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.Utils;
 import software.amazon.jdbc.util.storage.CacheMap;
-import software.amazon.jdbc.util.telemetry.TelemetryFactory;
 
-public class PluginServiceImpl implements PluginService, CanReleaseResources,
+public class PluginServiceImpl extends AbstractPluginService implements PluginService, CanReleaseResources,
     HostListProviderService, PluginManagerService, Wrapper {
 
   private static final Logger LOGGER = Logger.getLogger(PluginServiceImpl.class.getName());
   protected static final long DEFAULT_HOST_AVAILABILITY_CACHE_EXPIRE_NANO = TimeUnit.MINUTES.toNanos(5);
-  protected static final int DEFAULT_TOPOLOGY_QUERY_TIMEOUT_MS = 5000;
 
   protected static final CacheMap<String, HostAvailability> hostAvailabilityExpiringCache = new CacheMap<>();
 
-  protected final FullServicesContainer servicesContainer;
-  protected final ConnectionPluginManager pluginManager;
-  private final Properties props;
-  private final String originalUrl;
-  private final String driverProtocol;
-  protected volatile HostListProvider hostListProvider;
-  protected List<HostSpec> allHosts = new ArrayList<>();
   protected Connection currentConnection;
   protected @Nullable HostSpec currentHostSpec;
-  protected HostSpec initialConnectionHostSpec;
   protected @Nullable HostSpec routedHostSpec;
-  private boolean isInTransaction;
   private volatile boolean isXaTransactionActive;
   private boolean isDialectConfirmed;
-  private final ExceptionManager exceptionManager;
-  protected final @Nullable ExceptionHandler exceptionHandler;
   protected final DialectProvider dialectProvider;
-  protected Dialect dialect;
-  protected TargetDriverDialect targetDriverDialect;
-  protected final @Nullable ConfigurationProfile configurationProfile;
-  protected final ConnectionProviderManager connectionProviderManager;
 
   protected final SessionStateService sessionStateService;
 
@@ -158,26 +135,20 @@ public class PluginServiceImpl implements PluginService, CanReleaseResources,
       final @NonNull TargetDriverDialect targetDriverDialect,
       final @Nullable ConfigurationProfile configurationProfile,
       final @Nullable SessionStateService sessionStateService) throws SQLException {
-    this.servicesContainer = servicesContainer;
-    this.pluginManager = servicesContainer.getConnectionPluginManager();
-    this.props = props;
-    this.originalUrl = originalUrl;
-    this.driverProtocol = targetDriverProtocol;
-    this.configurationProfile = configurationProfile;
-    this.exceptionManager = exceptionManager;
+    super(
+        servicesContainer,
+        exceptionManager,
+        props,
+        originalUrl,
+        targetDriverProtocol,
+        targetDriverDialect,
+        configurationProfile,
+        hostAvailabilityExpiringCache);
     this.dialectProvider = dialectProvider != null ? dialectProvider : new DialectManager(this);
-    this.targetDriverDialect = targetDriverDialect;
-    this.connectionProviderManager = new ConnectionProviderManager(
-        this.pluginManager.getDefaultConnProvider(),
-        this.pluginManager.getEffectiveConnProvider());
 
     this.sessionStateService = sessionStateService != null
         ? sessionStateService
         : new SessionStateServiceImpl(this, this.props);
-
-    this.exceptionHandler = this.configurationProfile != null && this.configurationProfile.getExceptionHandler() != null
-        ? this.configurationProfile.getExceptionHandler()
-        : null;
 
     final Dialect profileDialect =
         this.configurationProfile != null ? this.configurationProfile.getDialect() : null;
@@ -230,20 +201,6 @@ public class PluginServiceImpl implements PluginService, CanReleaseResources,
     return this.currentHostSpec;
   }
 
-  public void setInitialConnectionHostSpec(final @NonNull HostSpec initialConnectionHostSpec) {
-    this.initialConnectionHostSpec = initialConnectionHostSpec;
-  }
-
-  @Override
-  public HostSpec getInitialConnectionHostSpec() {
-    return this.initialConnectionHostSpec;
-  }
-
-  @Override
-  public String getOriginalUrl() {
-    return this.originalUrl;
-  }
-
   @Override
   public boolean acceptsStrategy(@Nullable HostRole role, String strategy) throws SQLException {
     return this.pluginManager.acceptsStrategy(role, strategy);
@@ -258,29 +215,6 @@ public class PluginServiceImpl implements PluginService, CanReleaseResources,
   public HostSpec getHostSpecByStrategy(List<HostSpec> hosts, @Nullable HostRole role, String strategy)
       throws SQLException {
     return this.pluginManager.getHostSpecByStrategy(hosts, role, strategy);
-  }
-
-  @Override
-  public HostRole getHostRole(Connection conn) throws SQLException {
-    return this.dialect.getHostRole(conn);
-  }
-
-  @Override
-  public ConnectionProvider getDefaultConnectionProvider() {
-    return this.connectionProviderManager.getDefaultProvider();
-  }
-
-  @Deprecated
-  @SuppressWarnings("deprecation")
-  public boolean isPooledConnectionProvider(HostSpec host, Properties props) {
-    final ConnectionProvider connectionProvider =
-        this.connectionProviderManager.getConnectionProvider(this.driverProtocol, host, props);
-    return (connectionProvider instanceof PooledConnectionProvider);
-  }
-
-  @Override
-  public String getDriverProtocol() {
-    return this.driverProtocol;
   }
 
   @Override
@@ -445,81 +379,6 @@ public class PluginServiceImpl implements PluginService, CanReleaseResources,
     return changes;
   }
 
-  protected EnumSet<NodeChangeOptions> compare(
-      final @NonNull HostSpec hostSpecA,
-      final @NonNull HostSpec hostSpecB) {
-
-    final EnumSet<NodeChangeOptions> changes = EnumSet.noneOf(NodeChangeOptions.class);
-
-    if (!hostSpecA.getHost().equals(hostSpecB.getHost())
-        || hostSpecA.getPort() != hostSpecB.getPort()) {
-      changes.add(NodeChangeOptions.HOSTNAME);
-    }
-
-    if (hostSpecA.getRole() != hostSpecB.getRole()) {
-      if (hostSpecB.getRole() == HostRole.WRITER) {
-        changes.add(NodeChangeOptions.PROMOTED_TO_WRITER);
-      } else if (hostSpecB.getRole() == HostRole.READER) {
-        changes.add(NodeChangeOptions.PROMOTED_TO_READER);
-      }
-    }
-
-    if (hostSpecA.getAvailability() != hostSpecB.getAvailability()) {
-      if (hostSpecB.getAvailability() == HostAvailability.AVAILABLE) {
-        changes.add(NodeChangeOptions.WENT_UP);
-      } else if (hostSpecB.getAvailability() == HostAvailability.NOT_AVAILABLE) {
-        changes.add(NodeChangeOptions.WENT_DOWN);
-      }
-    }
-
-    if (!changes.isEmpty()) {
-      changes.add(NodeChangeOptions.NODE_CHANGED);
-    }
-
-    return changes;
-  }
-
-  @Override
-  public List<HostSpec> getAllHosts() {
-    return this.allHosts;
-  }
-
-  @Override
-  public List<HostSpec> getHosts() {
-    AllowedAndBlockedHosts hostPermissions = this.servicesContainer.getStorageService()
-        .get(AllowedAndBlockedHosts.class, this.initialConnectionHostSpec.getUrl());
-    if (hostPermissions == null) {
-      return this.allHosts;
-    }
-
-    List<HostSpec> hosts = this.allHosts;
-    Set<String> allowedHostIds = hostPermissions.getAllowedHostIds();
-    Set<String> blockedHostIds = hostPermissions.getBlockedHostIds();
-    HostRole requiredRole = hostPermissions.getRequiredRole();
-
-    if (!Utils.isNullOrEmpty(allowedHostIds)) {
-      hosts = hosts.stream()
-          .filter((hostSpec -> {
-            final String hostId = hostSpec.getHostId();
-            return hostId != null && allowedHostIds.contains(hostId);
-          }))
-          .filter(hostSpec -> requiredRole == null || requiredRole == hostSpec.getRole())
-          .collect(Collectors.toList());
-    }
-
-    if (!Utils.isNullOrEmpty(blockedHostIds)) {
-      hosts = hosts.stream()
-          .filter((hostSpec -> {
-            final String hostId = hostSpec.getHostId();
-            return hostId == null || !blockedHostIds.contains(hostId);
-          }))
-          .filter(hostSpec -> requiredRole == null || requiredRole == hostSpec.getRole())
-          .collect(Collectors.toList());
-    }
-
-    return hosts;
-  }
-
   @Override
   public void setAvailability(final @NonNull HostSpec hostSpec, final @NonNull HostAvailability availability) {
 
@@ -572,11 +431,6 @@ public class PluginServiceImpl implements PluginService, CanReleaseResources,
   }
 
   @Override
-  public void setInTransaction(final boolean inTransaction) {
-    this.isInTransaction = inTransaction;
-  }
-
-  @Override
   public boolean isXaTransactionActive() {
     return this.isXaTransactionActive;
   }
@@ -589,25 +443,6 @@ public class PluginServiceImpl implements PluginService, CanReleaseResources,
   @Override
   public boolean isDialectConfirmed() {
     return this.isDialectConfirmed;
-  }
-
-  @Override
-  public HostListProvider getHostListProvider() {
-    return this.hostListProvider;
-  }
-
-  @Override
-  public void refreshHostList() throws SQLException {
-    final List<HostSpec> updatedHostList = this.getHostListProvider().refresh();
-    if (!Objects.equals(updatedHostList, this.allHosts)) {
-      updateHostAvailability(updatedHostList);
-      setNodeList(this.allHosts, updatedHostList);
-    }
-  }
-
-  @Override
-  public void forceRefreshHostList() throws SQLException {
-    this.forceRefreshHostList(false, DEFAULT_TOPOLOGY_QUERY_TIMEOUT_MS);
   }
 
   @Override
@@ -629,61 +464,6 @@ public class PluginServiceImpl implements PluginService, CanReleaseResources,
     return false;
   }
 
-  void setNodeList(final @Nullable List<HostSpec> oldHosts,
-      final @Nullable List<HostSpec> newHosts) {
-
-    final Map<String, HostSpec> oldHostMap = oldHosts == null
-        ? new HashMap<>()
-        : oldHosts.stream().collect(Collectors.toMap(HostSpec::getUrl, (value) -> value));
-
-    final Map<String, HostSpec> newHostMap = newHosts == null
-        ? new HashMap<>()
-        : newHosts.stream().collect(Collectors.toMap(HostSpec::getUrl, (value) -> value));
-
-    final Map<String, EnumSet<NodeChangeOptions>> changes = new HashMap<>();
-
-    for (final Entry<String, HostSpec> entry : oldHostMap.entrySet()) {
-      final HostSpec correspondingNewHost = newHostMap.get(entry.getKey());
-      if (correspondingNewHost == null) {
-        // host deleted
-        changes.put(entry.getKey(), EnumSet.of(NodeChangeOptions.NODE_DELETED));
-      } else {
-        // host maybe changed
-        final EnumSet<NodeChangeOptions> hostChanges = compare(entry.getValue(), correspondingNewHost);
-        if (!hostChanges.isEmpty()) {
-          changes.put(entry.getKey(), hostChanges);
-        }
-      }
-    }
-
-    for (final Entry<String, HostSpec> entry : newHostMap.entrySet()) {
-      if (!oldHostMap.containsKey(entry.getKey())) {
-        // host added
-        changes.put(entry.getKey(), EnumSet.of(NodeChangeOptions.NODE_ADDED));
-      }
-    }
-
-    // Always publish the new host list, even when no structural change was detected. Measured host
-    // details such as weight, CPU utilization and replication lag are carried by freshly created
-    // HostSpec objects and are not considered by compare(), so keeping the previous list would make
-    // getHosts() report those details indefinitely on a cluster with a stable membership.
-    this.allHosts = newHosts != null ? newHosts : new ArrayList<>();
-
-    if (!changes.isEmpty()) {
-      this.pluginManager.notifyNodeListChanged(changes);
-    }
-  }
-
-  @Override
-  public boolean isStaticHostListProvider() {
-    return this.getHostListProvider() instanceof StaticHostListProvider;
-  }
-
-  @Override
-  public void setHostListProvider(final HostListProvider hostListProvider) {
-    this.hostListProvider = hostListProvider;
-  }
-
   @Override
   public Connection connect(final HostSpec hostSpec, final Properties props) throws SQLException {
     return this.connect(hostSpec, props, null);
@@ -702,28 +482,11 @@ public class PluginServiceImpl implements PluginService, CanReleaseResources,
   @Override
   public Connection forceConnect(
       final HostSpec hostSpec,
-      final Properties props)
-      throws SQLException {
-    return this.forceConnect(hostSpec, props, null);
-  }
-
-  @Override
-  public Connection forceConnect(
-      final HostSpec hostSpec,
       final Properties props,
       final @Nullable ConnectionPlugin pluginToSkip)
       throws SQLException {
     return this.pluginManager.forceConnect(
         this.driverProtocol, hostSpec, props, this.currentConnection == null, pluginToSkip);
-  }
-
-  private void updateHostAvailability(final List<HostSpec> hosts) {
-    for (final HostSpec host : hosts) {
-      final HostAvailability availability = hostAvailabilityExpiringCache.get(host.getUrl());
-      if (availability != null) {
-        host.setAvailability(availability);
-      }
-    }
   }
 
   @Override
@@ -744,64 +507,6 @@ public class PluginServiceImpl implements PluginService, CanReleaseResources,
     }
   }
 
-  @Override
-  public boolean isNetworkException(final Throwable throwable, @Nullable TargetDriverDialect targetDriverDialect) {
-    if (this.exceptionHandler != null) {
-      return this.exceptionHandler.isNetworkException(throwable, targetDriverDialect);
-    }
-    return this.exceptionManager.isNetworkException(this.dialect, throwable, targetDriverDialect);
-  }
-
-  @Override
-  public boolean isNetworkException(final @Nullable String sqlState) {
-    if (this.exceptionHandler != null) {
-      return this.exceptionHandler.isNetworkException(sqlState);
-    }
-    return this.exceptionManager.isNetworkException(this.dialect, sqlState);
-  }
-
-  @Override
-  public boolean isLoginException(final Throwable throwable, @Nullable TargetDriverDialect targetDriverDialect) {
-    if (this.exceptionHandler != null) {
-      return this.exceptionHandler.isLoginException(throwable, targetDriverDialect);
-    }
-    return this.exceptionManager.isLoginException(this.dialect, throwable, targetDriverDialect);
-  }
-
-  @Override
-  public boolean isLoginException(final @Nullable String sqlState) {
-    if (this.exceptionHandler != null) {
-      return this.exceptionHandler.isLoginException(sqlState);
-    }
-    return this.exceptionManager.isLoginException(this.dialect, sqlState);
-  }
-
-  @Override
-  public boolean isReadOnlyConnectionException(@Nullable String sqlState, @Nullable Integer errorCode) {
-    if (this.exceptionHandler != null) {
-      return this.exceptionHandler.isReadOnlyConnectionException(sqlState, errorCode);
-    }
-    return this.exceptionManager.isReadOnlyConnectionException(this.dialect, sqlState, errorCode);
-  }
-
-  @Override
-  public boolean isReadOnlyConnectionException(Throwable throwable, @Nullable TargetDriverDialect targetDriverDialect) {
-    if (this.exceptionHandler != null) {
-      return this.exceptionHandler.isReadOnlyConnectionException(throwable, targetDriverDialect);
-    }
-    return this.exceptionManager.isReadOnlyConnectionException(this.dialect, throwable, targetDriverDialect);
-  }
-
-  @Override
-  public Dialect getDialect() {
-    return this.dialect;
-  }
-
-  @Override
-  public TargetDriverDialect getTargetDriverDialect() {
-    return this.targetDriverDialect;
-  }
-
   public void updateDialect(final @NonNull Connection connection) throws SQLException {
     final Dialect originalDialect = this.dialect;
     this.dialect = this.dialectProvider.getDialect(
@@ -820,17 +525,6 @@ public class PluginServiceImpl implements PluginService, CanReleaseResources,
     final HostListProviderSupplier supplier = this.dialect.getHostListProviderSupplier();
     this.setHostListProvider(supplier.getProvider(this.props, this.originalUrl, this.servicesContainer));
     this.refreshHostList();
-  }
-
-  @Override
-  public @Nullable HostSpec identifyConnection(Connection connection, final @NonNull HostSpec connectionHostSpec)
-      throws SQLException {
-
-    final HostIdCacheService hostIdCacheService = this.servicesContainer.getHostIdCacheService();
-    if (hostIdCacheService == null) {
-      return this.identifyConnection(connection);
-    }
-    return hostIdCacheService.identifyConnection(connection, connectionHostSpec, this);
   }
 
   @Override
@@ -868,24 +562,6 @@ public class PluginServiceImpl implements PluginService, CanReleaseResources,
   }
 
   @Override
-  public HostSpecBuilder getHostSpecBuilder() {
-    return new HostSpecBuilder(new HostAvailabilityStrategyFactory().create(this.props));
-  }
-
-  @Override
-  public Properties getProperties() {
-    return this.props;
-  }
-
-  public TelemetryFactory getTelemetryFactory() {
-    return this.pluginManager.getTelemetryFactory();
-  }
-
-  public String getTargetName() {
-    return this.pluginManager.getDefaultConnProvider().getTargetName();
-  }
-
-  @Override
   public @NonNull SessionStateService getSessionStateService() {
     return this.sessionStateService;
   }
@@ -895,35 +571,13 @@ public class PluginServiceImpl implements PluginService, CanReleaseResources,
     return this.callContext;
   }
 
-  public <T> @Nullable T getPlugin(final Class<T> pluginClazz) {
-    for (ConnectionPlugin p : this.pluginManager.plugins) {
-      if (pluginClazz.isAssignableFrom(p.getClass())) {
-        return pluginClazz.cast(p);
-      }
-    }
-    return null;
-  }
-
   public static void clearCache() {
     hostAvailabilityExpiringCache.clear();
-  }
-
-  public boolean isPluginInUse(final Class<? extends ConnectionPlugin> pluginClazz) {
-    try {
-      return this.pluginManager.isWrapperFor(pluginClazz);
-    } catch (SQLException e) {
-      return false;
-    }
   }
 
   @Override
   public @Nullable Boolean isPooledConnection() {
     return this.pooledConnection;
-  }
-
-  @Override
-  public boolean evictConnection(final Connection connection) {
-    return this.connectionProviderManager.evictConnection(connection);
   }
 
   @Override
@@ -958,15 +612,6 @@ public class PluginServiceImpl implements PluginService, CanReleaseResources,
     }
 
     return this.pluginManager.unwrap(iface);
-  }
-
-  @Override
-  public boolean isWrapperFor(Class<?> iface) throws SQLException {
-    if (iface == PluginService.class) {
-      return true;
-    }
-
-    return this.pluginManager.isWrapperFor(iface);
   }
 
   // Checker Framework: snapshot values are intentionally nullable, but the
