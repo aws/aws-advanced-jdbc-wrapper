@@ -19,6 +19,7 @@ package software.amazon.jdbc.util;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -31,11 +32,13 @@ import static org.mockito.Mockito.when;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -55,6 +58,10 @@ class RetryUtilTest {
 
   private static final HostSpec READER = new HostSpecBuilder(new SimpleHostAvailabilityStrategy())
       .host("instance-2.xyz.us-east-2.rds.amazonaws.com").port(3306).role(HostRole.READER).build();
+  private static final HostSpec WRITER_1 = new HostSpecBuilder(new SimpleHostAvailabilityStrategy())
+      .host("instance-1.xyz.us-east-2.rds.amazonaws.com").port(3306).role(HostRole.WRITER).build();
+  private static final HostSpec WRITER_3 = new HostSpecBuilder(new SimpleHostAvailabilityStrategy())
+      .host("instance-3.xyz.us-east-2.rds.amazonaws.com").port(3306).role(HostRole.WRITER).build();
 
   private PluginService pluginService;
   private Connection connection;
@@ -160,5 +167,33 @@ class RetryUtilTest {
     assertNotNull(results);
     assertEquals(this.connection, results.getConnection());
     verify(this.connection, never()).close();
+  }
+
+  @Test
+  void testGetWriterConnectionConnectsToTheFirstWriter() throws Exception {
+    final List<HostSpec> topology = Arrays.asList(READER, WRITER_1, WRITER_3);
+    when(this.pluginService.getAllHosts()).thenReturn(topology);
+    // The selected writer must also be in the allowed host list.
+    when(this.pluginService.getHosts()).thenReturn(topology);
+
+    final RetryUtil.Results results = new RetryUtil().getWriterConnection(
+        this.pluginService, new Properties(), mock(ConnectionPlugin.class), false, inOneSecond(), null);
+
+    assertNotNull(results);
+    assertEquals(WRITER_1.getHostAndPort(), results.getHostSpec().getHostAndPort());
+  }
+
+  @Test
+  void testGetWriterConnectionWithoutWriterTimesOut() throws Exception {
+    final List<HostSpec> topology = Collections.singletonList(READER);
+    when(this.pluginService.getAllHosts()).thenReturn(topology);
+    when(this.pluginService.getHosts()).thenReturn(topology);
+
+    // Deadline already passed: one round runs, then the retry gives up.
+    assertThrows(TimeoutException.class, () -> new RetryUtil().getWriterConnection(
+        this.pluginService, new Properties(), mock(ConnectionPlugin.class), false,
+        System.nanoTime(), null));
+    verify(this.pluginService, never())
+        .connect(any(HostSpec.class), any(Properties.class), any(ConnectionPlugin.class));
   }
 }

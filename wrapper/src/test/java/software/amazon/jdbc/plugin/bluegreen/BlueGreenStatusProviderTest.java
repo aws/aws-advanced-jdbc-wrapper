@@ -33,9 +33,11 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Properties;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -46,6 +48,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import software.amazon.jdbc.HostRole;
+import software.amazon.jdbc.HostSpec;
 import software.amazon.jdbc.HostSpecBuilder;
 import software.amazon.jdbc.PluginService;
 import software.amazon.jdbc.dialect.Dialect;
@@ -109,17 +113,26 @@ class BlueGreenStatusProviderTest {
     return BlueGreenConnectionPlugin.provider.isEmpty();
   }
 
+  private static HostSpec host(final String name, final HostRole role) {
+    return new HostSpecBuilder(new SimpleHostAvailabilityStrategy()).host(name).port(5432).role(role).build();
+  }
+
   private BlueGreenInterimStatus interimStatus(final BlueGreenPhase phase) {
     return interimStatus(phase, false);
   }
 
   private BlueGreenInterimStatus interimStatus(
       final BlueGreenPhase phase, final boolean endpointUnreachable) {
+    return interimStatus(phase, new ArrayList<>(), endpointUnreachable);
+  }
+
+  private BlueGreenInterimStatus interimStatus(
+      final BlueGreenPhase phase, final List<HostSpec> startTopology, final boolean endpointUnreachable) {
     return new BlueGreenInterimStatus(
         phase,
         "1.0",
         5432,
-        new ArrayList<>(),
+        startTopology,
         new ArrayList<>(),
         new HashMap<>(),
         new HashMap<>(),
@@ -367,6 +380,27 @@ class BlueGreenStatusProviderTest {
     // No Blue/Green capable dialect means no monitors, so the provider stays in its initial state.
     assertEquals(BlueGreenPhase.NOT_CREATED, provider.latestStatusPhase);
     assertEquals(Collections.emptyMap(), provider.correspondingNodes);
+  }
+
+  @Test
+  void getWriterHostReturnsTheFirstWriterOfTheStartTopology() {
+    final BlueGreenStatusProvider provider = newProvider();
+    final HostSpec reader = host("reader", HostRole.READER);
+    final HostSpec firstWriter = host("writer-1", HostRole.WRITER);
+    final HostSpec secondWriter = host("writer-2", HostRole.WRITER);
+    provider.interimStatuses[BlueGreenRole.SOURCE.getValue()] =
+        interimStatus(BlueGreenPhase.CREATED, Arrays.asList(reader, firstWriter, secondWriter), false);
+
+    assertSame(firstWriter, provider.getWriterHost(BlueGreenRole.SOURCE));
+  }
+
+  @Test
+  void getWriterHostReturnsNullWithoutWriter() {
+    final BlueGreenStatusProvider provider = newProvider();
+    provider.interimStatuses[BlueGreenRole.SOURCE.getValue()] = interimStatus(
+        BlueGreenPhase.CREATED, Collections.singletonList(host("reader", HostRole.READER)), false);
+
+    assertNull(provider.getWriterHost(BlueGreenRole.SOURCE));
   }
 
   // ---------------------------------------------------------------------------------------------

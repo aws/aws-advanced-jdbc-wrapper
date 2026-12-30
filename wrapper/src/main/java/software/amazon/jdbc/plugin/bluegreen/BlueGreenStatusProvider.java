@@ -622,10 +622,7 @@ public class BlueGreenStatusProvider {
       return null;
     }
 
-    return interimStatus.startTopology.stream()
-        .filter(x -> x.getRole() == HostRole.WRITER)
-        .findFirst()
-        .orElse(null);
+    return Utils.getWriter(interimStatus.startTopology);
   }
 
   protected @Nullable List<HostSpec> getReaderHosts(final BlueGreenRole role) {

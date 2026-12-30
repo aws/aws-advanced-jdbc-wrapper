@@ -84,10 +84,7 @@ public class RetryUtil {
         () -> {
           final List<HostSpec> updatedHosts = pluginService.getAllHosts();
 
-          final HostSpec writerCandidate = updatedHosts.stream()
-              .filter(x -> x.getRole() == HostRole.WRITER)
-              .findFirst()
-              .orElse(null);
+          final HostSpec writerCandidate = Utils.getWriter(updatedHosts);
 
           if (writerCandidate == null) {
             LOGGER.finest(() -> LogUtils.logTopology(updatedHosts, Messages.get("RetryUtil.noWriterHost")));
