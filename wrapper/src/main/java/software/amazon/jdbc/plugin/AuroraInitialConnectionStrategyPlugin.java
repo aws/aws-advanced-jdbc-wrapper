@@ -38,6 +38,7 @@ import software.amazon.jdbc.JdbcCallable;
 import software.amazon.jdbc.PluginService;
 import software.amazon.jdbc.PropertyDefinition;
 import software.amazon.jdbc.hostavailability.HostAvailability;
+import software.amazon.jdbc.hostlistprovider.HostListProvider;
 import software.amazon.jdbc.hostlistprovider.HostListProviderService;
 import software.amazon.jdbc.util.AccessibleRegions;
 import software.amazon.jdbc.util.FullServicesContainer;
@@ -282,7 +283,13 @@ public class AuroraInitialConnectionStrategyPlugin extends AbstractConnectionPlu
           // We will try again, unless a reader was requested but the cluster has no readers, which is a special case.
           this.pluginService.forceRefreshHostList();
           List<HostSpec> allHosts = this.pluginService.getAllHosts();
-          if (roleToVerify == HostRole.READER && !Utils.isNullOrEmpty(allHosts) && !this.hasReaders(allHosts)) {
+          final HostSpec placeholderHost = urlType == RdsUrlType.RDS_READER_CLUSTER ? originalConnectHost : null;
+          if (roleToVerify == HostRole.READER && !Utils.isNullOrEmpty(allHosts)) {
+            allHosts = this.resolvePlaceholderTopology(allHosts, placeholderHost, candidateConn);
+          }
+          if (roleToVerify == HostRole.READER
+              && !Utils.isNullOrEmpty(allHosts)
+              && !this.hasReaders(allHosts, placeholderHost)) {
             // A reader was requested but the cluster has no readers.
             // Simulate the reader cluster endpoint logic and return the current (writer) connection.
             if (RoleVerificationSetting.READER.name().equals(this.verifyRolePropValue)) {
@@ -747,8 +754,16 @@ public class AuroraInitialConnectionStrategyPlugin extends AbstractConnectionPlu
   }
 
   protected boolean hasReaders(@NonNull List<HostSpec> hosts) {
+    return this.hasReaders(hosts, null);
+  }
+
+  protected boolean hasReaders(@NonNull List<HostSpec> hosts, final @Nullable HostSpec placeholderHost) {
     for (HostSpec hostSpec : hosts) {
       if (hostSpec.getRole() == HostRole.WRITER) {
+        continue;
+      }
+
+      if (placeholderHost != null && hostSpec.getHost().equalsIgnoreCase(placeholderHost.getHost())) {
         continue;
       }
 
@@ -758,6 +773,23 @@ public class AuroraInitialConnectionStrategyPlugin extends AbstractConnectionPlu
 
     // Went through all hosts but no readers were found.
     return false;
+  }
+
+  private List<HostSpec> resolvePlaceholderTopology(
+      final List<HostSpec> hosts, final @Nullable HostSpec placeholderHost, final Connection conn) {
+    if (placeholderHost == null
+        || !hosts.stream().allMatch(host -> host.getHost().equalsIgnoreCase(placeholderHost.getHost()))) {
+      return hosts;
+    }
+
+    try {
+      final HostListProvider hostListProvider = this.pluginService.getHostListProvider();
+      final List<HostSpec> liveHosts =
+          hostListProvider == null ? null : hostListProvider.getCurrentTopology(conn, placeholderHost);
+      return Utils.isNullOrEmpty(liveHosts) ? hosts : liveHosts;
+    } catch (SQLException ex) {
+      return hosts;
+    }
   }
 
   protected enum InstanceSubstitutionStrategy {
