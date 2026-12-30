@@ -8,7 +8,8 @@ The plugin is available since version 2.4.0.
 
 The Failover Plugin performs a failover process for each DB connection. Each failover process is triggered independently and is unrelated to failover processes in other connections. While such independence between failover processes has some benefits, it also leads to additional resources like extra threads. If dozens of DB connections are failing over at the same time, it may cause significant load on a client environment.
 
-<div style="text-align:center"><img src="../../images/failover1.jpg" /></div>
+![Each connection that detects an error fetches the topology itself through RdsHostListProvider until it finds the new writer](../../images/failover2-no-monitor.svg#gh-light-mode-only)
+![Each connection that detects an error fetches the topology itself through RdsHostListProvider until it finds the new writer](../../images/failover2-no-monitor-dark.svg#gh-dark-mode-only)
 <i>Picture 1. Each connection triggers its own failover process to detect a new writer.</i>
 <br><br>
 
@@ -16,7 +17,8 @@ If a connection needs to get the latest topology, it calls `RdsHostListProvider`
 
 The Failover Plugin v2 uses an optimized approach where the process of detecting and confirming a cluster topology is delegated to a central topology monitoring component that runs in a separate thread. When the topology is confirmed and a new writer is detected, each waiting connection can resume and reconnect to a required node. This design helps minimize resources required for failover processing and scales better compared to the Failover Plugin.
 
-<div style="text-align:center"><img src="../../images/failover2.jpg" /></div>
+![Connections that detect an error ask the cluster topology monitor for the new writer and wait. The monitor detects the writer once, notifies both connections, then monitors at a high rate](../../images/failover2-topology-monitor.svg#gh-light-mode-only)
+![Connections that detect an error ask the cluster topology monitor for the new writer and wait. The monitor detects the writer once, notifies both connections, then monitors at a high rate](../../images/failover2-topology-monitor-dark.svg#gh-dark-mode-only)
 <i>Picture 2. Connections call ClusterTopologyMonitor, which is responsible for detecting the new writer. While waiting for ClusterTopologyMonitor, connection threads suspend.</i>
 <br><br>
 
@@ -24,7 +26,8 @@ If two connections encounter communication issues with their internal (physical)
 
 The topology monitoring component mentioned above (`ClusterTopologyMonitor`) updates topology periodically. Usually it uses a connection to a writer node to fetch a cluster topology. Using a connection to a writer node allows to get topology from the first hand without a risk of getting stale data as in case of fetching it from a reader. In some exceptional cases the monitoring component may (temporarily) use a reader connection to fetch a topology however it switch back to a writer node as soon as possible.
 
-<div style="text-align:center"><img src="../../images/failover2_panic.jpg" /></div>
+![The cluster topology monitor connects to every instance in parallel and asks each whether it is the writer. A reader reports new instances, and the new writer reports the confirmed topology](../../images/failover2-panic-mode.svg#gh-light-mode-only)
+![The cluster topology monitor connects to every instance in parallel and asks each whether it is the writer. A reader reports new instances, and the new writer reports the confirmed topology](../../images/failover2-panic-mode-dark.svg#gh-dark-mode-only)
 <i>Picture 3. ClusterTopologyMonitor detects a new writer by establishing connections to nodes in separate threads.</i> 
 <br><br>
 

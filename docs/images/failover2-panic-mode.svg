@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 960 368" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="failover2-panic-mode-title failover2-panic-mode-desc" id="failover2-panic-mode-root">
+<title id="failover2-panic-mode-title">Topology monitor finding the new writer</title>
+<desc id="failover2-panic-mode-desc">The cluster topology monitor connects to every instance in parallel and asks each whether it is the writer. A reader reports new instances, and the new writer reports the confirmed topology.</desc>
+<defs>
+      <style>#failover2-panic-mode-root { --color-paper: #f5f5f5; --color-ink: #2d3142; --color-muted: #4f5d75; --color-accent: #bf4520;
+  --font-sans: 'Geist', system-ui, sans-serif; --font-mono: 'Geist Mono', ui-monospace, monospace; }
+      #failover2-panic-mode-root { font-family: var(--font-sans); color: var(--color-ink); }
+      #failover2-panic-mode-root .diagram-container { width: 100%; overflow-x: auto; }
+      @media print {
+#failover2-panic-mode-root .diagram-container { overflow-x: visible; }
+}</style>
+<marker id="failover2-panic-mode-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+<marker id="failover2-panic-mode-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bf4520"/></marker>
+<marker id="failover2-panic-mode-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+</defs>
+<rect width="100%" height="100%" fill="#f5f5f5"/>
+<line x1="216" y1="68" x2="928" y2="68" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.2"/>
+<line x1="216" y1="148" x2="928" y2="148" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.2"/>
+<line x1="216" y1="228" x2="928" y2="228" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.2"/>
+<path d="M 592,148 L 592,288" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#failover2-panic-mode-arrow)"/>
+<path d="M 864,68 L 864,288" fill="none" stroke="#bf4520" stroke-width="1.2" marker-end="url(#failover2-panic-mode-arrow-accent)"/>
+<rect x="608" y="262" width="80" height="12" rx="2" fill="#f5f5f5"/><text x="648" y="271" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">NEW INSTANCES</text>
+<rect x="216" y="40" width="432" height="28" rx="3" fill="#2d3142" fill-opacity="0.05" stroke="#4f5d75" stroke-opacity="0.6" stroke-width="1"/><text x="432" y="57" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">connecting</text>
+<rect x="664" y="40" width="120" height="28" rx="3" fill="#bf4520" fill-opacity="0.08" stroke="#bf4520" stroke-width="1"/><text x="724" y="57" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">am I writer? yes</text>
+<rect x="800" y="40" width="80" height="28" rx="3" fill="#ffffff" stroke="#2d3142" stroke-width="1"/><text x="840" y="57" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">topology</text>
+<rect x="216" y="120" width="96" height="28" rx="3" fill="#2d3142" fill-opacity="0.05" stroke="#4f5d75" stroke-opacity="0.6" stroke-width="1"/><text x="264" y="137" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">connecting</text>
+<rect x="328" y="120" width="120" height="28" rx="3" fill="#ffffff" stroke="#2d3142" stroke-width="1"/><text x="388" y="137" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">am I writer? no</text>
+<rect x="464" y="120" width="136" height="28" rx="3" fill="#ffffff" stroke="#2d3142" stroke-width="1"/><text x="532" y="137" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">topology changed</text>
+<rect x="216" y="200" width="344" height="28" rx="3" fill="#2d3142" fill-opacity="0.05" stroke="#4f5d75" stroke-opacity="0.6" stroke-width="1"/><text x="388" y="217" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">connecting</text>
+<rect x="624" y="200" width="120" height="28" rx="3" fill="#ffffff" stroke="#2d3142" stroke-width="1"/><text x="684" y="217" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">am I writer? no</text>
+<rect x="760" y="200" width="80" height="28" rx="3" fill="#ffffff" stroke="#2d3142" stroke-width="1"/><text x="800" y="217" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">topology</text>
+<rect x="480" y="288" width="224" height="56" rx="6" fill="#f5f5f5"/><rect x="480" y="288" width="224" height="56" rx="6" fill="#2d3142" stroke="#4f5d75" stroke-width="1" fill-opacity="0.05" stroke-opacity="1"/><text x="592" y="314" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Monitor learns</text><text x="592" y="328" fill="#5a6580" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">new instances</text>
+<rect x="760" y="288" width="184" height="56" rx="6" fill="#f5f5f5"/><rect x="760" y="288" width="184" height="56" rx="6" fill="#bf4520" stroke="#bf4520" stroke-width="1" fill-opacity="0.08" stroke-opacity="1"/><text x="852" y="314" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Monitor reports</text><text x="852" y="328" fill="#5a6580" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">confirmed topology</text>
+<text x="32" y="52" fill="#2d3142" font-size="11" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="start">Instance 1</text>
+<text x="32" y="66" fill="#5a6580" font-size="9" font-weight="400" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="start">becomes the writer</text>
+<text x="32" y="132" fill="#2d3142" font-size="11" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="start">Instance 2</text>
+<text x="32" y="146" fill="#5a6580" font-size="9" font-weight="400" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="start">reader</text>
+<text x="32" y="212" fill="#2d3142" font-size="11" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="start">Instance 3</text>
+<text x="32" y="226" fill="#5a6580" font-size="9" font-weight="400" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="start">old writer, now reader</text>
+</svg>

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 960 336" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="failover2-topology-monitor-dark-title failover2-topology-monitor-dark-desc" id="failover2-topology-monitor-dark-root">
+<title id="failover2-topology-monitor-dark-title">Failover with the cluster topology monitor</title>
+<desc id="failover2-topology-monitor-dark-desc">Connections that detect an error ask the cluster topology monitor for the new writer and wait. The monitor detects the writer once, notifies both connections, then monitors at a high rate.</desc>
+<defs>
+      <style>#failover2-topology-monitor-dark-root { --color-paper: #2d3142; --color-ink: #f5f5f5; --color-muted: #bfc0c0; --color-accent: #f08a59;
+  --font-sans: 'Geist', system-ui, sans-serif; --font-mono: 'Geist Mono', ui-monospace, monospace; }
+      #failover2-topology-monitor-dark-root { font-family: var(--font-sans); color: var(--color-ink); }
+      #failover2-topology-monitor-dark-root .diagram-container { width: 100%; overflow-x: auto; }
+      @media print {
+#failover2-topology-monitor-dark-root .diagram-container { overflow-x: visible; }
+}</style>
+<marker id="failover2-topology-monitor-dark-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bfc0c0"/></marker>
+<marker id="failover2-topology-monitor-dark-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#f08a59"/></marker>
+<marker id="failover2-topology-monitor-dark-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#739fdf"/></marker>
+</defs>
+<rect width="100%" height="100%" fill="#2d3142"/>
+<line x1="216" y1="68" x2="928" y2="68" stroke="#f5f5f5" stroke-width="0.8" stroke-opacity="0.2"/>
+<line x1="216" y1="148" x2="928" y2="148" stroke="#f5f5f5" stroke-width="0.8" stroke-opacity="0.2"/>
+<line x1="216" y1="228" x2="928" y2="228" stroke="#f5f5f5" stroke-width="0.8" stroke-opacity="0.2"/>
+<path d="M 398,68 L 398,120" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#failover2-topology-monitor-dark-arrow)"/>
+<path d="M 494,200 L 494,148" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#failover2-topology-monitor-dark-arrow)"/>
+<path d="M 560,120 L 560,102 Q 560,94 568,94 L 672,94 Q 680,94 680,86 L 680,68" fill="none" stroke="#f08a59" stroke-width="1.2" marker-end="url(#failover2-topology-monitor-dark-arrow-accent)"/>
+<path d="M 560,148 L 560,166 Q 560,174 568,174 L 672,174 Q 680,174 680,182 L 680,200" fill="none" stroke="#f08a59" stroke-width="1.2" marker-end="url(#failover2-topology-monitor-dark-arrow-accent)"/>
+<rect x="216" y="40" width="176" height="28" rx="3" fill="#f5f5f5" fill-opacity="0.05" stroke="#bfc0c0" stroke-opacity="0.6" stroke-width="1"/>
+<rect x="392" y="40" width="12" height="28" rx="2" fill="#f08a59"/>
+<rect x="404" y="40" width="180" height="28" rx="3" fill="#f5f5f5" fill-opacity="0.02" stroke="#f5f5f5" stroke-opacity="0.35" stroke-width="1" stroke-dasharray="4,3"/><text x="494" y="57" fill="#f5f5f5" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">wait</text>
+<rect x="624" y="40" width="304" height="28" rx="3" fill="#393e53" stroke="#f5f5f5" stroke-width="1"/><text x="776" y="57" fill="#f5f5f5" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">connected to new writer</text>
+<rect x="216" y="120" width="176" height="28" rx="3" fill="#f5f5f5" fill-opacity="0.05" stroke="#bfc0c0" stroke-opacity="0.6" stroke-width="1"/><text x="304" y="137" fill="#f5f5f5" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">slow-rate monitoring</text>
+<rect x="392" y="120" width="192" height="28" rx="3" fill="#393e53" stroke="#f5f5f5" stroke-width="1"/><text x="488" y="137" fill="#f5f5f5" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">detecting the writer</text>
+<rect x="624" y="120" width="176" height="28" rx="3" fill="#f5f5f5" fill-opacity="0.05" stroke="#bfc0c0" stroke-opacity="0.6" stroke-width="1"/><text x="712" y="137" fill="#f5f5f5" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">high-rate monitoring</text>
+<rect x="216" y="200" width="272" height="28" rx="3" fill="#f5f5f5" fill-opacity="0.05" stroke="#bfc0c0" stroke-opacity="0.6" stroke-width="1"/>
+<rect x="488" y="200" width="12" height="28" rx="2" fill="#f08a59"/>
+<rect x="500" y="200" width="84" height="28" rx="3" fill="#f5f5f5" fill-opacity="0.02" stroke="#f5f5f5" stroke-opacity="0.35" stroke-width="1" stroke-dasharray="4,3"/><text x="542" y="217" fill="#f5f5f5" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">wait</text>
+<rect x="624" y="200" width="304" height="28" rx="3" fill="#393e53" stroke="#f5f5f5" stroke-width="1"/><text x="776" y="217" fill="#f5f5f5" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">connected to new writer</text>
+<text x="32" y="52" fill="#f5f5f5" font-size="11" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="start">Connection 1</text>
+<text x="32" y="132" fill="#f5f5f5" font-size="11" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="start">ClusterTopologyMonitor</text>
+<text x="32" y="146" fill="#949eb2" font-size="9" font-weight="400" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="start">own thread</text>
+<text x="32" y="212" fill="#f5f5f5" font-size="11" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="start">Connection 2</text>
+<line x1="32" y1="272" x2="928" y2="272" stroke="#f5f5f5" stroke-width="0.8" stroke-opacity="0.10"/><text x="32" y="288" fill="#949eb2" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.14em">LEGEND</text><rect x="32" y="296" width="14" height="10" rx="2" fill="#f08a59" fill-opacity="1" stroke="#f08a59" stroke-opacity="1" stroke-width="1"/><text x="52" y="304" fill="#bfc0c0" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Communication error</text><line x1="173.10000000000002" y1="301" x2="197.10000000000002" y2="301" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#failover2-topology-monitor-dark-arrow)"/><text x="205.10000000000002" y="304" fill="#bfc0c0" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Request new writer</text><line x1="321.3" y1="301" x2="345.3" y2="301" stroke="#f08a59" stroke-width="1.2" marker-end="url(#failover2-topology-monitor-dark-arrow-accent)"/><text x="353.3" y="304" fill="#bfc0c0" font-size="8.5" font-family="'Geist', system-ui, sans-serif">New writer reported</text><rect x="474.40000000000003" y="296" width="14" height="10" rx="2" fill="#f5f5f5" fill-opacity="0.02" stroke="#f5f5f5" stroke-opacity="0.35" stroke-width="1" stroke-dasharray="4,3"/><text x="494.40000000000003" y="304" fill="#bfc0c0" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Connection waits</text>
+</svg>

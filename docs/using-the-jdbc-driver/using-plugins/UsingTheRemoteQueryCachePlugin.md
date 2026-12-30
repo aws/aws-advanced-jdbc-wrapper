@@ -4,11 +4,13 @@ The Remote Query Cache Plugin adds a query caching layer that stores cacheable r
 
 The Remote Query Cache Plugin evaluates hints prefixed to the queries sent by the client application. If the query hint indicates it is cacheable, the plugin performs a cache lookup in the remote cache server. If no cached result is found or the previous cached result has expired, the plugin simply sends the query to the database, which executes the query and returns the query result set. The plugin first replies back to the user with the DB response, and then asynchronously writes the result to the cache with the defined TTL.
 
-![Cache_diagram_1](../../images/query_caching_diagram_1.png)
+![On a cache miss the plugin sends the query to the database, returns the rows to the application and stores them in the Valkey cache under the query key](../../images/remote-query-cache-miss.svg#gh-light-mode-only)
+![On a cache miss the plugin sends the query to the database, returns the rows to the application and stores them in the Valkey cache under the query key](../../images/remote-query-cache-miss-dark.svg#gh-dark-mode-only)
 
 Once a particular query result is cached, subsequent identical queries are served directly from the cache while the TTL is valid. The cache server is assumed to scale independently and handles data eviction, removing client‑side memory pressure constraints.
 
-![Cache_diagram_2](../../images/query_caching_diagram_2.png)
+![On a cache hit the plugin returns the cached rows from the Valkey cache and the query does not reach the database](../../images/remote-query-cache-hit.svg#gh-light-mode-only)
+![On a cache hit the plugin returns the cached rows from the Valkey cache and the query does not reach the database](../../images/remote-query-cache-hit-dark.svg#gh-dark-mode-only)
 
 
 ## Plugin Availability

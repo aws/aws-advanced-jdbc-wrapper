@@ -1,6 +1,7 @@
 # Architecture
 
-<div style="center"><img src="../images/plugin_manager.png" alt="diagram on how plugin manager is integrated with the user application"/></div>
+![The application opens a connection through DriverManager or AwsWrapperDataSource. Every JDBC call goes through the connection plugin manager to the plugins, which share state through the plugin service and its host list provider](../images/architecture.svg#gh-light-mode-only)
+![The application opens a connection through DriverManager or AwsWrapperDataSource. Every JDBC call goes through the connection plugin manager to the plugins, which share state through the plugin service and its host list provider](../images/architecture-dark.svg#gh-dark-mode-only)
 
 The AWS Advanced JDBC Wrapper contains 5 main components:
 
