@@ -176,8 +176,8 @@ class AuroraInitialConnectionStrategyPluginTest {
     final HostSpec newWriter = host(OHIO_2.getHost(), HostRole.WRITER);
     doAnswer(i -> {
       this.topology.set(Arrays.asList(OHIO_1_READER, newWriter));
-      return null;
-    }).when(this.pluginService).forceRefreshHostList();
+      return true;
+    }).when(this.pluginService).forceRefreshHostList(false, 0);
     when(this.pluginService.isNetworkException(any(SQLException.class), any())).thenReturn(true);
     final SQLException refused = new SQLException("Connection refused", "08001");
     when(this.pluginService.connect(any(HostSpec.class), any(Properties.class), any())).thenAnswer(i -> {
@@ -196,7 +196,7 @@ class AuroraInitialConnectionStrategyPluginTest {
         "jdbc:aws-wrapper:mysql://", OHIO_ENDPOINT, props, true, this.connectThroughEndpoint);
 
     assertSame(this.writerConnection, result);
-    verify(this.pluginService).forceRefreshHostList();
+    verify(this.pluginService).forceRefreshHostList(false, 0);
     verify(this.pluginService, times(2)).connect(any(HostSpec.class), any(Properties.class), any());
     verify(this.pluginService).connect(argThat(h -> newWriter.getHost().equals(h.getHost())), any(), any());
     verify(this.connectThroughEndpoint, never()).call();
@@ -221,7 +221,7 @@ class AuroraInitialConnectionStrategyPluginTest {
         "jdbc:aws-wrapper:mysql://", OHIO_ENDPOINT, props, true, this.connectThroughEndpoint);
 
     assertSame(this.writerConnection, result);
-    verify(this.pluginService).forceRefreshHostList();
+    verify(this.pluginService, times(2)).forceRefreshHostList(false, 0);
     verify(plugin).delayAfterNetworkError();
   }
 
@@ -229,7 +229,7 @@ class AuroraInitialConnectionStrategyPluginTest {
   @Test
   void testFailedRefreshAfterNetworkErrorDoesNotAbortTheRetryLoop() throws SQLException {
     this.topology.set(Arrays.asList(OHIO_1_WRITER, OHIO_2));
-    doThrow(new SQLException("topology refresh failed")).when(this.pluginService).forceRefreshHostList();
+    doThrow(new SQLException("topology refresh failed")).when(this.pluginService).forceRefreshHostList(false, 0);
     when(this.pluginService.isNetworkException(any(SQLException.class), any())).thenReturn(true);
     when(this.pluginService.connect(any(HostSpec.class), any(Properties.class), any()))
         .thenThrow(new SQLException("Connection refused", "08001"))
@@ -243,7 +243,7 @@ class AuroraInitialConnectionStrategyPluginTest {
         "jdbc:aws-wrapper:mysql://", OHIO_ENDPOINT, props, true, this.connectThroughEndpoint);
 
     assertSame(this.writerConnection, result);
-    verify(this.pluginService).forceRefreshHostList();
+    verify(this.pluginService, times(2)).forceRefreshHostList(false, 0);
   }
 
   @Test

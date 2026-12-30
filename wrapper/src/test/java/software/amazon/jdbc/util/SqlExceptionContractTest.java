@@ -41,6 +41,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import software.amazon.jdbc.exceptions.SQLLoginException;
+import software.amazon.jdbc.hostlistprovider.FatalTopologyException;
 import software.amazon.jdbc.plugin.ConnectionLifetimeFailedSQLException;
 import software.amazon.jdbc.plugin.ConnectionLifetimeSQLException;
 import software.amazon.jdbc.plugin.ConnectionLifetimeSuccessSQLException;
@@ -71,6 +72,7 @@ class SqlExceptionContractTest {
               "ConnectionLifetimeSQLException",
               "ConnectionLifetimeSuccessSQLException",
               "EncryptionException",
+              "FatalTopologyException",
               "FailoverFailedSQLException",
               "FailoverSQLException",
               "FailoverSuccessSQLException",
@@ -168,7 +170,8 @@ class SqlExceptionContractTest {
             new ReadWriteSplittingSQLException("read/write", ""),
             new KeyManagementException("key"),
             new MetadataException("metadata"),
-            new EncryptionException("encryption"));
+            new EncryptionException("encryption"),
+            new FatalTopologyException("fatal topology", "08001", cause));
 
     for (final SQLException exception : exceptions) {
       assertFalse(exception.getSQLState().isEmpty(), exception.getClass().getName());
