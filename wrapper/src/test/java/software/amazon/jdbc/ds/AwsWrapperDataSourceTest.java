@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.spy;
 
@@ -30,8 +31,15 @@ import integration.container.condition.DisableOnTestDriver;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Wrapper;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -295,5 +303,65 @@ class AwsWrapperDataSourceTest {
     try (final Connection conn = ds.getConnection()) {
       assertEquals(500, simpleDS.getLoginTimeout());
     }
+  }
+
+  @Test
+  public void testExplicitCredentialsDoNotChangeConfiguredCredentials() throws SQLException {
+    ds.setJdbcUrl("jdbc:postgresql://testserver/");
+    ds.setUser("lowUser");
+    ds.setPassword("lowPass");
+
+    ds.getConnection("adminUser", "adminPass");
+    ds.getConnection();
+
+    final List<Properties> properties = propertiesArgumentCaptor.getAllValues();
+    assertEquals(2, properties.size());
+    assertEquals("adminUser", properties.get(0).getProperty("user"));
+    assertEquals("lowUser", properties.get(1).getProperty("user"));
+    assertEquals("lowPass", properties.get(1).getProperty("password"));
+    assertEquals("lowUser", ds.getUser());
+    assertEquals("lowPass", ds.getPassword());
+  }
+
+  @Test
+  public void testConcurrentExplicitCredentialsStayWithTheirCall() throws Exception {
+    // Each thread is named after the user it connects as, so the stub can
+    // tell which caller's credentials reached it.
+    final AtomicInteger mismatches = new AtomicInteger();
+    doAnswer(invocation -> {
+      final Properties props = invocation.getArgument(0);
+      if (!Thread.currentThread().getName().equals(props.getProperty("user"))) {
+        mismatches.incrementAndGet();
+      }
+      return mockConnection;
+    }).when(ds).createConnectionWrapper(any(), any(), any(), any(), any(), any(), any());
+    ds.setJdbcUrl("jdbc:postgresql://testserver/");
+
+    final int threadCount = 8;
+    final int callsPerThread = 500;
+    final CountDownLatch start = new CountDownLatch(1);
+    final ExecutorService executor = Executors.newFixedThreadPool(threadCount);
+    try {
+      final List<Future<?>> futures = new ArrayList<>();
+      for (int t = 0; t < threadCount; t++) {
+        final String user = "user" + t;
+        futures.add(executor.submit(() -> {
+          Thread.currentThread().setName(user);
+          start.await();
+          for (int i = 0; i < callsPerThread; i++) {
+            ds.getConnection(user, user + "Pass");
+          }
+          return null;
+        }));
+      }
+      start.countDown();
+      for (final Future<?> future : futures) {
+        future.get(60, TimeUnit.SECONDS);
+      }
+    } finally {
+      executor.shutdownNow();
+    }
+
+    assertEquals(0, mismatches.get());
   }
 }
