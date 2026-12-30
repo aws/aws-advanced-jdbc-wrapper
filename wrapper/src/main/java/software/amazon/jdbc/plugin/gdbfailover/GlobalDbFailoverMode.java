@@ -16,23 +16,30 @@
 
 package software.amazon.jdbc.plugin.gdbfailover;
 
-import java.util.HashMap;
 import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import software.amazon.jdbc.HostRole;
 
 public enum GlobalDbFailoverMode {
-  STRICT_WRITER(null),
-  STRICT_HOME_READER(HostRole.READER),
-  STRICT_OUT_OF_HOME_READER(HostRole.READER),
-  STRICT_ANY_READER(HostRole.READER),
-  HOME_READER_OR_WRITER(null),
-  OUT_OF_HOME_READER_OR_WRITER(null),
-  ANY_READER_OR_WRITER(null);
+  STRICT_WRITER("strict-writer", null),
+  STRICT_HOME_READER("strict-home-reader", HostRole.READER),
+  STRICT_OUT_OF_HOME_READER("strict-out-of-home-reader", HostRole.READER),
+  STRICT_ANY_READER("strict-any-reader", HostRole.READER),
+  HOME_READER_OR_WRITER("home-reader-or-writer", null),
+  OUT_OF_HOME_READER_OR_WRITER("out-of-home-reader-or-writer", null),
+  ANY_READER_OR_WRITER("any-reader-or-writer", null);
 
+  private final String value;
   private final @Nullable HostRole readerSelectionRole;
 
-  GlobalDbFailoverMode(final @Nullable HostRole readerSelectionRole) {
+  private static final Map<String, GlobalDbFailoverMode> BY_VALUE =
+      Stream.of(values()).collect(Collectors.toMap(mode -> mode.value, Function.identity()));
+
+  GlobalDbFailoverMode(final String value, final @Nullable HostRole readerSelectionRole) {
+    this.value = value;
     this.readerSelectionRole = readerSelectionRole;
   }
 
@@ -40,23 +47,16 @@ public enum GlobalDbFailoverMode {
     return this.readerSelectionRole;
   }
 
-  private static final Map<String, GlobalDbFailoverMode> nameToValue = new HashMap<String, GlobalDbFailoverMode>() {
-    {
-      put("strict-writer", STRICT_WRITER);
-      put("strict-home-reader", STRICT_HOME_READER);
-      put("strict-out-of-home-reader", STRICT_OUT_OF_HOME_READER);
-      put("strict-any-reader", STRICT_ANY_READER);
-      put("home-reader-or-writer", HOME_READER_OR_WRITER);
-      put("out-of-home-reader-or-writer", OUT_OF_HOME_READER_OR_WRITER);
-      put("any-reader-or-writer", ANY_READER_OR_WRITER);
-    }
-  };
+  /** The values accepted in the failover mode properties. */
+  public static String[] configValues() {
+    return Stream.of(values()).map(mode -> mode.value).toArray(String[]::new);
+  }
 
   public static @Nullable GlobalDbFailoverMode fromValue(final @Nullable String value) {
     if (value == null) {
       return null;
     }
-    GlobalDbFailoverMode mode = nameToValue.get(value.toLowerCase());
+    final GlobalDbFailoverMode mode = BY_VALUE.get(value.toLowerCase());
     if (mode == null) {
       throw new IllegalArgumentException("Invalid OutOfHomeFailoverMode value: " + value);
     }

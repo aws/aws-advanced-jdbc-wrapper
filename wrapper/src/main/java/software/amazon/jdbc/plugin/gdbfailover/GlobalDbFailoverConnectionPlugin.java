@@ -24,6 +24,7 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -43,6 +44,7 @@ import software.amazon.jdbc.util.AccessibleRegions;
 import software.amazon.jdbc.util.FullServicesContainer;
 import software.amazon.jdbc.util.LogUtils;
 import software.amazon.jdbc.util.Messages;
+import software.amazon.jdbc.util.RdsUrlType;
 import software.amazon.jdbc.util.RetryUtil;
 import software.amazon.jdbc.util.SqlExceptionFactory;
 import software.amazon.jdbc.util.SqlState;
@@ -62,20 +64,14 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
           "activeHomeFailoverMode", null,
           "Set node role to follow during failover when GDB primary region is in home region.",
           false,
-          new String[] {
-              "strict-writer", "strict-home-reader", "strict-out-of-home-reader", "strict-any-reader",
-              "home-reader-or-writer", "out-of-home-reader-or-writer", "any-reader-or-writer"
-          });
+          GlobalDbFailoverMode.configValues());
 
   public static final AwsWrapperProperty INACTIVE_HOME_FAILOVER_MODE =
       new AwsWrapperProperty(
           "inactiveHomeFailoverMode", null,
           "Set node role to follow during failover when GDB primary region is not in home region.",
           false,
-          new String[] {
-              "strict-writer", "strict-home-reader", "strict-out-of-home-reader", "strict-any-reader",
-              "home-reader-or-writer", "out-of-home-reader-or-writer", "any-reader-or-writer"
-          });
+          GlobalDbFailoverMode.configValues());
 
   public static final AwsWrapperProperty FAILOVER_HOME_REGION =
       new AwsWrapperProperty(
@@ -148,33 +144,8 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
           new Object[]{this.homeRegion, this.accessibleRegions}));
     }
 
-    GlobalDbFailoverMode resolvedActiveMode = GlobalDbFailoverMode.fromValue(
-        ACTIVE_HOME_FAILOVER_MODE.getString(this.properties));
-    if (resolvedActiveMode == null) {
-      switch (this.rdsUrlType) {
-        case RDS_WRITER_CLUSTER:
-        case RDS_GLOBAL_WRITER_CLUSTER:
-          resolvedActiveMode = GlobalDbFailoverMode.STRICT_WRITER;
-          break;
-        default:
-          resolvedActiveMode = GlobalDbFailoverMode.HOME_READER_OR_WRITER;
-      }
-    }
-    this.activeHomeFailoverMode = resolvedActiveMode;
-
-    GlobalDbFailoverMode resolvedInactiveMode = GlobalDbFailoverMode.fromValue(
-        INACTIVE_HOME_FAILOVER_MODE.getString(this.properties));
-    if (resolvedInactiveMode == null) {
-      switch (this.rdsUrlType) {
-        case RDS_WRITER_CLUSTER:
-        case RDS_GLOBAL_WRITER_CLUSTER:
-          resolvedInactiveMode = GlobalDbFailoverMode.STRICT_WRITER;
-          break;
-        default:
-          resolvedInactiveMode = GlobalDbFailoverMode.HOME_READER_OR_WRITER;
-      }
-    }
-    this.inactiveHomeFailoverMode = resolvedInactiveMode;
+    this.activeHomeFailoverMode = this.resolveFailoverMode(ACTIVE_HOME_FAILOVER_MODE, this.rdsUrlType);
+    this.inactiveHomeFailoverMode = this.resolveFailoverMode(INACTIVE_HOME_FAILOVER_MODE, this.rdsUrlType);
 
     LOGGER.finer(
         () -> Messages.get(
@@ -186,12 +157,31 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
             new Object[]{"inactiveHomeFailoverMode", this.inactiveHomeFailoverMode}));
   }
 
+  /** The configured failover mode, or the default for the type of the connection URL when it isn't set. */
+  private GlobalDbFailoverMode resolveFailoverMode(final AwsWrapperProperty property, final RdsUrlType urlType) {
+    final GlobalDbFailoverMode configuredMode =
+        GlobalDbFailoverMode.fromValue(property.getString(this.properties));
+    if (configuredMode != null) {
+      return configuredMode;
+    }
+    switch (urlType) {
+      case RDS_WRITER_CLUSTER:
+      case RDS_GLOBAL_WRITER_CLUSTER:
+        return GlobalDbFailoverMode.STRICT_WRITER;
+      default:
+        return GlobalDbFailoverMode.HOME_READER_OR_WRITER;
+    }
+  }
+
   @Override
   protected boolean isStrictWriterFailoverMode() {
     final String currentRegion = this.rdsHelper.getRdsRegion(this.pluginService.getCurrentHostSpec().getHost());
     final boolean isHomeRegion = this.homeRegion.equalsIgnoreCase(currentRegion);
-    return isHomeRegion ? this.activeHomeFailoverMode == GlobalDbFailoverMode.STRICT_WRITER :
-        this.inactiveHomeFailoverMode == GlobalDbFailoverMode.STRICT_WRITER;
+    return this.failoverModeFor(isHomeRegion) == GlobalDbFailoverMode.STRICT_WRITER;
+  }
+
+  private GlobalDbFailoverMode failoverModeFor(final boolean isHomeRegion) {
+    return isHomeRegion ? this.activeHomeFailoverMode : this.inactiveHomeFailoverMode;
   }
 
   @Override
@@ -210,180 +200,7 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
     final long failoverEndNano = failoverStartTimeNano + TimeUnit.MILLISECONDS.toNanos(this.failoverTimeoutMsSetting);
 
     try {
-      LOGGER.info(() -> Messages.get("GlobalDbFailoverConnectionPlugin.startFailover"));
-
-      this.failFastIfNoModeCanSelectAReader();
-
-      // It's expected that this method synchronously returns when topology is stabilized,
-      // i.e. when cluster control plane has already chosen a new writer.
-      if (!this.pluginService.forceRefreshHostList(true, this.failoverTimeoutMsSetting)) {
-        // Let's assume it's a writer failover
-        if (this.failoverWriterTriggeredCounter != null) {
-          this.failoverWriterTriggeredCounter.inc();
-        }
-        if (this.failoverWriterFailedCounter != null) {
-          this.failoverWriterFailedCounter.inc();
-        }
-        LOGGER.severe(Messages.get("Failover.unableToRefreshHostList"));
-        throw new FailoverFailedSQLException(Messages.get("Failover.unableToRefreshHostList"));
-      }
-
-      // A Global Database switchover can move the writer into or out of the home region while this failover
-      // is still reconnecting, for example while it waits for a home reader that is restarting. The failover
-      // mode depends on the writer region, so an attempt that outlives such a change is abandoned and the mode
-      // is chosen again from the current topology.
-      boolean attemptAbandoned = false;
-      while (true) {
-        final List<HostSpec> updatedHosts = this.pluginService.getAllHosts();
-        final HostSpec writerCandidate = Utils.getWriter(updatedHosts);
-
-        if (writerCandidate == null) {
-          if (attemptAbandoned && System.nanoTime() < failoverEndNano) {
-            // The switchover that abandoned the previous attempt may still be in progress, and the topology can
-            // briefly have no writer. Wait for one rather than failing the failover.
-            this.waitForTopologyChange();
-            continue;
-          }
-          if (this.failoverWriterTriggeredCounter != null) {
-            this.failoverWriterTriggeredCounter.inc();
-          }
-          if (this.failoverWriterFailedCounter != null) {
-            this.failoverWriterFailedCounter.inc();
-          }
-          String message = LogUtils.logTopology(updatedHosts, Messages.get("Failover.noWriterHost"));
-          LOGGER.severe(message);
-          throw new FailoverFailedSQLException(message);
-        }
-
-        // Check writer region
-        final String writerRegion = this.rdsHelper.getRdsRegion(writerCandidate.getHost());
-        final boolean isHomeRegion = this.homeRegion.equalsIgnoreCase(writerRegion);
-        LOGGER.finest(() ->
-            Messages.get("GlobalDbFailoverConnectionPlugin.isHomeRegion", new Object[]{isHomeRegion}));
-        GlobalDbFailoverMode currentFailoverMode = isHomeRegion
-            ? this.activeHomeFailoverMode
-            : this.inactiveHomeFailoverMode;
-        LOGGER.finest(() ->
-            Messages.get("GlobalDbFailoverConnectionPlugin.currentFailoverMode", new Object[]{currentFailoverMode}));
-
-        // Abandons the attempt below as soon as the writer moves into or out of the home region. When both modes
-        // are the same, a region change can't change the outcome, so the attempt is never abandoned.
-        final BooleanSupplier primaryRegionChanged = this.activeHomeFailoverMode == this.inactiveHomeFailoverMode
-            ? null
-            : () -> {
-              final Boolean writerInHomeRegion = this.isWriterInHomeRegion();
-              return writerInHomeRegion != null && writerInHomeRegion != isHomeRegion;
-            };
-
-        switch (currentFailoverMode) {
-          case STRICT_WRITER:
-            if (!isInAccessibleRegion(writerCandidate)) {
-              if (this.failoverWriterTriggeredCounter != null) {
-                this.failoverWriterTriggeredCounter.inc();
-              }
-              if (this.failoverWriterFailedCounter != null) {
-                this.failoverWriterFailedCounter.inc();
-              }
-              String message = Messages.get(
-                  "GlobalDbFailoverConnectionPlugin.writerNotInAccessibleRegion",
-                  new Object[]{writerRegion, this.accessibleRegions});
-              LOGGER.severe(message);
-              throw new FailoverFailedSQLException(message);
-            }
-            this.failoverToWriter(writerCandidate, failoverEndNano, primaryRegionChanged);
-            break;
-          case STRICT_HOME_READER:
-            this.failoverToAllowedHost(
-                () -> this.pluginService.getHosts().stream()
-                    .filter(x -> {
-                      final String region = this.rdsHelper.getRdsRegion(x.getHost());
-                      return x.getRole() == HostRole.READER
-                          && region != null && region.equalsIgnoreCase(this.homeRegion);
-                    })
-                    .filter(this::isInAccessibleRegion)
-                    .collect(Collectors.toSet()),
-                currentFailoverMode.getReaderSelectionRole(),
-                failoverEndNano,
-                primaryRegionChanged);
-            break;
-          case STRICT_OUT_OF_HOME_READER:
-            this.failoverToAllowedHost(
-                () -> this.pluginService.getHosts().stream()
-                    .filter(x -> {
-                      final String region = this.rdsHelper.getRdsRegion(x.getHost());
-                      return x.getRole() == HostRole.READER
-                          && region != null && !region.equalsIgnoreCase(this.homeRegion);
-                    })
-                    .filter(this::isInAccessibleRegion)
-                    .collect(Collectors.toSet()),
-                currentFailoverMode.getReaderSelectionRole(),
-                failoverEndNano,
-                primaryRegionChanged);
-            break;
-          case STRICT_ANY_READER:
-            this.failoverToAllowedHost(
-                () -> this.pluginService.getHosts().stream()
-                    .filter(x -> x.getRole() == HostRole.READER)
-                    .filter(this::isInAccessibleRegion)
-                    .collect(Collectors.toSet()),
-                currentFailoverMode.getReaderSelectionRole(),
-                failoverEndNano,
-                primaryRegionChanged);
-            break;
-          case HOME_READER_OR_WRITER:
-            this.failoverToAllowedHost(
-                () -> this.pluginService.getHosts().stream()
-                    .filter(x -> {
-                      final String region = this.rdsHelper.getRdsRegion(x.getHost());
-                      return x.getRole() == HostRole.WRITER
-                          || (x.getRole() == HostRole.READER
-                              && region != null && region.equalsIgnoreCase(this.homeRegion));
-                    })
-                    .filter(this::isInAccessibleRegion)
-                    .collect(Collectors.toSet()),
-                currentFailoverMode.getReaderSelectionRole(),
-                failoverEndNano,
-                primaryRegionChanged);
-            break;
-          case OUT_OF_HOME_READER_OR_WRITER:
-            this.failoverToAllowedHost(
-                () -> this.pluginService.getHosts().stream()
-                    .filter(x -> {
-                      final String region = this.rdsHelper.getRdsRegion(x.getHost());
-                      return x.getRole() == HostRole.WRITER
-                          || (x.getRole() == HostRole.READER
-                              && region != null && !region.equalsIgnoreCase(this.homeRegion));
-                    })
-                    .filter(this::isInAccessibleRegion)
-                    .collect(Collectors.toSet()),
-                currentFailoverMode.getReaderSelectionRole(),
-                failoverEndNano,
-                primaryRegionChanged);
-            break;
-          case ANY_READER_OR_WRITER:
-            this.failoverToAllowedHost(
-                () -> this.pluginService.getHosts().stream()
-                    .filter(this::isInAccessibleRegion)
-                    .collect(Collectors.toSet()),
-                currentFailoverMode.getReaderSelectionRole(),
-                failoverEndNano,
-                primaryRegionChanged);
-            break;
-          default:
-            throw new UnsupportedOperationException(currentFailoverMode.toString());
-        }
-
-        // Every attempt above either throws or returns because the primary region changed.
-        attemptAbandoned = true;
-        LOGGER.info(() -> Messages.get(
-            "GlobalDbFailoverConnectionPlugin.primaryRegionChangedDuringFailover",
-            new Object[]{currentFailoverMode}));
-        if (System.nanoTime() >= failoverEndNano) {
-          LOGGER.severe(Messages.get("GlobalDbFailoverConnectionPlugin.failoverTimeout"));
-          throw new FailoverFailedSQLException(Messages.get("GlobalDbFailoverConnectionPlugin.failoverTimeout"));
-        }
-      }
-
+      this.runFailover(failoverEndNano);
     } catch (FailoverSuccessSQLException ex) {
       if (telemetryContext != null) {
         telemetryContext.setSuccess(true);
@@ -408,6 +225,159 @@ public class GlobalDbFailoverConnectionPlugin extends FailoverConnectionPlugin {
         }
       }
     }
+  }
+
+  /**
+   * Refreshes the topology and connects to a host allowed by the failover mode in effect.
+   *
+   * @param failoverEndNano when the failover times out
+   * @throws SQLException always: {@link FailoverSuccessSQLException} when connected, another exception otherwise
+   */
+  private void runFailover(final long failoverEndNano) throws SQLException {
+    LOGGER.info(() -> Messages.get("GlobalDbFailoverConnectionPlugin.startFailover"));
+
+    this.failFastIfNoModeCanSelectAReader();
+
+    // It's expected that this method synchronously returns when topology is stabilized,
+    // i.e. when cluster control plane has already chosen a new writer.
+    if (!this.pluginService.forceRefreshHostList(true, this.failoverTimeoutMsSetting)) {
+      // Let's assume it's a writer failover
+      throw this.recordWriterFailoverFailure(Messages.get("Failover.unableToRefreshHostList"));
+    }
+
+    // A Global Database switchover can move the writer into or out of the home region while this failover
+    // is still reconnecting, for example while it waits for a home reader that is restarting. The failover
+    // mode depends on the writer region, so an attempt that outlives such a change is abandoned and the mode
+    // is chosen again from the current topology.
+    boolean attemptAbandoned = false;
+    while (true) {
+      final List<HostSpec> updatedHosts = this.pluginService.getAllHosts();
+      final HostSpec writerCandidate = Utils.getWriter(updatedHosts);
+
+      if (writerCandidate == null) {
+        if (attemptAbandoned && System.nanoTime() < failoverEndNano) {
+          // The switchover that abandoned the previous attempt may still be in progress, and the topology can
+          // briefly have no writer. Wait for one rather than failing the failover.
+          this.waitForTopologyChange();
+          continue;
+        }
+        throw this.recordWriterFailoverFailure(
+            LogUtils.logTopology(updatedHosts, Messages.get("Failover.noWriterHost")));
+      }
+
+      this.attemptFailover(writerCandidate, failoverEndNano);
+
+      // Every attempt above either throws or returns because the primary region changed.
+      attemptAbandoned = true;
+      if (System.nanoTime() >= failoverEndNano) {
+        LOGGER.severe(Messages.get("GlobalDbFailoverConnectionPlugin.failoverTimeout"));
+        throw new FailoverFailedSQLException(Messages.get("GlobalDbFailoverConnectionPlugin.failoverTimeout"));
+      }
+    }
+  }
+
+  /**
+   * Makes one failover attempt with the mode that applies to the region of the given writer. Returns normally
+   * only when the attempt was abandoned because the writer moved into or out of the home region.
+   */
+  private void attemptFailover(final HostSpec writerCandidate, final long failoverEndNano) throws SQLException {
+    final String writerRegion = this.rdsHelper.getRdsRegion(writerCandidate.getHost());
+    final boolean isHomeRegion = this.homeRegion.equalsIgnoreCase(writerRegion);
+    LOGGER.finest(() ->
+        Messages.get("GlobalDbFailoverConnectionPlugin.isHomeRegion", new Object[]{isHomeRegion}));
+    final GlobalDbFailoverMode currentFailoverMode = this.failoverModeFor(isHomeRegion);
+    LOGGER.finest(() ->
+        Messages.get("GlobalDbFailoverConnectionPlugin.currentFailoverMode", new Object[]{currentFailoverMode}));
+
+    final BooleanSupplier primaryRegionChanged = this.primaryRegionChangedSince(isHomeRegion);
+
+    if (currentFailoverMode == GlobalDbFailoverMode.STRICT_WRITER) {
+      if (!this.isInAccessibleRegion(writerCandidate)) {
+        throw this.recordWriterFailoverFailure(Messages.get(
+            "GlobalDbFailoverConnectionPlugin.writerNotInAccessibleRegion",
+            new Object[]{writerRegion, this.accessibleRegions}));
+      }
+      this.failoverToWriter(writerCandidate, failoverEndNano, primaryRegionChanged);
+    } else {
+      final Predicate<HostSpec> candidateFilter = this.candidateFilter(currentFailoverMode);
+      this.failoverToAllowedHost(
+          () -> this.pluginService.getHosts().stream()
+              .filter(candidateFilter)
+              .filter(this::isInAccessibleRegion)
+              .collect(Collectors.toSet()),
+          currentFailoverMode.getReaderSelectionRole(),
+          failoverEndNano,
+          primaryRegionChanged);
+    }
+
+    LOGGER.info(() -> Messages.get(
+        "GlobalDbFailoverConnectionPlugin.primaryRegionChangedDuringFailover",
+        new Object[]{currentFailoverMode}));
+  }
+
+  /**
+   * The condition that abandons an attempt as soon as the writer moves into or out of the home region. When both
+   * modes are the same, a region change can't change the outcome, so the result is null: never abandon.
+   *
+   * <p>Keep null here rather than a condition that is always false: with a non-null condition, RetryUtil does
+   * an extra check before it accepts a new connection.
+   */
+  private @Nullable BooleanSupplier primaryRegionChangedSince(final boolean wasHomeRegion) {
+    if (this.activeHomeFailoverMode == this.inactiveHomeFailoverMode) {
+      return null;
+    }
+    return () -> {
+      final Boolean writerInHomeRegion = this.isWriterInHomeRegion();
+      return writerInHomeRegion != null && writerInHomeRegion != wasHomeRegion;
+    };
+  }
+
+  /**
+   * The hosts that a mode may connect to, before the accessible regions are applied. Strict-writer has no filter:
+   * it connects to the writer of the current topology.
+   */
+  private Predicate<HostSpec> candidateFilter(final GlobalDbFailoverMode mode) {
+    switch (mode) {
+      case STRICT_HOME_READER:
+        return this::isHomeReader;
+      case STRICT_OUT_OF_HOME_READER:
+        return this::isOutOfHomeReader;
+      case STRICT_ANY_READER:
+        return host -> host.getRole() == HostRole.READER;
+      case HOME_READER_OR_WRITER:
+        return host -> host.getRole() == HostRole.WRITER || this.isHomeReader(host);
+      case OUT_OF_HOME_READER_OR_WRITER:
+        return host -> host.getRole() == HostRole.WRITER || this.isOutOfHomeReader(host);
+      case ANY_READER_OR_WRITER:
+        return host -> true;
+      default:
+        throw new UnsupportedOperationException(mode.toString());
+    }
+  }
+
+  private boolean isHomeReader(final HostSpec host) {
+    return host.getRole() == HostRole.READER
+        && this.homeRegion.equalsIgnoreCase(this.rdsHelper.getRdsRegion(host.getHost()));
+  }
+
+  // A reader whose region can't be determined is neither a home nor an out-of-home reader.
+  private boolean isOutOfHomeReader(final HostSpec host) {
+    final String region = this.rdsHelper.getRdsRegion(host.getHost());
+    return host.getRole() == HostRole.READER && region != null && !this.homeRegion.equalsIgnoreCase(region);
+  }
+
+  /**
+   * Records a writer failover that failed before a connection was attempted, and returns the exception to throw.
+   */
+  private FailoverFailedSQLException recordWriterFailoverFailure(final String message) {
+    if (this.failoverWriterTriggeredCounter != null) {
+      this.failoverWriterTriggeredCounter.inc();
+    }
+    if (this.failoverWriterFailedCounter != null) {
+      this.failoverWriterFailedCounter.inc();
+    }
+    LOGGER.severe(message);
+    return new FailoverFailedSQLException(message);
   }
 
   /**
