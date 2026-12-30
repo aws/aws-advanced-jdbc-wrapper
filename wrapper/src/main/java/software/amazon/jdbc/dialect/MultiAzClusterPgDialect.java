@@ -30,6 +30,7 @@ import software.amazon.jdbc.hostlistprovider.RdsHostListProvider;
 import software.amazon.jdbc.hostlistprovider.TopologyUtils;
 import software.amazon.jdbc.util.DriverInfo;
 import software.amazon.jdbc.util.Pair;
+import software.amazon.jdbc.util.SqlState;
 
 public class MultiAzClusterPgDialect extends PgDialect implements MultiAzClusterDialect {
 
@@ -104,5 +105,13 @@ public class MultiAzClusterPgDialect extends PgDialect implements MultiAzCluster
   @Override
   public String getWriterIdColumnName() {
     return WRITER_ID_QUERY_COLUMN_NAME;
+  }
+
+  @Override
+  public boolean isTopologyQueryUnsupported(final SQLException error) {
+    // The server has no rds_tools schema, the schema has no show_topology(), or the server does not support the query.
+    return SqlState.INVALID_SCHEMA_NAME.matches(error)
+        || SqlState.UNDEFINED_FUNCTION.matches(error)
+        || SqlState.FEATURE_NOT_SUPPORTED.matches(error);
   }
 }

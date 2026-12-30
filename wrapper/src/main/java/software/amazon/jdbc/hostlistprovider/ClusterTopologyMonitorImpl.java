@@ -94,6 +94,7 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
 
   protected final Object topologyUpdated = new Object();
   protected final AtomicBoolean requestToUpdateTopology = new AtomicBoolean(false);
+  private final TopologyRejectionState rejectionState = new TopologyRejectionState(this.topologyUpdated);
   protected final ConcurrentHashMap<String, Boolean> submittedNodes = new ConcurrentHashMap<>();
 
   // Set when a node monitor detects that a DB instance endpoint cannot be resolved because of a
@@ -242,7 +243,16 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
     this.throwIfFatalError();
 
     @Nullable List<HostSpec> currentHosts = getStoredHosts();
-    @Nullable List<HostSpec> latestHosts;
+
+    // The server has no topology to give. Do not request an update: that would end the monitor's backoff wait and
+    // turn every caller into a connection attempt.
+    final String unavailableSqlState = this.rejectionState.noTopologySqlState();
+    if (unavailableSqlState != null) {
+      if (timeoutMs == 0) {
+        return currentHosts;
+      }
+      throw this.topologyUnavailable(unavailableSqlState);
+    }
 
     synchronized (this.requestToUpdateTopology) {
       this.requestToUpdateTopology.set(true);
@@ -257,6 +267,8 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
       return currentHosts;
     }
 
+    @Nullable List<HostSpec> latestHosts;
+    @Nullable String rejectedSqlState = null;
     final long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
     // Note: we are checking reference equality instead of value equality. We will break out of the loop if there is a
     // new entry in the topology cache, even if the value of the hosts in latestHosts is the same as currentHosts.
@@ -265,6 +277,12 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
       this.throwIfFatalError();
       try {
         synchronized (this.topologyUpdated) {
+          // Checked under the lock that the rejection state notifies on, so a rejection published just before the wait
+          // is not missed.
+          rejectedSqlState = this.rejectionState.noTopologySqlState();
+          if (rejectedSqlState != null) {
+            break;
+          }
           this.topologyUpdated.wait(1000);
         }
       } catch (InterruptedException ex) {
@@ -276,12 +294,27 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
 
     this.throwIfFatalError();
 
+    // Use the value the loop saw: the field may be cleared by another thread after the loop ended.
+    if (rejectedSqlState != null) {
+      throw this.topologyUnavailable(rejectedSqlState);
+    }
+
     if (System.nanoTime() >= end) {
       throw new TimeoutException(
           Messages.get("ClusterTopologyMonitorImpl.topologyNotUpdated", new Object[] {timeoutMs}));
     }
 
     return latestHosts;
+  }
+
+  /**
+   * Returns a {@link TimeoutException} so that callers handle the rejection like a topology that did not arrive in
+   * time, which is what they already do.
+   */
+  private TimeoutException topologyUnavailable(final String sqlState) {
+    return new TimeoutException(Messages.get(
+        "ClusterTopologyMonitorImpl.topologyUnavailable",
+        new Object[] {this.initialHostSpec.getHost(), sqlState}));
   }
 
   /**
@@ -395,6 +428,7 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
         this.lastActivityTimestampNanos.set(System.nanoTime());
 
         if (this.isInPanicMode()) {
+          @Nullable SQLException rejection = null;
           if (this.submittedNodes.isEmpty()) {
             LOGGER.finest(() -> Messages.get("ClusterTopologyMonitorImpl.startingNodeMonitoringThreads"));
 
@@ -407,7 +441,13 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
             List<HostSpec> hosts = getStoredHosts();
             if (hosts == null) {
               // Use any available connection to get the topology.
-              hosts = this.openAnyConnectionAndUpdateTopology();
+              final List<SQLException> rejections = new ArrayList<>();
+              hosts = this.openAnyConnectionAndUpdateTopology(rejections);
+              // If a server that has never served a topology rejects the topology query itself, reconnecting right
+              // away cannot help, so the retry is delayed.
+              if (hosts == null && !rejections.isEmpty() && !this.rejectionState.everFetched()) {
+                rejection = rejections.get(0);
+              }
             }
 
             this.closeNodeMonitors();
@@ -490,7 +530,13 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
           }
 
           this.checkForStableReaderTopologies();
-          this.delay(true);
+          if (rejection != null) {
+            this.backOffAfterTopologyQueryFailure(rejection, noTopologySqlState(rejection));
+          } else {
+            // This attempt did not reproduce the rejection, so callers should wait for a topology again.
+            this.rejectionState.publish(null);
+            this.delay(true);
+          }
 
         } else {
           // We are in regular mode (not panic mode).
@@ -503,7 +549,8 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
             this.completedOneCycle.clear();
           }
 
-          final List<HostSpec> hosts = this.fetchTopologyAndUpdateCache(this.monitoringConnection.get());
+          final List<HostSpec> hosts =
+              this.fetchTopologyAndUpdateCache(this.monitoringConnection.get(), new ArrayList<>());
           if (hosts == null) {
             // Attempt to fetch topology failed, so we switch to panic mode.
             this.monitoringConnection.set(null);
@@ -668,6 +715,7 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
 
     this.nodeThreadsWriterHostSpec.set(null);
     this.nodeThreadsLatestTopology.set(null);
+    this.rejectionState.reset();
 
     this.monitoringConnection.set(null);
     this.writerHostSpec.set(null);
@@ -833,7 +881,13 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
         this.logUnclosedConnections);
   }
 
-  protected @Nullable List<HostSpec> openAnyConnectionAndUpdateTopology() {
+  /**
+   * Fetches the topology over the monitoring connection, opening one first if there is none.
+   *
+   * @param rejections collects the error if the server rejects the topology query
+   * @return the topology, or {@code null} if it could not be fetched
+   */
+  protected @Nullable List<HostSpec> openAnyConnectionAndUpdateTopology(final List<SQLException> rejections) {
     if (this.monitoringConnection.get() == null) {
 
       Connection conn;
@@ -890,7 +944,7 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
       }
     }
 
-    final List<HostSpec> hosts = this.fetchTopologyAndUpdateCache(this.monitoringConnection.get());
+    final List<HostSpec> hosts = this.fetchTopologyAndUpdateCache(this.monitoringConnection.get(), rejections);
 
     if (hosts == null) {
       // Attempt to fetch topology failed. There might be something wrong with the connection, so we close it here.
@@ -931,8 +985,38 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
       useHighRefreshRate = true;
     }
 
-    long start = System.nanoTime();
-    long end = start + (useHighRefreshRate ? this.highRefreshRateNano : this.refreshRateNano);
+    this.waitForRequestOrTimeout(useHighRefreshRate ? this.highRefreshRateNano : this.refreshRateNano);
+  }
+
+  /**
+   * Delays the next attempt after the server rejected the topology query.
+   *
+   * @param cause the error of the rejected query
+   * @param noTopologySqlState the SQLState to fail waiting callers with when the server has no topology to give, or
+   *     {@code null} to keep them waiting
+   */
+  void backOffAfterTopologyQueryFailure(final SQLException cause, final @Nullable String noTopologySqlState)
+      throws InterruptedException {
+    // A request made before this attempt failed is consumed here, because the attempt it triggered has just failed.
+    this.requestToUpdateTopology.set(false);
+    final int failures = this.rejectionState.recordRejection(noTopologySqlState);
+    if (failures == 0) {
+      // TopologyUtils shows a MySQL syntax error as HY000, so name the SQLState of the server error it wraps.
+      final Throwable serverError = cause.getCause();
+      final String sqlState = serverError instanceof SQLException
+          ? ((SQLException) serverError).getSQLState()
+          : cause.getSQLState();
+      LOGGER.warning(Messages.get(
+          "ClusterTopologyMonitorImpl.topologyQueryRejected",
+          new Object[] {this.initialHostSpec.getHost(), cause.getMessage(), sqlState}));
+    }
+
+    this.waitForRequestOrTimeout(Math.max(
+        this.highRefreshRateNano, TimeUnit.MILLISECONDS.toNanos(this.calculateBackoffWithJitter(failures))));
+  }
+
+  private void waitForRequestOrTimeout(final long timeoutNano) throws InterruptedException {
+    final long end = System.nanoTime() + timeoutNano;
     do {
       synchronized (this.requestToUpdateTopology) {
         this.requestToUpdateTopology.wait(50);
@@ -940,7 +1024,21 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
     } while (!this.requestToUpdateTopology.get() && System.nanoTime() < end && !this.stop.get());
   }
 
-  protected @Nullable List<HostSpec> fetchTopologyAndUpdateCache(final @Nullable Connection connection) {
+  long calculateBackoffWithJitter(final int attempt) {
+    long backoff = INITIAL_BACKOFF_MS * Math.round(Math.pow(2, Math.min(attempt, 6)));
+    backoff = Math.min(backoff, MAX_BACKOFF_MS);
+    return Math.round(backoff * (0.5 + random.nextDouble() * 0.5));
+  }
+
+  /**
+   * Fetches the topology over the given connection and stores it.
+   *
+   * @param connection the connection to query
+   * @param rejections collects the error if the server rejects the topology query; network errors are not collected
+   * @return the topology, or {@code null} if it could not be fetched
+   */
+  protected @Nullable List<HostSpec> fetchTopologyAndUpdateCache(
+      final @Nullable Connection connection, final List<SQLException> rejections) {
     if (connection == null) {
       return null;
     }
@@ -951,16 +1049,32 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
         this.updateTopologyCache(hosts);
       }
       return hosts;
+    } catch (TopologyUnavailableSQLException ex) {
+      // The server lacks what the topology query reads, so callers can stop waiting for a topology.
+      rejections.add(ex);
+      this.logTopologyQueryRejection(ex);
     } catch (SQLException ex) {
       // Ignore exceptions related to network. Log other exceptions.
       if (!this.servicesContainer.getPluginService().isNetworkException(ex,
           this.servicesContainer.getPluginService().getTargetDriverDialect())) {
-        LOGGER.log(Level.FINEST, ex,
-            () -> Messages.get("ClusterTopologyMonitorImpl.errorFetchingTopology", new Object[]{ex}));
+        rejections.add(ex);
+        this.logTopologyQueryRejection(ex);
       }
     }
 
     return null;
+  }
+
+  private void logTopologyQueryRejection(final SQLException rejection) {
+    LOGGER.log(Level.FINEST, rejection,
+        () -> Messages.get("ClusterTopologyMonitorImpl.errorFetchingTopology", new Object[]{rejection}));
+  }
+
+  /** The SQLState to fail waiting callers with, when the rejection says the server has no topology to give. */
+  private static @Nullable String noTopologySqlState(final SQLException rejection) {
+    return rejection instanceof TopologyUnavailableSQLException
+        ? ((TopologyUnavailableSQLException) rejection).getServerSqlState()
+        : null;
   }
 
   protected @Nullable List<HostSpec> queryForTopology(Connection connection) throws SQLException {
@@ -983,6 +1097,7 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
     synchronized (this.requestToUpdateTopology) {
       this.servicesContainer.getStorageService().set(this.clusterId, new Topology(hosts));
       synchronized (this.topologyUpdated) {
+        this.rejectionState.topologyStored();
         this.requestToUpdateTopology.set(false);
 
         // Notify all threads that are waiting for a topology update.
@@ -1083,7 +1198,7 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
               } else {
                 // It might be some transient error. Let's try again.
                 //  If the error repeats, we will try again after a longer delay.
-                TimeUnit.MILLISECONDS.sleep(this.calculateBackoffWithJitter(this.connectionAttempts++));
+                TimeUnit.MILLISECONDS.sleep(this.monitor.calculateBackoffWithJitter(this.connectionAttempts++));
                 this.markCycleCompleted();
                 this.removeReaderTopology();
                 continue;
@@ -1135,7 +1250,7 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
                 this.servicesContainer.getImportantEventService().registerEvent(
                     () -> Messages.get("NodeMonitoringThread.detectedWriter", new Object[] {this.hostSpec.getUrl()}));
 
-                this.monitor.fetchTopologyAndUpdateCache(this.connection.get());
+                this.monitor.fetchTopologyAndUpdateCache(this.connection.get(), new ArrayList<>());
                 this.hostSpec.setAvailability(HostAvailability.AVAILABLE);
 
                 this.monitor.nodeThreadsStop.set(true);
@@ -1269,12 +1384,6 @@ public class ClusterTopologyMonitorImpl extends AbstractMonitor
           this.monitor.nodeThreadsStop.set(true);
         }
       }
-    }
-
-    private long calculateBackoffWithJitter(int attempt) {
-      long backoff = INITIAL_BACKOFF_MS * Math.round(Math.pow(2, Math.min(attempt, 6)));
-      backoff = Math.min(backoff, MAX_BACKOFF_MS);
-      return Math.round(backoff * (0.5 + random.nextDouble() * 0.5));
     }
   }
 

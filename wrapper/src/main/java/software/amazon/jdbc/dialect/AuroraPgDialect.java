@@ -34,6 +34,7 @@ import software.amazon.jdbc.hostlistprovider.TopologyUtils;
 import software.amazon.jdbc.util.DriverInfo;
 import software.amazon.jdbc.util.Messages;
 import software.amazon.jdbc.util.Pair;
+import software.amazon.jdbc.util.SqlState;
 import software.amazon.jdbc.util.StringUtils;
 
 public class AuroraPgDialect extends PgDialect implements TopologyDialect, AuroraLimitlessDialect, BlueGreenDialect {
@@ -184,5 +185,12 @@ public class AuroraPgDialect extends PgDialect implements TopologyDialect, Auror
         connectProperties.setProperty(OPTIONS_PROPERTY, StringUtils.encode(options));
       }
     }
+  }
+
+  @Override
+  public boolean isTopologyQueryUnsupported(final SQLException error) {
+    // The server has no aurora_replica_status(), or it is a cluster group router, which rejects the query.
+    return SqlState.UNDEFINED_FUNCTION.matches(error)
+        || SqlState.FEATURE_NOT_SUPPORTED.matches(error);
   }
 }

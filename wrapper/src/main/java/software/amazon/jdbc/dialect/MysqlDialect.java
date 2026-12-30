@@ -47,6 +47,8 @@ public class MysqlDialect implements Dialect {
   protected static final String HOST_ID_QUERY =
       "SELECT @@hostname AS host, " + HOST_ID_EXPRESSION + " AS host_id";
   protected static final String IS_READER_QUERY = "SELECT @@read_only";
+  // The server sends this code with SQLState 42000, which also covers syntax and access errors.
+  protected static final int ER_NOT_SUPPORTED_YET = 1235;
 
   private static MySQLExceptionHandler mySQLExceptionHandler;
   private static final EnumSet<FailoverRestriction> NO_FAILOVER_RESTRICTIONS =
