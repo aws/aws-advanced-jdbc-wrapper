@@ -26,6 +26,7 @@ import software.amazon.jdbc.hostlistprovider.AuroraTopologyUtils;
 import software.amazon.jdbc.hostlistprovider.RdsHostListProvider;
 import software.amazon.jdbc.hostlistprovider.TopologyUtils;
 import software.amazon.jdbc.util.Pair;
+import software.amazon.jdbc.util.SqlState;
 
 public class AuroraMysqlDialect extends MysqlDialect implements TopologyDialect, BlueGreenDialect {
 
@@ -97,5 +98,13 @@ public class AuroraMysqlDialect extends MysqlDialect implements TopologyDialect,
   @Override
   public String getBlueGreenStatusQuery() {
     return BG_STATUS_QUERY;
+  }
+
+  @Override
+  public boolean isTopologyQueryUnsupported(final SQLException error) {
+    // ER_UNKNOWN_TABLE: information_schema has no replica_host_status table.
+    // ER_NOT_SUPPORTED_YET: the server does not support the query.
+    return SqlState.BASE_TABLE_NOT_FOUND.matches(error)
+        || error.getErrorCode() == ER_NOT_SUPPORTED_YET;
   }
 }

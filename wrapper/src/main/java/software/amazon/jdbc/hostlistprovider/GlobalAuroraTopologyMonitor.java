@@ -96,7 +96,7 @@ public class GlobalAuroraTopologyMonitor extends ClusterTopologyMonitorImpl {
   }
 
   @Override
-  protected @Nullable List<HostSpec> openAnyConnectionAndUpdateTopology() {
+  protected @Nullable List<HostSpec> openAnyConnectionAndUpdateTopology(final List<SQLException> rejections) {
     if (this.accessibleRegions != null) {
       final String region = this.rdsUtils.getRdsRegion(this.initialHostSpec.getHost());
       if (region != null && !this.accessibleRegions.contains(region.toLowerCase(Locale.ROOT))) {
@@ -105,7 +105,7 @@ public class GlobalAuroraTopologyMonitor extends ClusterTopologyMonitorImpl {
                 new Object[]{this.initialHostSpec.getHost(), region, this.accessibleRegions}));
       }
     }
-    return super.openAnyConnectionAndUpdateTopology();
+    return super.openAnyConnectionAndUpdateTopology(rejections);
   }
 
   @Override

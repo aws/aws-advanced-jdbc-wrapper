@@ -199,12 +199,12 @@ public class AwsWrapperXADataSource implements XADataSource, Serializable {
     return getXAConnection(this.user, this.password);
   }
 
+  // The credentials apply to this call only. Writing them to the user and
+  // password fields lets a later getXAConnection() on a shared instance, or a
+  // concurrent call, connect as this caller.
   @Override
   public XAConnection getXAConnection(final @Nullable String username, final @Nullable String password)
       throws SQLException {
-    this.user = username;
-    this.password = password;
-
     // Reject the wrapper's internal connection pool on the XA path: those providers pool plain
     // Connections and cannot expose an XAResource. XA connection pooling is provided by the
     // transaction manager / application server.
@@ -225,7 +225,7 @@ public class AwsWrapperXADataSource implements XADataSource, Serializable {
     }
 
     final XADataSource targetXaDataSource = createTargetXADataSource();
-    final ResolvedConfig config = resolveConfig();
+    final ResolvedConfig config = resolveConfig(username, password);
     warnIfConnectionSwitchingPluginsConfigured(config.props);
     configureTargetXaDataSource(targetXaDataSource, config);
 
@@ -346,11 +346,11 @@ public class AwsWrapperXADataSource implements XADataSource, Serializable {
       targetProps.put(
           "url", config.targetDriverDialect.prepareTargetDataSource(xaDataSource, cleanUrl, config.props));
     }
-    if (!StringUtils.isNullOrEmpty(this.user)) {
-      targetProps.put(PropertyDefinition.USER.name, this.user);
+    if (!StringUtils.isNullOrEmpty(config.user)) {
+      targetProps.put(PropertyDefinition.USER.name, config.user);
     }
-    if (!StringUtils.isNullOrEmpty(this.password)) {
-      targetProps.put(PropertyDefinition.PASSWORD.name, this.password);
+    if (!StringUtils.isNullOrEmpty(config.password)) {
+      targetProps.put(PropertyDefinition.PASSWORD.name, config.password);
     }
 
     // "user"/"password" are AWS Wrapper property names but are also standard target-datasource bean
@@ -377,7 +377,8 @@ public class AwsWrapperXADataSource implements XADataSource, Serializable {
    * profile from the configured server/port/database or JDBC URL. (Kept local to the XA datasource
    * for now; a shared resolver with {@link AwsWrapperDataSource} is a later optimization.)
    */
-  ResolvedConfig resolveConfig() throws SQLException {
+  ResolvedConfig resolveConfig(final @Nullable String user, final @Nullable String password)
+      throws SQLException {
     final Properties props = PropertyUtils.copyProperties(this.targetDataSourceProperties);
 
     final String profileName = PropertyDefinition.PROFILE_NAME.getString(props);
@@ -403,8 +404,8 @@ public class AwsWrapperXADataSource implements XADataSource, Serializable {
         this.serverPort,
         this.database,
         this.jdbcProtocol,
-        this.user,
-        this.password);
+        user,
+        password);
 
     // The requested logger level should be applied before anything is logged below. This is the
     // earliest point where all property sources are merged: the data source properties, the
@@ -424,7 +425,8 @@ public class AwsWrapperXADataSource implements XADataSource, Serializable {
       targetDriverDialect = resolvedDialect;
     }
 
-    return new ResolvedConfig(finalUrl, props, targetDriverDialect, configurationProfile);
+    return new ResolvedConfig(
+        finalUrl, props, targetDriverDialect, configurationProfile, user, password);
   }
 
   /** Resolved configuration used to open the target XA connection and build logical handles. */
@@ -433,16 +435,22 @@ public class AwsWrapperXADataSource implements XADataSource, Serializable {
     final Properties props;
     final TargetDriverDialect targetDriverDialect;
     final @Nullable ConfigurationProfile configurationProfile;
+    final @Nullable String user;
+    final @Nullable String password;
 
     ResolvedConfig(
         final String finalUrl,
         final Properties props,
         final TargetDriverDialect targetDriverDialect,
-        final @Nullable ConfigurationProfile configurationProfile) {
+        final @Nullable ConfigurationProfile configurationProfile,
+        final @Nullable String user,
+        final @Nullable String password) {
       this.finalUrl = finalUrl;
       this.props = props;
       this.targetDriverDialect = targetDriverDialect;
       this.configurationProfile = configurationProfile;
+      this.user = user;
+      this.password = password;
     }
   }
 

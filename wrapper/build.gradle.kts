@@ -40,11 +40,11 @@ if (useJacoco) {
     apply(plugin = "org.gradle.jacoco")
 }
 
-val awsSdkVersion = "2.59.16"
+val awsSdkVersion = "2.61.7"
 val testcontainersVersion = "1.21.4"
 val junitPlatformVersion = "1.14.5"
 val junitJupiterVersion = "5.14.5"
-val openTelemetryVersion = "1.68.0"
+val openTelemetryVersion = "1.69.1"
 
 dependencies {
 
@@ -57,7 +57,7 @@ dependencies {
     // Required only when 'allowAwsLoginSession=true' is used together with a profile that
     // authenticates via a 'login_session' entry. Accessed reflectively so it stays optional.
     optionalImplementation("software.amazon.awssdk:signin:$awsSdkVersion")
-    optionalImplementation("com.fasterxml.jackson.core:jackson-databind:2.23.0")
+    optionalImplementation("com.fasterxml.jackson.core:jackson-databind:2.23.1")
     optionalImplementation("com.zaxxer:HikariCP:4.0.3") // Version 4.+ is compatible with Java 8
     optionalImplementation("com.mchange:c3p0:0.15.1")
     optionalImplementation("org.apache.httpcomponents:httpclient:4.5.14")
@@ -118,8 +118,8 @@ dependencies {
     testImplementation("eu.rekawek.toxiproxy:toxiproxy-java:2.1.11")
     testImplementation("org.apache.poi:poi-ooxml:5.5.1")
     testImplementation("org.slf4j:slf4j-simple:2.0.20")
-    testImplementation("com.fasterxml.jackson.core:jackson-databind:2.23.0")
-    testImplementation("tools.jackson.core:jackson-databind:3.3.0") // Required for java17 multi-release classes under Java 17+
+    testImplementation("com.fasterxml.jackson.core:jackson-databind:2.23.1")
+    testImplementation("tools.jackson.core:jackson-databind:3.3.1") // Required for java17 multi-release classes under Java 17+
     testImplementation("com.amazonaws:aws-xray-recorder-sdk-core:2.21.2")
     testImplementation("io.opentelemetry:opentelemetry-api:$openTelemetryVersion")
     testImplementation("io.opentelemetry:opentelemetry-sdk:$openTelemetryVersion")
@@ -128,7 +128,7 @@ dependencies {
     testImplementation("org.apache.commons:commons-pool2:2.13.1")
     testImplementation("org.jsoup:jsoup:1.24.1")
     testImplementation("de.vandermeer:asciitable:0.3.2")
-    testImplementation("com.fasterxml.jackson.datatype:jackson-datatype-jsr310:2.23.0")
+    testImplementation("com.fasterxml.jackson.datatype:jackson-datatype-jsr310:2.23.1")
     testImplementation("io.valkey:valkey-glide:2.3.0:$nativeClassifier") // Note: to run unit tests on ARM Mac, change native classifier to "osx-x86_64"
     testImplementation("com.github.jsqlparser:jsqlparser:4.9") // Required by sqlParser/autoReadWriteSplitting and kmsEncryption plugins
     // XA transaction managers for XADataSource integration tests (both are exercised for compatibility).
@@ -279,7 +279,7 @@ dependencies {
     add(java9.compileOnlyConfigurationName, "org.checkerframework:checker-qual:3.55.1")
     add(java11.compileOnlyConfigurationName, "org.checkerframework:checker-qual:3.55.1")
     add(java17.compileOnlyConfigurationName, "org.checkerframework:checker-qual:3.55.1")
-    add(java17.implementationConfigurationName, "tools.jackson.core:jackson-databind:3.3.0")
+    add(java17.implementationConfigurationName, "tools.jackson.core:jackson-databind:3.3.1")
     add(java24.compileOnlyConfigurationName, "org.checkerframework:checker-qual:3.55.1")
     // The java24 variant of PgTargetDriverDialect has to declare every method the base variant
     // declares - a multi-release JAR replaces the class wholesale, so an omitted method silently
@@ -289,7 +289,7 @@ dependencies {
     // dependency supplied by the application.
     add(java24.compileOnlyConfigurationName, "org.postgresql:postgresql:42.7.15")
     // Hibernate test dependencies (Java 17+)
-    add(hibernateTest.implementationConfigurationName, "org.hibernate.orm:hibernate-core:7.4.17.Final")
+    add(hibernateTest.implementationConfigurationName, "org.hibernate.orm:hibernate-core:7.4.18.Final")
     add(hibernateTest.implementationConfigurationName, "jakarta.persistence:jakarta.persistence-api:3.2.0")
 }
 

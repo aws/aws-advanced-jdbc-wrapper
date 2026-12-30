@@ -63,6 +63,22 @@ public abstract class TopologyUtils {
   }
 
   /**
+   * Translates an error of the topology query. A syntax error is wrapped as a general error and any other error keeps
+   * its own message and SQLState, as before. When the dialect says that the server lacks what the query reads, the same
+   * error is thrown as a {@link TopologyUnavailableSQLException}.
+   */
+  protected SQLException translateTopologyQueryError(final SQLException error) {
+    final boolean unavailable = this.dialect.isTopologyQueryUnsupported(error);
+    if (error instanceof SQLSyntaxErrorException) {
+      final String reason = Messages.get("TopologyUtils.invalidQuery", new Object[] {error.getMessage()});
+      return unavailable
+          ? new TopologyUnavailableSQLException(reason, SqlState.GENERAL_ERROR.getState(), error)
+          : SqlExceptionFactory.create(SqlState.GENERAL_ERROR, reason, error);
+    }
+    return unavailable ? new TopologyUnavailableSQLException(error) : error;
+  }
+
+  /**
    * Query the database for information for each instance in the database topology.
    *
    * @param conn             the connection to use to query the database.
@@ -86,11 +102,8 @@ public abstract class TopologyUtils {
       }
 
       return this.verifyWriter(this.getHosts(conn, rs, initialHostSpec, instanceTemplate));
-    } catch (final SQLSyntaxErrorException e) {
-      throw SqlExceptionFactory.create(
-          SqlState.GENERAL_ERROR,
-          Messages.get("TopologyUtils.invalidQuery", new Object[] {e.getMessage()}),
-          e);
+    } catch (final SQLException e) {
+      throw this.translateTopologyQueryError(e);
     } finally {
       if (timeoutChanged && !conn.isClosed()) {
         conn.setNetworkTimeout(networkTimeoutExecutor, originalNetworkTimeout);
