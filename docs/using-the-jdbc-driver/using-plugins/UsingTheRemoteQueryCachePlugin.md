@@ -90,7 +90,7 @@ tenant's pool must serve only that tenant. This approach does not depend on
 | `cacheName`                         | 3.3.0 | String  |    No    | Explicit cache name for ElastiCache IAM authentication.                                                                                                                                                                                                     | `null`        |
 | `cacheIamRegion`                    | 3.3.0 | String  |    No    | AWS region for ElastiCache IAM authentication. Setting it turns on IAM authentication. See [Securing the cache with IAM authentication and access control](#securing-the-cache-with-iam-authentication-and-access-control). | `null`        |
 | `cacheMaxQuerySize`                 | 3.3.0 | Integer |    No    | The max length of the query for remote caching.                                                                                                                                                                                                             | `16384`       |
-| `cacheDeserializationMaxDepth`      | 4.8.0 | Integer |    No    | Maximum object graph depth allowed when deserializing a cached value. Each nested object or array adds one level. Increase it only for a legitimate deeper custom value; larger values weaken protection against stack exhaustion.                         | `20`          |
+| `cacheDeserializationMaxDepth`      | 4.9.0 | Integer |    No    | Maximum object graph depth allowed when deserializing a cached value. Each nested object or array adds one level. Increase it only for a legitimate deeper custom value; larger values weaken protection against stack exhaustion.                         | `20`          |
 | `cacheEnableDatabaseMultiTenancy`   | 4.5.0 | Boolean |    No    | Adds supported PostgreSQL role/search-path state or MySQL/MariaDB account/role/database state to cache keys as best-effort hardening. Not a security boundary. | `false` |
 | `cacheConnectionTimeoutMs`          | 3.3.0 | Integer |    No    | Cache connection request timeout duration in milliseconds.                                                                                                                                                                                                  | `2000`        |
 | `cacheConnectionPoolSize`           | 3.3.0 | Integer |    No    | Cache connection pool size.                                                                                                                                                                                                                                 | `20`          |
@@ -318,7 +318,12 @@ cache reads but may write their database results to the cache.
 
 ### Cache connection pooling
 
-The plugin uses a dedicated connection pool to Valkey server with configurable connection timeout and the pool size. In addition, it supports TLS and non TLS connections
+The plugin uses dedicated connection pools to Valkey server with configurable connection timeout and the pool size. In addition, it supports TLS and non TLS connections
+
+Connections share a pool only when they use the same endpoint and the same connection and authentication settings: TLS, CA certificate, connection timeout, username, password, IAM region, cache name and authentication method. Connections with different settings get separate pools, so an application that connects to one cache with several users opens connections for each of them.
+
+- A pool is not closed after a password change. Connections that still use the old password keep using their pool and its credentials; connections with the new password get a new pool.
+- The cache health check is done per endpoint, with the credentials and TLS settings of the first connection to that endpoint.
 
 ### Cache Authentication
 
