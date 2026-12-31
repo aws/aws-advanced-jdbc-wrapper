@@ -106,6 +106,7 @@ public class DialectDetectionTests {
     when(this.mockServicesContainer.getStorageService()).thenReturn(mockStorageService);
     when(this.mockConnection.createStatement()).thenReturn(this.mockStatement);
     when(this.mockConnection.getMetaData()).thenReturn(this.mockMetaData);
+    when(this.mockConnection.getAutoCommit()).thenReturn(true);
     mockPluginManager.plugins = new ArrayList<>();
     DialectManager.resetEndpointCache();
   }
@@ -224,8 +225,11 @@ public class DialectDetectionTests {
         Arguments.of(LOCALHOST, PgServer.COMMUNITY, PgDialect.class, 1),
         Arguments.of(LOCALHOST, PgServer.RDS, RdsPgDialect.class, 2),
         Arguments.of(LOCALHOST, PgServer.MULTI_AZ_CLUSTER, MultiAzClusterPgDialect.class, 2),
-        Arguments.of(LOCALHOST, PgServer.AURORA, AuroraPgDialect.class, 2),
-        Arguments.of(LOCALHOST, PgServer.GLOBAL_AURORA, GlobalAuroraPgDialect.class, 2),
+        // A host name the driver does not recognize: one more statement asks whether the server returns a topology.
+        Arguments.of(LOCALHOST, PgServer.AURORA, AuroraPgDialect.class, 3),
+        Arguments.of(LOCALHOST, PgServer.GLOBAL_AURORA, GlobalAuroraPgDialect.class, 3),
+        // For example a DB cluster group routing endpoint behind a custom domain.
+        Arguments.of(LOCALHOST, PgServer.AURORA_WITHOUT_TOPOLOGY, RdsPgDialect.class, 2),
         Arguments.of(RDS_DATABASE, PgServer.GLOBAL_AURORA, GlobalAuroraPgDialect.class, 2),
         Arguments.of(RDS_AURORA_DATABASE, PgServer.AURORA, AuroraPgDialect.class, 2),
         Arguments.of(RDS_AURORA_DATABASE, PgServer.MULTI_AZ_CLUSTER, MultiAzClusterPgDialect.class, 2),
@@ -328,7 +332,7 @@ public class DialectDetectionTests {
 
   enum MysqlServer { COMMUNITY, MARIADB, RDS, MULTI_AZ_CLUSTER, AURORA, GLOBAL_AURORA }
 
-  enum PgServer { COMMUNITY, RDS, MULTI_AZ_CLUSTER, AURORA, GLOBAL_AURORA }
+  enum PgServer { COMMUNITY, RDS, MULTI_AZ_CLUSTER, AURORA, GLOBAL_AURORA, AURORA_WITHOUT_TOPOLOGY }
 
   /**
    * Routes each statement the detector may run to the answer the modelled server would give.
@@ -421,7 +425,9 @@ public class DialectDetectionTests {
   }
 
   private void stubPgServer(final PgServer server) throws SQLException {
-    final boolean aurora = server == PgServer.AURORA || server == PgServer.GLOBAL_AURORA;
+    final boolean aurora = server == PgServer.AURORA || server == PgServer.GLOBAL_AURORA
+        || server == PgServer.AURORA_WITHOUT_TOPOLOGY;
+    final boolean topology = server == PgServer.AURORA || server == PgServer.GLOBAL_AURORA;
     final boolean rds = server != PgServer.COMMUNITY;
     final boolean multiAzCapable = server == PgServer.RDS || server == PgServer.MULTI_AZ_CLUSTER;
     final String multiAzId = server == PgServer.MULTI_AZ_CLUSTER ? "db-ABCDEF123456" : null;
@@ -437,6 +443,12 @@ public class DialectDetectionTests {
         when(rs.getBoolean("rds")).thenReturn(rds);
         when(rs.getString("server_version")).thenReturn("15.4");
         return rs;
+      }
+      if (sql.contains("aurora_replica_status()")) {
+        if (topology) {
+          return singleRow();
+        }
+        throw new SQLException("ERROR: function pg_catalog.aurora_replica_status() does not exist", "42883");
       }
       if (sql.contains("aurora_global_db_status()") && aurora) {
         final ResultSet rs = singleRow();

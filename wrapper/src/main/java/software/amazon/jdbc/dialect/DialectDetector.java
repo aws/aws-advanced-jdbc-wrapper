@@ -33,16 +33,21 @@ import software.amazon.jdbc.util.StringUtils;
 /**
  * Identifies the database dialect of a live connection in two steps: collect a
  * {@link DialectFingerprint} with one error-free statement per engine family (plus at most one
- * follow-up for data-dependent deployments), then map the fingerprint to a dialect code with a
- * pure decision table in {@link #resolve(DialectFingerprint)}.
+ * follow-up for data-dependent deployments, and the optional topology probe), then map the
+ * fingerprint to a dialect code with a pure decision table in {@link #resolve(DialectFingerprint)}.
  *
  * <p>Every statement is written so that it succeeds on any server of its family, regardless of
  * deployment. Detection therefore never relies on a server error as a signal and never leaves
- * error entries in the server log.
+ * error entries in the server log, except for the optional topology probe, which a server that
+ * cannot return a topology rejects; see {@link #collectPgWithTopologyProbe(Connection)}.
  */
 public class DialectDetector {
 
   private static final Logger LOGGER = Logger.getLogger(DialectDetector.class.getName());
+
+  // The topology monitor uses the same check. Any other error keeps aurora-pg, because it may be temporary and the
+  // result is cached per host.
+  private static final TopologyDialect AURORA_PG_DIALECT = new AuroraPgDialect();
 
   // --- PostgreSQL family ---
 
@@ -182,13 +187,28 @@ public class DialectDetector {
   }
 
   /**
+   * Collects the PostgreSQL fingerprint and, when the server reports Aurora PostgreSQL (not Limitless), runs the
+   * topology query once, see {@link DialectFingerprint#isTopologyUnavailable()}. The probe is skipped outside
+   * auto-commit mode, because a failed statement would abort the open transaction.
+   *
+   * <p>The probe has to run before the region count query, so this method does not go through
+   * {@link #collectPg(Connection)}; a subclass that overrides that method is not called here.
+   *
+   * @param connection an open connection to a PostgreSQL server
+   * @return the fingerprint, or null if the fingerprint statement could not be executed
+   */
+  public @Nullable DialectFingerprint collectPgWithTopologyProbe(final @NonNull Connection connection) {
+    return this.collectPgFingerprint(connection, true);
+  }
+
+  /**
    * Pure decision table: maps a fingerprint to a dialect code. Has no side effects and runs no
    * SQL, so every row of the table can be verified by a unit test without a database.
    */
   public static String resolve(final @NonNull DialectFingerprint fp) {
     switch (fp.getFamily()) {
       case PG:
-        if (fp.isAurora() || fp.isLimitless()) {
+        if (fp.isLimitless() || (fp.isAurora() && !fp.isTopologyUnavailable())) {
           return fp.getGlobalDbRegionCount() > 1 ? DialectCodes.GLOBAL_AURORA_PG : DialectCodes.AURORA_PG;
         }
         if (fp.isRds()) {
@@ -214,8 +234,13 @@ public class DialectDetector {
   }
 
   protected @Nullable DialectFingerprint collectPg(final Connection connection) {
+    return this.collectPgFingerprint(connection, false);
+  }
+
+  private @Nullable DialectFingerprint collectPgFingerprint(final Connection connection, final boolean probeTopology) {
     final DialectFingerprint.Builder b = DialectFingerprint.builder(Family.PG);
     final boolean aurora;
+    final boolean limitless;
     final boolean rds;
     final boolean multiAzCapable;
     try (Statement stmt = connection.createStatement();
@@ -224,12 +249,13 @@ public class DialectDetector {
         return null;
       }
       aurora = rs.getBoolean("aurora");
+      limitless = rs.getBoolean("limitless");
       rds = rs.getBoolean("rds");
       multiAzCapable = rs.getBoolean("multi_az_capable");
       // The global database status function is an Aurora built-in as well, so its presence cannot be
       // read from the catalog; every supported Aurora PostgreSQL version has it.
       b.aurora(aurora)
-          .limitless(rs.getBoolean("limitless"))
+          .limitless(limitless)
           .globalDbCapable(aurora)
           .multiAzClusterCapable(multiAzCapable)
           .rds(rds)
@@ -239,7 +265,10 @@ public class DialectDetector {
       return null;
     }
 
-    if (aurora) {
+    final boolean topologyUnavailable =
+        probeTopology && aurora && !limitless && this.probeTopologyUnavailable(connection);
+    b.topologyUnavailable(topologyUnavailable);
+    if (aurora && !topologyUnavailable) {
       b.globalDbRegionCount(this.queryInt(connection, GlobalAuroraPgDialect.REGION_COUNT_QUERY));
     }
     if (!aurora && rds && multiAzCapable) {
@@ -303,6 +332,29 @@ public class DialectDetector {
       b.globalDbRegionCount(this.queryInt(connection, GlobalAuroraMysqlDialect.REGION_COUNT_QUERY));
     }
     return b.build();
+  }
+
+  /**
+   * Runs the Aurora PostgreSQL topology query once.
+   *
+   * @return true only if the server rejects the query with an error that
+   *     {@link AuroraPgDialect#isTopologyQueryUnsupported(SQLException)} accepts; false if the query succeeds, fails
+   *     with any other error, or is not run because the connection is not in auto-commit mode
+   */
+  private boolean probeTopologyUnavailable(final Connection connection) {
+    try {
+      if (!connection.getAutoCommit()) {
+        return false;
+      }
+      try (Statement stmt = connection.createStatement();
+           ResultSet rs = stmt.executeQuery(AuroraPgDialect.TOPOLOGY_EXISTS_QUERY)) {
+        return false;
+      }
+    } catch (final SQLException ex) {
+      LOGGER.finest(() -> Messages.get(
+          "DialectDetector.topologyProbeFailed", new Object[] {ex.getSQLState(), ex.getMessage()}));
+      return AURORA_PG_DIALECT.isTopologyQueryUnsupported(ex);
+    }
   }
 
   private int queryInt(final Connection connection, final String query) {
