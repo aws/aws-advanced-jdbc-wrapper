@@ -266,8 +266,6 @@ public class DialectDetectorTests {
   static Stream<Arguments> topologyUnavailableErrors() {
     return Stream.of(
         Arguments.of("42883"), // undefined function
-        Arguments.of("42P01"), // undefined table
-        Arguments.of("42000"), // syntax error or access rule violation
         Arguments.of("0A000")); // feature not supported
   }
 
@@ -289,6 +287,10 @@ public class DialectDetectorTests {
 
   static Stream<Arguments> otherTopologyQueryErrors() {
     return Stream.of(
+        Arguments.of("42501"), // insufficient privilege
+        Arguments.of("42601"), // syntax error
+        Arguments.of("42P01"), // undefined table
+        Arguments.of("42000"), // syntax error or access rule violation
         Arguments.of("08006"), // connection failure
         Arguments.of("57014"), // statement timeout
         Arguments.of("57P01"), // admin shutdown

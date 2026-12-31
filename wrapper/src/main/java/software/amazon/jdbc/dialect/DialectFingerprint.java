@@ -115,8 +115,9 @@ public final class DialectFingerprint {
   }
 
   /**
-   * Whether the server refused the topology probe as unsupported (SQLState class 42 or 0A), which means it reports
-   * Aurora but cannot return a topology. False when the probe did not run or failed for another reason.
+   * Whether the server refused the topology probe as unsupported, see
+   * {@link AuroraPgDialect#isTopologyQueryUnsupported(java.sql.SQLException)}, which means it reports Aurora but cannot
+   * return a topology. False when the probe did not run or failed for another reason.
    */
   public boolean isTopologyUnavailable() {
     return this.topologyUnavailable;

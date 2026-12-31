@@ -45,10 +45,9 @@ public class DialectDetector {
 
   private static final Logger LOGGER = Logger.getLogger(DialectDetector.class.getName());
 
-  // The server cannot run the topology query at all. Other classes may be temporary and keep aurora-pg, because the
+  // The topology monitor uses the same check. Any other error keeps aurora-pg, because it may be temporary and the
   // result is cached per host.
-  private static final String SQLSTATE_CLASS_SYNTAX_OR_ACCESS = "42";
-  private static final String SQLSTATE_CLASS_FEATURE_NOT_SUPPORTED = "0A";
+  private static final TopologyDialect AURORA_PG_DIALECT = new AuroraPgDialect();
 
   // --- PostgreSQL family ---
 
@@ -338,8 +337,9 @@ public class DialectDetector {
   /**
    * Runs the Aurora PostgreSQL topology query once.
    *
-   * @return true only if the server rejects the query with SQLState class 42 or 0A; false if the query succeeds,
-   *     fails with any other error, or is not run because the connection is not in auto-commit mode
+   * @return true only if the server rejects the query with an error that
+   *     {@link AuroraPgDialect#isTopologyQueryUnsupported(SQLException)} accepts; false if the query succeeds, fails
+   *     with any other error, or is not run because the connection is not in auto-commit mode
    */
   private boolean probeTopologyUnavailable(final Connection connection) {
     try {
@@ -353,10 +353,7 @@ public class DialectDetector {
     } catch (final SQLException ex) {
       LOGGER.finest(() -> Messages.get(
           "DialectDetector.topologyProbeFailed", new Object[] {ex.getSQLState(), ex.getMessage()}));
-      final String sqlState = ex.getSQLState();
-      return sqlState != null
-          && (sqlState.startsWith(SQLSTATE_CLASS_SYNTAX_OR_ACCESS)
-              || sqlState.startsWith(SQLSTATE_CLASS_FEATURE_NOT_SUPPORTED));
+      return AURORA_PG_DIALECT.isTopologyQueryUnsupported(ex);
     }
   }
 
