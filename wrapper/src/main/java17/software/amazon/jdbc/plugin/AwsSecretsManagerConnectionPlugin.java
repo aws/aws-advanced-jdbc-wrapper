@@ -517,7 +517,8 @@ public class AwsSecretsManagerConnectionPlugin extends AbstractConnectionPlugin 
 
   protected AwsCredentials resolveCredentials(final HostSpec hostSpec) {
     try {
-      return AwsCredentialsManager.getProvider(hostSpec, this.props, Region.of(this.secretKey.getValue2()))
+      return AwsCredentialsManager.getReusableProvider(
+              hostSpec, this.props, Region.of(this.secretKey.getValue2()), false)
           .resolveCredentials();
     } catch (final SdkClientException e) {
       LOGGER.finest(() -> Messages.get("AwsSecretsManagerConnectionPlugin.noCredentialsForCache"));

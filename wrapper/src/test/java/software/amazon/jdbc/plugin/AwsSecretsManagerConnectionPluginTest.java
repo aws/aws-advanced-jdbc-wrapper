@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -37,11 +38,13 @@ import static software.amazon.jdbc.plugin.AwsSecretsManagerConnectionPlugin.SECR
 import static software.amazon.jdbc.plugin.AwsSecretsManagerConnectionPlugin.SECRET_ID_PROPERTY;
 
 import com.mysql.cj.exceptions.CJException;
+import java.lang.reflect.Field;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
@@ -58,6 +61,7 @@ import org.mockito.MockitoAnnotations;
 import org.postgresql.util.PSQLException;
 import org.postgresql.util.PSQLState;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.AwsCredentials;
 import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.exception.SdkClientException;
@@ -139,6 +143,7 @@ public class AwsSecretsManagerConnectionPluginTest {
   private AwsSecretsManagerConnectionPlugin plugin;
 
   private AutoCloseable closeable;
+  private final Properties savedSystemProperties = new Properties();
 
   @Mock FullServicesContainer mockServicesContainer;
   @Mock SecretsManagerClient mockSecretsManagerClient;
@@ -196,6 +201,8 @@ public class AwsSecretsManagerConnectionPluginTest {
   @AfterEach
   void cleanUp() throws Exception {
     AwsCredentialsManager.resetCustomHandler();
+    AwsCredentialsManager.clearReusableProviders();
+    restoreSystemProperties();
     closeable.close();
     CoreServicesContainer.getInstance().getStorageService().clear(Secret.class);
     TEST_PROPS.clear();
@@ -949,6 +956,43 @@ public class AwsSecretsManagerConnectionPluginTest {
   }
 
   @Test
+  public void testRepeatedResolveCredentialsReuseDefaultProvider() {
+    useDefaultChainSystemProperties("AKIDFIRSTKEY", "first-secret");
+    assertEquals(0, reusableProviderCount());
+
+    final AwsCredentials first = this.plugin.resolveCredentials(TEST_HOSTSPEC);
+    final AwsCredentials second = this.plugin.resolveCredentials(TEST_HOSTSPEC);
+
+    assertNotNull(first);
+    assertNotNull(second);
+    assertEquals("AKIDFIRSTKEY", first.accessKeyId());
+    assertEquals("AKIDFIRSTKEY", second.accessKeyId());
+    // The default provider is kept in AwsCredentialsManager's reusable cache.
+    assertEquals(1, reusableProviderCount());
+  }
+
+  @Test
+  public void testCustomHandlerIsConsultedOnEveryResolve() {
+    final AtomicInteger handlerCalls = new AtomicInteger();
+    AwsCredentialsManager.setCustomHandler((hostSpec, props) -> {
+      final int call = handlerCalls.incrementAndGet();
+      return StaticCredentialsProvider.create(
+          AwsBasicCredentials.create("AKIDHANDLER" + call, "handler-secret"));
+    });
+    AwsCredentialsManager.clearReusableProviders();
+
+    final AwsCredentials first = this.plugin.resolveCredentials(TEST_HOSTSPEC);
+    final AwsCredentials second = this.plugin.resolveCredentials(TEST_HOSTSPEC);
+
+    assertEquals(2, handlerCalls.get());
+    assertNotNull(first);
+    assertNotNull(second);
+    assertEquals("AKIDHANDLER1", first.accessKeyId());
+    assertEquals("AKIDHANDLER2", second.accessKeyId());
+    assertEquals(0, reusableProviderCount());
+  }
+
+  @Test
   public void testFetchSignsWithTheSnapshotTheKeyWasBuiltFrom() throws SQLException {
     final List<AwsCredentialsProvider> usedProviders = new ArrayList<>();
     final AwsSecretsManagerConnectionPlugin snapshotPlugin = new AwsSecretsManagerConnectionPlugin(
@@ -970,5 +1014,54 @@ public class AwsSecretsManagerConnectionPluginTest {
     assertNotNull(usedProviders.get(0));
     assertEquals("AKIDTESTKEY", usedProviders.get(0).resolveCredentials().accessKeyId());
     verify(this.mockStorageService, times(1)).set(eq(SECRET_CACHE_KEY), any(Secret.class));
+  }
+
+  /**
+   * Points the default credentials chain at system properties so the test does not depend on a
+   * credentials file, instance profile, or web-identity token.
+   */
+  private void useDefaultChainSystemProperties(final String accessKeyId, final String secretAccessKey) {
+    assumeTrue(System.getenv("AWS_ACCESS_KEY_ID") == null);
+    assumeTrue(System.getenv("AWS_WEB_IDENTITY_TOKEN_FILE") == null);
+    saveAndSetSystemProperty("aws.accessKeyId", accessKeyId);
+    saveAndSetSystemProperty("aws.secretAccessKey", secretAccessKey);
+    saveAndSetSystemProperty("aws.sessionToken", null);
+    AwsCredentialsManager.resetCustomHandler();
+    AwsCredentialsManager.clearReusableProviders();
+  }
+
+  private void saveAndSetSystemProperty(final String name, final String value) {
+    if (!this.savedSystemProperties.containsKey(name)) {
+      final String current = System.getProperty(name);
+      this.savedSystemProperties.setProperty(name, current == null ? "" : current);
+    }
+    if (value == null) {
+      System.clearProperty(name);
+    } else {
+      System.setProperty(name, value);
+    }
+  }
+
+  private void restoreSystemProperties() {
+    for (final String name : this.savedSystemProperties.stringPropertyNames()) {
+      final String saved = this.savedSystemProperties.getProperty(name);
+      if (saved.isEmpty()) {
+        System.clearProperty(name);
+      } else {
+        System.setProperty(name, saved);
+      }
+    }
+    this.savedSystemProperties.clear();
+  }
+
+  @SuppressWarnings("unchecked")
+  private static int reusableProviderCount() {
+    try {
+      final Field field = AwsCredentialsManager.class.getDeclaredField("reusableProviders");
+      field.setAccessible(true);
+      return ((Map<List<?>, AwsCredentialsProvider>) field.get(null)).size();
+    } catch (final ReflectiveOperationException e) {
+      throw new AssertionError(e);
+    }
   }
 }

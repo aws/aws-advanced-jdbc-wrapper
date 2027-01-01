@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -34,11 +35,13 @@ import static software.amazon.jdbc.plugin.AwsSecretsManagerConnectionPlugin.REGI
 import static software.amazon.jdbc.plugin.AwsSecretsManagerConnectionPlugin.SECRETS_MANAGER_EXPIRATION_SEC_PROPERTY;
 import static software.amazon.jdbc.plugin.AwsSecretsManagerConnectionPlugin.SECRET_ID_PROPERTY;
 
+import java.lang.reflect.Field;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -115,6 +118,7 @@ public class AwsSecretsManagerConnectionPlugin2Test {
   private Properties testProps;
   private AwsSecretsManagerConnectionPlugin2 plugin;
   private AutoCloseable closeable;
+  private final Properties savedSystemProperties = new Properties();
 
   /** A simple in-memory stand-in for the shared credential cache. */
   private final ConcurrentHashMap<Object, Secret> cache = new ConcurrentHashMap<>();
@@ -168,6 +172,8 @@ public class AwsSecretsManagerConnectionPlugin2Test {
   @AfterEach
   void cleanUp() throws Exception {
     AwsCredentialsManager.resetCustomHandler();
+    AwsCredentialsManager.clearReusableProviders();
+    restoreSystemProperties();
     closeable.close();
     cache.clear();
     AwsSecretsManagerConnectionPlugin2.pendingRefreshes.clear();
@@ -585,6 +591,52 @@ public class AwsSecretsManagerConnectionPlugin2Test {
     assertSame(timeoutException, exception.getCause());
   }
 
+  /**
+   * Repeated connections must reuse one default credentials provider so the SDK can serve cached
+   * credentials. A new provider on every connect walks the chain again, including STS.
+   */
+  @Test
+  public void testRepeatedConnectsReuseDefaultCredentialsProvider() throws SQLException {
+    assumeTrue(System.getenv("AWS_ACCESS_KEY_ID") == null);
+    assumeTrue(System.getenv("AWS_WEB_IDENTITY_TOKEN_FILE") == null);
+    saveAndSetSystemProperty("aws.accessKeyId", "AKIDFIRSTKEY");
+    saveAndSetSystemProperty("aws.secretAccessKey", "first-secret");
+    saveAndSetSystemProperty("aws.sessionToken", null);
+    AwsCredentialsManager.resetCustomHandler();
+    AwsCredentialsManager.clearReusableProviders();
+
+    when(this.mockSecretsManagerClient.getSecretValue(this.mockGetValueRequest))
+        .thenReturn(VALID_GET_SECRET_VALUE_RESPONSE);
+    when(connectFunc.call()).thenReturn(mockConnection);
+
+    this.plugin.connect(TEST_PROTOCOL, TEST_HOSTSPEC, copyProps(), true, connectFunc);
+    final Connection result =
+        this.plugin.connect(TEST_PROTOCOL, TEST_HOSTSPEC, copyProps(), true, connectFunc);
+
+    assertNotNull(result);
+    verify(this.mockSecretsManagerClient, times(1)).getSecretValue(this.mockGetValueRequest);
+    assertEquals(1, reusableProviderCount());
+  }
+
+  @Test
+  public void testCustomHandlerIsConsultedOnEveryConnect() throws SQLException {
+    final AtomicInteger handlerCalls = new AtomicInteger();
+    AwsCredentialsManager.setCustomHandler((hostSpec, props) -> {
+      handlerCalls.incrementAndGet();
+      return TEST_CREDENTIALS_PROVIDER;
+    });
+    AwsCredentialsManager.clearReusableProviders();
+    cache.put(SECRET_CACHE_KEY, new Secret(TEST_USERNAME, TEST_PASSWORD, Instant.now().plusSeconds(300)));
+    when(connectFunc.call()).thenReturn(mockConnection);
+
+    this.plugin.connect(TEST_PROTOCOL, TEST_HOSTSPEC, copyProps(), true, connectFunc);
+    this.plugin.connect(TEST_PROTOCOL, TEST_HOSTSPEC, copyProps(), true, connectFunc);
+
+    assertEquals(2, handlerCalls.get());
+    assertEquals(0, reusableProviderCount());
+    verify(this.mockSecretsManagerClient, never()).getSecretValue(this.mockGetValueRequest);
+  }
+
   private Properties copyProps() {
     final Properties p = new Properties();
     p.putAll(testProps);
@@ -622,5 +674,40 @@ public class AwsSecretsManagerConnectionPlugin2Test {
             "arn:aws:secretsmanager:us-east-2:123456789012:secret:rds!cluster-bar-foo",
             Region.US_EAST_2)
     );
+  }
+
+  private void saveAndSetSystemProperty(final String name, final String value) {
+    if (!this.savedSystemProperties.containsKey(name)) {
+      final String current = System.getProperty(name);
+      this.savedSystemProperties.setProperty(name, current == null ? "" : current);
+    }
+    if (value == null) {
+      System.clearProperty(name);
+    } else {
+      System.setProperty(name, value);
+    }
+  }
+
+  private void restoreSystemProperties() {
+    for (final String name : this.savedSystemProperties.stringPropertyNames()) {
+      final String saved = this.savedSystemProperties.getProperty(name);
+      if (saved.isEmpty()) {
+        System.clearProperty(name);
+      } else {
+        System.setProperty(name, saved);
+      }
+    }
+    this.savedSystemProperties.clear();
+  }
+
+  @SuppressWarnings("unchecked")
+  private static int reusableProviderCount() {
+    try {
+      final Field field = AwsCredentialsManager.class.getDeclaredField("reusableProviders");
+      field.setAccessible(true);
+      return ((Map<List<?>, AwsCredentialsProvider>) field.get(null)).size();
+    } catch (final ReflectiveOperationException e) {
+      throw new AssertionError(e);
+    }
   }
 }
